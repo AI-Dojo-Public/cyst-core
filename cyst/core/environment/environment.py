@@ -25,9 +25,10 @@ from cyst.api.environment.data_model import ActionModel
 from cyst.api.environment.infrastructure import EnvironmentInfrastructure
 from cyst.api.environment.interpreter import ActionInterpreterDescription
 from cyst.api.environment.messaging import EnvironmentMessaging
-from cyst.api.environment.metadata_provider import MetadataProvider
+from cyst.api.environment.metadata_provider import MetadataProviderDescription
+from cyst.api.logic.metadata import MetadataExtensionDescription
 from cyst.api.environment.platform import Platform, PlatformDescription
-from cyst.api.environment.platform_interface import PlatformInterface
+from cyst.api.environment.platform_interface import PlatformInterface, PlatformMetadata
 from cyst.api.environment.platform_specification import PlatformSpecification, PlatformType
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.environment.stores import DataStoreDescription, DataStore
@@ -53,6 +54,7 @@ from cyst.core.environment.stats import StatisticsImpl
 from cyst.core.environment.stores import ServiceStoreImpl
 from cyst.core.environment.external_resources import ExternalResourcesImpl
 from cyst.core.logic.composite_action import CompositeActionManagerImpl
+from cyst.core.logic.metadata import MetadataExtensionRegistry, RegisteredMetadataProvider
 # from cyst.platform.environment.message import MessageImpl  # TODO: is this the correct import?
 
 
@@ -94,7 +96,8 @@ class _Environment(Environment, PlatformInterface):
 
         self._behavioral_models: Dict[str, BehavioralModel] = {}
         # TODO currently, there can be only on metadata provider for one namespace
-        self._metadata_providers: Dict[str, MetadataProvider] = {}
+        self._metadata_providers: Dict[str, RegisteredMetadataProvider] = {}
+        self._metadata_extensions = MetadataExtensionRegistry()
         self._platforms: Dict[PlatformSpecification, PlatformDescription] = {}
         self._data_stores: Dict[str, DataStoreDescription] = {}
 
@@ -186,7 +189,7 @@ class _Environment(Environment, PlatformInterface):
         # Services and actions depend on platform being initialized
         self._register_services()
         self._register_actions()
-        self._register_metadata_providers()
+        self._register_metadata_extensions()
 
         # Logs
         self._message_log = logging.getLogger("messaging")
@@ -478,6 +481,10 @@ class _Environment(Environment, PlatformInterface):
         self.messaging.send_message(response, delay)
         return True, 0
 
+    def create_metadata(self, parent: Optional[Message] = None,
+                        message_type: Optional[MessageType] = None) -> PlatformMetadata:
+        return self._metadata_extensions.create(parent, message_type)
+
     # ------------------------------------------------------------------------------------------------------------------
     # Internal functions
     # TODO: Bloody names!
@@ -683,13 +690,37 @@ class _Environment(Environment, PlatformInterface):
         plugin_providers = entry_points(group="cyst.metadata_providers")
         for s in plugin_providers:
             provider_description = s.load()
+            self._register_metadata_provider(provider_description)
 
-            if provider_description.namespace in self._metadata_providers:
-                print("Metadata provider with namespace {} already registered, skipping ...".format(
-                    provider_description.namespace))
-            else:
-                provider = provider_description.creation_fn()
-                self._metadata_providers[provider_description.namespace] = provider
+    def _register_metadata_provider(self, provider_description: MetadataProviderDescription) -> None:
+        # Used directly by tests, to register providers outside entry points.
+        if provider_description.namespace in self._metadata_providers:
+            print("Metadata provider with namespace {} already registered, skipping ...".format(
+                provider_description.namespace))
+        else:
+            provider = provider_description.creation_fn()
+            self._metadata_providers[provider_description.namespace] = RegisteredMetadataProvider(
+                provider, list(provider_description.provides))
+
+    def _register_metadata_extensions(self) -> None:
+
+        plugin_extensions = entry_points(group="cyst.metadata_extensions")
+        for s in plugin_extensions:
+            extension_description = s.load()
+
+            if not isinstance(extension_description, MetadataExtensionDescription):
+                raise RuntimeError(f"Metadata extension of unsupported type [{type(extension_description)}] "
+                                   f"intercepted. Please, fix the installation.")
+
+            # Unlike other plugins, a duplicate name is an error, not a skip
+            self._metadata_extensions.register(extension_description)
+
+        enabled = os.environ.get("CYST_METADATA_EXTENSIONS", "")
+        self._metadata_extensions.enable_from_environment([name.strip() for name in enabled.split(",") if name.strip()])
+
+    def _register_metadata_extension(self, description: MetadataExtensionDescription, enabled: bool) -> None:
+        # Registration outside entry points, for tests. `enabled` replaces the description's default.
+        self._metadata_extensions.register(description, enabled)
 
     def _register_platforms(self) -> None:
 

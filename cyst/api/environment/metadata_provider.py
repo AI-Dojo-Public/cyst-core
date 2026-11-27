@@ -1,7 +1,6 @@
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
-from deprecated.sphinx import versionchanged
-from typing import Callable
+from dataclasses import dataclass, field
+from typing import Callable, List
 
 from cyst.api.environment.configuration import ActionConfiguration
 from cyst.api.environment.stores import ActionStore
@@ -12,14 +11,20 @@ from cyst.api.logic.metadata import Metadata
 
 class MetadataProvider(ABC):
     """
-    Metadata providers supply messages with additional information that are meant to mimic observations that can be
-    done in the real life. Two typical examples of metadata can be 1) flow information, 2) results of traffic analyses.
+    Metadata providers supply messages with observables that an action of their namespace would produce in real life,
+    such as flow information. Conclusions drawn from observing traffic, such as IDS alerts, are not metadata (see
+    :class:`cyst.api.logic.metadata.Metadata`).
     """
-    @versionchanged(version="0.6.0", reason="Metadata are collected for a whole message at the time of sending and are no longer solely dependent on Action.")
     @abstractmethod
-    def get_metadata(self, action: Action, message: Message) -> Metadata:
+    def set_metadata(self, action: Action, message: Message, metadata: Metadata) -> None:
         """
-        This function should return metadata that correspond to the given message.
+        Sets the values of metadata extensions that correspond to the given message. Metadata are collected for a
+        whole message at the time of sending. Several providers can act on one message, and each of them writes into
+        the same metadata.
+
+        The provider gets the metadata with the same access as agents: hidden values can be set but not read. It can
+        set only the extensions declared in its description's `provides`; setting another one raises ValueError. If the
+        extension already has a value, the extension's merge function combines it with the new one.
 
         :param action: The action for which the metadata should be provided. Given that a message can carry multiple
             actions, a metadata provider must adhere to this parameter and not try to extract it from the message
@@ -30,9 +35,9 @@ class MetadataProvider(ABC):
             necessary to supply correct metadata, such as message type, message status, etc.
         :type message: Message
 
-        :return: A metadata associated with the message.
+        :param metadata: The metadata of the message to set the values in.
+        :type metadata: Metadata
         """
-        pass
 
 
 @dataclass
@@ -46,8 +51,14 @@ class MetadataProviderDescription:
     :type description: str
 
     :param creation_fn: A factory function that creates instances of the metadata provider.
-    :type creation_fn: Callable[[ActionStore, ActionConfiguration], MetadataProvider]
+    :type creation_fn: Callable[[], MetadataProvider]
+
+    :param provides: Names of the metadata extensions the provider sets. The provider is called only if at least one
+        of them is enabled in the run, and setting any other extension fails. When a provider sets an extension that
+        already has a value, e.g., from another provider, the extension's merge function combines the two.
+    :type provides: List[str]
     """
     namespace: str
     description: str
     creation_fn: Callable[[], MetadataProvider]
+    provides: List[str] = field(default_factory=list)

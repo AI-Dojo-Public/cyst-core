@@ -12,14 +12,15 @@ from cyst.api.environment.data_model import ActionModel
 from cyst.api.environment.message import Request, Response, Status, Message, MessageType, StatusValue, StatusOrigin, \
     ComponentState, Signal
 from cyst.api.environment.messaging import EnvironmentMessaging
+from cyst.api.environment.platform_interface import PlatformMetadata
 from cyst.api.logic.access import Authorization, AuthenticationTarget, AuthenticationToken
 from cyst.api.logic.action import Action, ActionType
-from cyst.api.logic.metadata import Metadata
 from cyst.api.network.node import Node
 from cyst.api.network.session import Session
 from cyst.api.host.service import ActiveService
 
 from cyst.core.logic.action import ActionImpl
+from cyst.core.logic.metadata import ProviderMetadata
 
 if TYPE_CHECKING:
     from cyst.core.environment.environment import _Environment
@@ -144,23 +145,19 @@ def _send_message(self: _Environment, message: Message, delay: int = 0) -> None:
 
             # --------------------------------------------------------------------------------------------------------------
             # Enrich the message with metadata. The rule of thumb is that actions with components get the metadata from
-            # them. Otherwise, their metadata provider is queried.
+            # them. Otherwise, their metadata provider is queried. Providers set values in the metadata the message
+            # already carries, so that nothing written before sending, e.g., by an agent, gets lost.
             action_queue = []
             extract_metadata_action(message.action, action_queue)
 
-            message_metadata = Metadata()
-            message_metadata.flows = []
-
-            # TODO: This is only temporary and probably a subject to changes, because of many undefined corner cases
+            # Providers are called only if they set an extension enabled in the run, and they can set only the
+            # extensions they declare. Values set by several writers are combined by the extension's merge function.
+            metadata = PlatformMetadata.cast_from(message.metadata)
             for action in action_queue:
-                for namespace, provider in self._metadata_providers.items():
-                    if action.id.startswith(namespace):
-                        metadata = provider.get_metadata(action, message)
-                        # TODO: Currently we are only considering flows
-                        if metadata.flows:
-                            message_metadata.flows.extend(metadata.flows)
-
-            message.set_metadata(message_metadata)
+                for namespace, registered in self._metadata_providers.items():
+                    if action.id.startswith(namespace) and self._metadata_extensions.any_enabled(registered.provides):
+                        view = ProviderMetadata(metadata, self._metadata_extensions, namespace, registered.provides)
+                        registered.provider.set_metadata(action, message, view)
 
             # --------------------------------------------------------------------------------------------------------------
             # Send it to the platform.

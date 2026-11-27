@@ -10,7 +10,6 @@ from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.host.service import ServiceState
 from cyst.api.logic.access import Authorization, AuthenticationTarget, AuthenticationToken
 from cyst.api.logic.action import Action, ActionType
-from cyst.api.logic.metadata import Metadata
 from cyst.api.network.firewall import Firewall
 from cyst.api.network.session import Session
 from cyst.api.utils.counter import Counter
@@ -44,7 +43,8 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
                        session: Optional[Session] = None,
                        auth: Optional[Union[Authorization, AuthenticationToken]] = None,
                        original_request: Optional[Request] = None) -> Request:
-        return RequestImpl(dst_ip, dst_service, action, session, auth, original_request)
+        metadata = self._platform._platform_interface.create_metadata(original_request, MessageType.REQUEST)
+        return RequestImpl(dst_ip, dst_service, action, session, auth, original_request, metadata=metadata)
 
     def create_response(self, request: Request, status: Status, content: Optional[Any] = None,
                         session: Optional[Session] = None,
@@ -52,7 +52,8 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
                         original_response: Optional[Response] = None):
         # Let's abuse the duck typing and "cast" Request to RequestImpl
         if isinstance(request, RequestImpl):
-            response = ResponseImpl(request, status, content, session, auth, original_response)
+            metadata = self._platform._platform_interface.create_metadata(request, MessageType.RESPONSE)
+            response = ResponseImpl(request, status, content, session, auth, original_response, metadata=metadata)
             return response
         else:
             raise ValueError("Malformed request passed to create a response from")
@@ -60,7 +61,9 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
     def create_signal(self, signal_origin: str, state: ComponentState, effect_origin: str,
                       effect_message: Optional[int] = None, effect_description: str = "",
                       effect_parameters: Optional[Dict[str, Any]] = None) -> Signal:
-        return SignalImpl(signal_origin, state, effect_origin, effect_message, effect_description, effect_parameters)
+        metadata = self._platform._platform_interface.create_metadata()
+        return SignalImpl(signal_origin, state, effect_origin, effect_message, effect_description, effect_parameters,
+                          metadata=metadata)
 
     def open_session(self, request: Request, reverse_direction: bool = False) -> Session:
         return _open_session(self._platform, request, reverse_direction)
@@ -296,9 +299,9 @@ async def _message_process(self: CYSTPlatform, message: Message) -> None:
 
             # TODO: Parametrization of platform
             processing_time += msecs(20).to_float()
-            response = ResponseImpl(message, Status(StatusOrigin.NODE, StatusValue.ERROR),
-                                    "Nonexistent service {} at node {}".format(message.dst_service, message.dst_ip),
-                                    session=message.session, auth=message.auth)
+            response = self._environment_messaging.create_response(message, Status(StatusOrigin.NODE, StatusValue.ERROR),
+                                                                   "Nonexistent service {} at node {}".format(message.dst_service, message.dst_ip),
+                                                                   session=message.session, auth=message.auth)
             self._environment_messaging.send_message(response, processing_time)
 
         # Service exists and it is passive
@@ -308,9 +311,9 @@ async def _message_process(self: CYSTPlatform, message: Message) -> None:
                 return
 
             if current_node.services[message.dst_service].passive_service.state != ServiceState.RUNNING:
-                response = ResponseImpl(message, Status(StatusOrigin.NODE, StatusValue.ERROR),
-                                        "Service {} at node {} is not running".format(message.dst_service, message.dst_ip),
-                                        session=message.session, auth=message.auth)
+                response = self._environment_messaging.create_response(message, Status(StatusOrigin.NODE, StatusValue.ERROR),
+                                                                       "Service {} at node {} is not running".format(message.dst_service, message.dst_ip),
+                                                                       session=message.session, auth=message.auth)
                 self._environment_messaging.send_message(response, processing_time)
             else:
                 # Delay it by the time it took to process the last hop

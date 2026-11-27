@@ -4,3 +4,6 @@ venv/
 build/
 cyst_core.egg-info/
 dist/
+tests/test_file.txt
+tests/cyst.db
+tests/**/*.log

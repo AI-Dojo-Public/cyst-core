@@ -11,7 +11,7 @@ from cyst.api.network.node import Node
 from cyst.api.network.firewall import FirewallPolicy, FirewallRule, FirewallChainType
 from cyst.api.utils.duration import msecs
 
-from cyst.platform.environment.message import MessageImpl, RequestImpl, ResponseImpl
+from cyst.platform.environment.message import MessageImpl, RequestImpl
 from cyst.platform.network.node import NodeImpl
 from cyst.platform.network.elements import PortImpl, InterfaceImpl, Endpoint, Resolver
 from cyst.platform.network.firewall import FirewallImpl
@@ -269,7 +269,7 @@ class Router(NodeImpl):
 
         # Do not process messages that are going on for far too long
         if message.decrease_ttl() == 0:
-            m = ResponseImpl(message, status=Status(StatusOrigin.NETWORK, StatusValue.FAILURE), content="TTL expired", session=message.session)
+            m = self._env.create_response(message, status=Status(StatusOrigin.NETWORK, StatusValue.FAILURE), content="TTL expired", session=message.session)
             m.set_next_hop()
             self._env.send_message(m, delay + self._default_processing_time)
             return False, processing_delay
@@ -301,7 +301,7 @@ class Router(NodeImpl):
         if message.type == MessageType.REQUEST:
             port = self._request_cache.get(message.id, -1)
             if port != -1:
-                m = ResponseImpl(message, status=Status(StatusOrigin.NETWORK, StatusValue.FAILURE),
+                m = self._env.create_response(message, status=Status(StatusOrigin.NETWORK, StatusValue.FAILURE),
                                  content="Message stuck in a cycle", session=message.session)
                 # The next hop is automatically calculated because it is a response
                 m.set_next_hop(Endpoint(self.id, port, self._ports[port].ip), self._ports[port].endpoint)
@@ -333,7 +333,7 @@ class Router(NodeImpl):
                 return True, processing_delay
             # It is, but in another network
             else:
-                m = ResponseImpl(message, status=Status(StatusOrigin.NETWORK, StatusValue.FAILURE),
+                m = self._env.create_response(message, status=Status(StatusOrigin.NETWORK, StatusValue.FAILURE),
                              content="Host unreachable", session=message.session)
                 # The next hop is automatically calculated because it is a response
                 m.set_next_hop()
@@ -342,7 +342,7 @@ class Router(NodeImpl):
 
         # It is not, but belongs to router's constituency
         elif self._is_local_ip(message.dst_ip):
-            m = ResponseImpl(message, status=Status(StatusOrigin.NETWORK, StatusValue.FAILURE), content="Host unreachable", session=message.session)
+            m = self._env.create_response(message, status=Status(StatusOrigin.NETWORK, StatusValue.FAILURE), content="Host unreachable", session=message.session)
             # The next hop is automatically calculated because it is a response
             m.set_next_hop()
             self._env.send_message(m, delay + self._default_processing_time)
@@ -357,7 +357,7 @@ class Router(NodeImpl):
                         self._request_cache[message.id] = message.current.port
                     return True, processing_delay
 
-            m = ResponseImpl(message, status=Status(StatusOrigin.NETWORK, StatusValue.FAILURE), content="Network address {} not routable".format(message.dst_ip), session=message.session)
+            m = self._env.create_response(message, status=Status(StatusOrigin.NETWORK, StatusValue.FAILURE), content="Network address {} not routable".format(message.dst_ip), session=message.session)
             m.set_next_hop()
             self._env.send_message(m, delay + self._default_processing_time)
             return False, processing_delay

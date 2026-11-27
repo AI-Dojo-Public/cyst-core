@@ -98,9 +98,6 @@ class ResourceMessage(ResourceMsg):
     def metadata(self) -> Metadata:
         raise NotImplementedError("Resources do not implement ordinary Message attributes.")
 
-    def set_metadata(self, metadata: Metadata) -> None:
-        raise NotImplementedError("Resources do not implement ordinary Message attributes.")
-
     @property
     def platform_specific(self) -> Dict[str, Any]:
         raise NotImplementedError("Resources do not implement ordinary Message attributes.")

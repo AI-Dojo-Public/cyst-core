@@ -22,6 +22,7 @@ from cyst.api.configuration.infrastructure.log import LogConfig, LogSource, log_
 from cyst.api.configuration.logic.access import AuthorizationConfig, AuthenticationProviderConfig, AccessSchemeConfig, \
     AuthorizationDomainConfig, FederatedAuthorizationConfig, AuthenticationTokenConfig
 from cyst.api.configuration.logic.data import DataConfig
+from cyst.api.configuration.logic.metadata import MetadataConfig
 from cyst.api.configuration.logic.exploit import VulnerableServiceConfig, ExploitParameterConfig, ExploitConfig
 from cyst.api.configuration.network.elements import PortConfig, InterfaceConfig, ConnectionConfig, RouteConfig, SessionConfig
 from cyst.api.configuration.network.firewall import FirewallChainConfig, FirewallConfig, FirewallPolicy, FirewallChainType
@@ -54,6 +55,7 @@ class Configurator:
         self._physical_access_config: List[PhysicalAccessConfig] = []
         self._physical_location_config: List[PhysicalLocationConfig] = []
         self._physical_connection_config: List[PhysicalConnectionConfig] = []
+        self._metadata: List[MetadataConfig] = []
         self._config_parametrization: ConfigParametrization | None = None
 
     def __getstate__(self):
@@ -81,6 +83,7 @@ class Configurator:
         self._access_schemes.clear()
         self._authorization_domains.clear()
         self._logs.clear()
+        self._metadata.clear()
 
     # ------------------------------------------------------------------------------------------------------------------
     # All these _process_XXX functions resolve nested members to their id. In the end of the preprocessing, there should
@@ -355,6 +358,13 @@ class Configurator:
     def _process_PhysicalConnectionConfig(self, cfg: PhysicalConnectionConfig) -> str:
         self._refs[cfg.ref] = cfg
         self._physical_connection_config.append(cfg)
+        return cfg.ref
+
+    def _process_MetadataConfig(self, cfg: MetadataConfig) -> str:
+        self._refs[cfg.ref] = cfg
+        self._metadata.append(cfg)
+        for extension in cfg.extensions:
+            self._refs[extension.ref] = extension
         return cfg.ref
 
     def _process_ConfigParametrization(self, cfg: ConfigParametrization) -> str:
@@ -635,6 +645,11 @@ class Configurator:
     # ------------------------------------------------------------------------------------------------------------------
     # Configuration of global stuff that is not relegated to platforms
     def configure(self):
+
+        # --------------------------------------------------------------------------------------------------------------
+        # Metadata extensions:
+        for cfg in self._metadata:
+            self._env._metadata_extensions.configure(cfg.extensions)
 
         # --------------------------------------------------------------------------------------------------------------
         # Logs:

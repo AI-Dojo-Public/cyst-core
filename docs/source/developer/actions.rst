@@ -566,11 +566,68 @@ CYST currently gives access to the action property of a message to active servic
 be read under normal, realistic situations.
 
 In CYST Request and Responses are atomic. This means that either one can cover a number of network flows over an
-arbitrary time span. To capture the statistical properties of these exchanges, each message contains a
-:class:`cyst.api.logic.metadata.Metadata`. And these metadata are supplied by metadata providers.
+arbitrary time span. To capture what could be observed about these exchanges, each message carries
+:class:`cyst.api.logic.metadata.Metadata`. Metadata are not a fixed structure, but a container of *metadata
+extensions*. Each extension is a named piece of information with its own type. For example, the built-in extension
+``cyst:flow`` holds addresses and network flows in a :class:`cyst.api.logic.metadata.FlowMetadata`.
 
-A metadata provider, much like a behavioral model, can exist as a separate package that gets registered into the system.
-As usual, copy it from the templates repository, or follow the code here.
+Before you add an extension of your own, keep in mind what metadata are for. They carry two kinds of information and
+nothing else:
+
+    - Observables of the message itself, as they can be seen wherever the message is being handled. Who can see them
+      follows from who handles the message - its sender, its destination, and the traffic processors on its path.
+    - Hidden values, which are not meant to be observed by anyone within the simulation, such as the ground truth for
+      evaluating a run. Agents can write them, but they can't read them.
+
+What metadata are definitely not for are conclusions of observers. If your IDS spots an attack, it should send a
+message to whoever cares, not stick a label on the attacker's message. Otherwise, the attacker will happily read the
+label on the way back.
+
+Metadata extensions
+-------------------
+An extension is described by a :class:`cyst.api.logic.metadata.MetadataExtensionDescription` and registered into the
+system through the ``cyst.metadata_extensions`` entry point, just like any other plugin.
+
+        .. code-block:: python
+
+                @dataclass
+                class AwesomePackets:
+                    sizes: List[int] = field(default_factory=list)
+
+
+                awesome_packets_description = MetadataExtensionDescription(
+                    name="awesome:packets",
+                    version="1.0.0",
+                    description="Packet sizes of awesome exchanges",
+                    schema=AwesomePackets,
+                    merge=lambda existing, new: AwesomePackets(existing.sizes + new.sizes)
+                )
+
+The name and the schema both identify the extension, so you can use either of them to get to its value, e.g.,
+``message.metadata.get(AwesomePackets)``. Apart from that, the description lets you set:
+
+    - ``visibility`` - ``Visibility.HIDDEN`` makes the values write-only for everyone in the simulation.
+    - ``inheritance`` - what a response, or a request created in reaction to another one, gets from its parent.
+      By default, nothing. And mind you, a response copying an observable extension carries back to the sender whatever
+      was set on the request along the way.
+    - ``merge`` - how to combine values, when more metadata providers set the extension on one message.
+
+Extensions coming from plugins are disabled by default, so they cost nothing, unless you ask for them. You can enable
+them in the configuration:
+
+        .. code-block:: python
+
+                env.configure(..., MetadataConfig(extensions=[MetadataExtensionConfig(extension="awesome:packets")]))
+
+or through the ``CYST_METADATA_EXTENSIONS`` environment variable, which takes a comma-separated list of extension names.
+Enabling an extension that is not installed fails right away, so you won't find out at the end of a long run that
+your data are missing.
+
+Writing metadata providers
+--------------------------
+The values in metadata are supplied by metadata providers. A metadata provider, much like a behavioral model, can exist
+as a separate package that gets registered into the system. As usual, copy it from the templates repository, or follow
+the code here.
 
 .. tabs::
 
@@ -608,10 +665,10 @@ We begin with imports.
 
         .. code-block:: python
 
-                from cyst.api.environment.message import Message
+                from cyst.api.environment.message import Message, MessageType
                 from cyst.api.environment.metadata_provider import MetadataProvider, MetadataProviderDescription
                 from cyst.api.logic.action import Action
-                from cyst.api.logic.metadata import Metadata, Flow, FlowDirection, TCPFlags, Protocol
+                from cyst.api.logic.metadata import Metadata, FlowMetadata, Flow, FlowDirection, TCPFlags, Protocol
 
 As you can see, the number of imports is much smaller than for behavioral models. The reason is simple - metadata
 providers can have only very small and indirect influence over the environment.
@@ -622,7 +679,7 @@ Their structure is similarly simple (renamed from template):
 
                 class AwesomeMetadataProvider(MetadataProvider):
 
-                        def get_metadata(self, action: Action, message: Message) -> Metadata:
+                        def set_metadata(self, action: Action, message: Message, metadata: Metadata) -> None:
                                 pass
 
 And their registration mechanism is mostly identical to behavioral models:
@@ -637,14 +694,20 @@ And their registration mechanism is mostly identical to behavioral models:
                 metadata_provider_description = MetadataProviderDescription(
                     namespace="awesome",
                     description="Metadata provider for awesome action namespace",
-                    creation_fn=create_cam_mp
+                    creation_fn=create_awesome_mp,
+                    provides=["cyst:flow"]
                 )
 
 As you can see, metadata providers are also bound to a certain namespace. The namespace, however, has a bit different
-semantics this time. Unlike behavioral models, multiple metadata providers can act one one message. The namespace is
-thus understood as a prefix and there can be multiple providers with the same namespace. If you are wondering why would
-you want to have such thing then consider different providers supplying different information. One providing flow data,
-one packet-level information, one aggregate statistics, etc.
+semantics this time. It is understood as a prefix, so multiple metadata providers can act on one message. A provider
+for ``awesome`` and another one for ``awesome:scan`` will both get to see the action ``awesome:scan:tcp_syn``. If you are
+wondering why would you want to have such thing then consider different providers supplying different information. One
+providing flow data, one packet-level information, one aggregate statistics, etc.
+
+The ``provides`` list states which extensions the provider sets. It is not just a polite declaration. The provider
+gets called only if at least one of these extensions is enabled, and an attempt to set any other extension ends with
+an exception. When two providers set the same extension, the extension's ``merge`` function combines their values.
+Without it, the later provider wins.
 
 But let's get back to the implementation. Here is an example of how to assign flow metadata to a scan (sorry, no
 statistical properties for punches).
@@ -652,9 +715,8 @@ statistical properties for punches).
     .. code-block:: python
         :linenos:
 
-        def get_metadata(self, action: Action, message: Message) -> Metadata:
-            result = Metadata()
-            if action.id == "awesome::tcp_syn_scan":
+        def set_metadata(self, action: Action, message: Message, metadata: Metadata) -> None:
+            if action.id == "awesome:tcp_syn_scan":
                 if message.type == MessageType.REQUEST:
                     direction = FlowDirection.REQUEST
                     flags = TCPFlags.S | TCPFlags.F
@@ -673,20 +735,24 @@ statistical properties for punches).
                     flags=flags,
                     protocol=Protocol.TCP
                 )
-                result.flows = [f]
+                metadata.set(FlowMetadata, FlowMetadata(flows=[f]))
 
-            return result
-
-As you can see, the whole point of the provider in this case is to create network flow information (14-21), according
-to the action type (3), message direction (4-9), with just a hint of random tomfoolery (11, 12).
+As you can see, the whole point of the provider in this case is to create network flow information (13-21), according
+to the action type (2), message direction (3-8), with just a hint of random tomfoolery (10, 11).
 
 A word of warning - always make decisions based on the action provided in the function parameters, not on the action in
 the input message. As you will see later, it can get a bit hairy and from this point of view, you will not be able to
-tell which action is the correct one.
+tell which action is the correct one. The reason are action components, which we get to in the next section. If an
+action has components, the provider is not called for the action itself, but for each of its components (and their
+components, all the way down), each time with the component as the ``action`` parameter. The message, however, keeps
+carrying the top-level action, so if you looked there, you would be analyzing the same action over and over, never
+knowing which component you were asked about.
 
-As we mentioned earlier, Requests and Responses are atomic, so the metadata is always assigned to those in full. This
+As we mentioned earlier, Requests and Responses are atomic, so the metadata are assigned to them as a whole. This
 means that metadata providers are invoked on each ``send_message`` call. Therefore, you can alter the metadata in case
-of success, failure, or error, or any other message properties.
+of success, failure, or error, or any other message properties. Just remember that you are setting values in the
+metadata the message already carries. Whatever was set before, e.g., by the agent that sent the message, stays there,
+unless you overwrite it.
 
 Behavioral models - contd.
 ==========================
