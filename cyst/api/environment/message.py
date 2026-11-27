@@ -280,22 +280,13 @@ class Message(ABC):
     @abstractmethod
     def metadata(self) -> Metadata:
         """
-        Metadata associated with the message. The metadata is supplied to the message by metadata providers (see
-        :class:`cyst.api.environment.metadata_provider.MetadataProvider`). The metadata mechanism is intended to
-        provide at least some information for active services, who are not able to see the action portion of a
-        message (at least that is the plan, currently they can).
+        Metadata associated with the message. They are attached when the message is created and are never replaced;
+        only the values of their extensions change. Values are set by agents, by metadata providers (see
+        :class:`cyst.api.environment.metadata_provider.MetadataProvider`) and by the platform. The metadata mechanism
+        is intended to provide at least some information for active services, who are not able to see the action
+        portion of a message (at least that is the plan, currently they can).
 
         :rtype: Metadata
-        """
-
-    @abstractmethod
-    def set_metadata(self, metadata: Metadata) -> None:
-        """
-        Sets a metadata to the message. This call overwrites the original value, so, if there is a multitude of
-        metadata providers, it is advisable to use :func:`add_metadata()`.
-
-        :param metadata: A new value of the metadata.
-        :type metdata: Metadata
         """
 
     @versionadded(version="0.6.0")

@@ -1,9 +1,63 @@
 from abc import ABC, abstractmethod
-from typing import Tuple, Optional
+from typing import Any, Mapping, Tuple, Optional, Type, Union
 
-from cyst.api.environment.message import Request, Response, Message
+from cyst.api.environment.message import Request, Response, Message, MessageType
 from cyst.api.host.service import Service
+from cyst.api.logic.metadata import Metadata, T
 from cyst.api.network.node import Node
+
+
+class PlatformMetadata(Metadata):
+    """
+    The platform's view of message metadata: full read and write access to extensions of both visibilities. Platforms
+    get it from :func:`PlatformInterface.create_metadata`. Other code can reach it with :func:`cast_from`, which is a
+    deliberate step outside the API meant for agents and models, akin to casting messages to their implementation.
+
+    Platforms set values, but they cannot change which extensions a message carries. That is decided by the core.
+    """
+
+    @abstractmethod
+    def get_any(self, extension: Union[str, Type[T]]) -> Optional[T]:
+        """
+        Gets the value of an extension of any visibility.
+
+        :param extension: The name or the schema type of the extension.
+        :type extension: Union[str, Type[T]]
+
+        :return: The value, or None if it has not been set or the extension is not enabled. It is the stored object
+            itself, not a copy: the platform may change it in place.
+        """
+
+    @abstractmethod
+    def set_any(self, extension: Union[str, Type[T]], value: Optional[T]) -> None:
+        """
+        Sets the value of an extension of any visibility. A copy of the value is stored, so changing the object
+        afterwards does not affect the metadata. Setting None removes the value. If the extension is not enabled in the
+        current run, nothing happens.
+
+        :param extension: The name or the schema type of the extension.
+        :type extension: Union[str, Type[T]]
+
+        :param value: The new value. It must be an instance of the extension's schema type.
+        :type value: Optional[T]
+
+        :raises TypeError: If the value does not match the schema of an enabled extension.
+        """
+
+    @abstractmethod
+    def values(self) -> Mapping[str, Any]:
+        """
+        Gets all values that have been set.
+
+        :return: The values of both visibilities, keyed by the extension's name.
+        """
+
+    @staticmethod
+    def cast_from(o: Metadata) -> 'PlatformMetadata':
+        if isinstance(o, PlatformMetadata):
+            return o
+        else:
+            raise ValueError("Malformed underlying object passed with the Metadata interface")
 
 
 class PlatformInterface(ABC):
@@ -39,3 +93,24 @@ class PlatformInterface(ABC):
     @abstractmethod
     def process_response(self, response: Response) -> Tuple[bool, int]:
         pass
+
+    @abstractmethod
+    def create_metadata(self, parent: Optional[Message] = None,
+                        message_type: Optional[MessageType] = None) -> PlatformMetadata:
+        """
+        Creates the metadata for a new message. Every message must carry metadata created by this function, because
+        the core decides which extensions a message carries.
+
+        :param parent: The message the new one is a child of: the request for a response, the original request for
+            a request created in reaction to it. The new metadata then inherit from the parent's, according to each
+            extension's inheritance for `message_type`.
+        :type parent: Optional[Message]
+
+        :param message_type: The type of the new message. It selects the inheritance rule, so it must be provided when
+            `parent` is. Without a parent, it has no effect.
+        :type message_type: Optional[MessageType]
+
+        :return: The metadata, with full access for the platform.
+
+        :raises ValueError: If `parent` is provided without `message_type`.
+        """

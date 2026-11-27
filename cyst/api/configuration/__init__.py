@@ -3,6 +3,7 @@ from cyst.api.configuration.host.service import ActiveServiceConfig, PassiveServ
 from cyst.api.configuration.logic.access import AccessLevel, AuthorizationConfig, AccessSchemeConfig, AuthenticationProviderConfig, AuthorizationDomainConfig, AuthorizationDomainType, FederatedAuthorizationConfig, \
     AuthenticationTokenConfig, AuthenticationProviderType, AuthenticationTokenType, AuthenticationTokenSecurity
 from cyst.api.configuration.logic.data import DataConfig
+from cyst.api.configuration.logic.metadata import MetadataConfig, MetadataExtensionConfig
 from cyst.api.configuration.logic.exploit import ExploitLocality, ExploitCategory, ExploitParameterType, \
      VulnerableServiceConfig, ExploitParameterConfig, ExploitConfig
 from cyst.api.configuration.network.network import NetworkConfig
@@ -18,4 +19,5 @@ __all__ = ["ActiveServiceConfig", "PassiveServiceConfig", "AccessLevel", "Author
            "AccessSchemeConfig", "AuthenticationProviderConfig", "AuthorizationDomainConfig", "AuthorizationDomainType",
            "FederatedAuthorizationConfig", "RouteConfig", "ConfigItem", "ConfigParameter", "ConfigParametrization", "ConfigParameterGroupEntry",
            "ConfigParameterGroupType", "ConfigParameterSingle", "ConfigParameterGroup", "ConfigParameterValueType", "SessionConfig",
-           "AuthenticationTokenConfig", "AuthenticationProviderType", "AuthenticationTokenType", "AuthenticationTokenSecurity"]
+           "AuthenticationTokenConfig", "AuthenticationProviderType", "AuthenticationTokenType", "AuthenticationTokenSecurity",
+           "MetadataConfig", "MetadataExtensionConfig"]

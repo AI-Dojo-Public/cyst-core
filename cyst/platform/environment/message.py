@@ -25,7 +25,8 @@ class Content:
 class MessageImpl(Message):
     def __init__(self, type: MessageType, origin: Endpoint = None, src_ip: IPAddress = None, dst_ip: IPAddress = None,
                  dst_service: str = "", session: Session = None,
-                 auth: Optional[Union[Authorization, AuthenticationToken, AuthenticationTarget]] = None, force_id: int = -1, ttl: int = 64) -> None:
+                 auth: Optional[Union[Authorization, AuthenticationToken, AuthenticationTarget]] = None, force_id: int = -1, ttl: int = 64,
+                 *, metadata: Metadata) -> None:
 
         super(MessageImpl, self).__init__()
 
@@ -57,7 +58,8 @@ class MessageImpl(Message):
 
         self._ttl = ttl
 
-        self._metadata = None
+        # Metadata are created by the core (PlatformInterface.create_metadata) and never replaced
+        self._metadata = metadata
         self._platform_specific: Dict[str, Any] = {}
 
     @property
@@ -219,9 +221,6 @@ class MessageImpl(Message):
     def metadata(self) -> Metadata:
         return self._metadata
 
-    def set_metadata(self, metadata: Metadata) -> None:
-        self._metadata = metadata
-
     @property
     def platform_specific(self) -> Dict[str, Any]:
         return self._platform_specific
@@ -243,7 +242,7 @@ class MessageImpl(Message):
 class RequestImpl(MessageImpl, Request):
     def __init__(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Action = None,
                  session: Session = None, auth: Optional[Union[Authorization, AuthenticationToken, AuthenticationTarget]] = None,
-                 original_request: Optional[Request] = None):
+                 original_request: Optional[Request] = None, *, metadata: Metadata):
 
         if type(dst_ip) is str:
             dst_ip = IPAddress(dst_ip)
@@ -265,7 +264,7 @@ class RequestImpl(MessageImpl, Request):
             _src_ip = original_request.src_ip
 
         super(RequestImpl, self).__init__(MessageType.REQUEST, _origin, _src_ip, dst_ip, dst_service,
-                                          session=_session, auth=_auth)
+                                          session=_session, auth=_auth, metadata=metadata)
 
         if original_request:
             self.src_service = original_request.src_service
@@ -310,10 +309,10 @@ class ResponseImpl(MessageImpl, Response):
     def __init__(self, request: MessageImpl, status: Status = None,
                  content: Any = None, session: Session = None,
                  auth: Optional[Union[Authorization, AuthenticationToken, AuthenticationTarget]] = None,
-                 original_response: Optional[Response] = None) -> None:
+                 original_response: Optional[Response] = None, *, metadata: Metadata) -> None:
 
         super(ResponseImpl, self).__init__(MessageType.RESPONSE, request.current, request.dst_ip, request.src_ip,
-                                           session=session, auth=auth, force_id=request.id)
+                                           session=session, auth=auth, force_id=request.id, metadata=metadata)
 
         self._status = status
         self._content = content
@@ -380,8 +379,9 @@ class ResponseImpl(MessageImpl, Response):
 
 class TimeoutImpl(MessageImpl, Timeout):
 
-    def __init__(self, callback: Union[ActiveService, Callable[[Message], Tuple[bool, int]]], start_time: float, duration: float, parameter: Optional[Any]):
-        super(TimeoutImpl, self).__init__(MessageType.TIMEOUT)
+    def __init__(self, callback: Union[ActiveService, Callable[[Message], Tuple[bool, int]]], start_time: float, duration: float, parameter: Optional[Any],
+                 *, metadata: Metadata):
+        super(TimeoutImpl, self).__init__(MessageType.TIMEOUT, metadata=metadata)
 
         self._start_time = start_time
         self._duration = duration
@@ -421,8 +421,8 @@ class TimeoutImpl(MessageImpl, Timeout):
 
 class ResourceMessageImpl(MessageImpl, Resource):
 
-    def __init__(self, path: str, status: Status, service: str, data: Optional[str]):
-        super(ResourceMessageImpl, self).__init__(type=MessageType.RESOURCE, dst_service=service)
+    def __init__(self, path: str, status: Status, service: str, data: Optional[str], *, metadata: Metadata):
+        super(ResourceMessageImpl, self).__init__(type=MessageType.RESOURCE, dst_service=service, metadata=metadata)
 
         self._path = path
         self._status = status
@@ -443,7 +443,7 @@ class ResourceMessageImpl(MessageImpl, Resource):
 
 class SignalImpl(Signal):
     def __init__(self, signal_origin: str, state: ComponentState, effect_origin: str, effect_message: Optional[int],
-                 effect_description: str, effect_parameters: Optional[Dict[str, Any]]):
+                 effect_description: str, effect_parameters: Optional[Dict[str, Any]], *, metadata: Metadata):
         self._signal_origin = signal_origin
         self._state = state
         self._effect_origin = effect_origin
@@ -452,7 +452,7 @@ class SignalImpl(Signal):
         self._effect_parameters = effect_parameters if effect_parameters else {}
         self._id = Counter().get("message")
         self._local_ip = IPAddress("127.0.0.1")
-        self._metadata = Metadata()
+        self._metadata = metadata
 
     @property
     def signal_origin(self) -> str:
@@ -517,9 +517,6 @@ class SignalImpl(Signal):
     @property
     def metadata(self) -> Metadata:
         return self._metadata
-
-    def set_metadata(self, metadata: Metadata) -> None:
-        return
 
     @property
     def platform_specific(self) -> Dict[str, Any]:

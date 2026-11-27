@@ -177,7 +177,8 @@ class CYSTPlatform(Platform, EnvironmentConfiguration, Clock):
             return datetime.fromtimestamp(self._init_time + self._time)
 
     def timeout(self, callback: Union[ActiveService, Callable[[Timeout], None]], delay: float, parameter: Any = None) -> None:
-        timeout = TimeoutImpl(callback, self.current_time(), delay, parameter)
+        timeout = TimeoutImpl(callback, self.current_time(), delay, parameter,
+                              metadata=self._platform_interface.create_metadata())
         self._environment_messaging.send_message(timeout, int(delay))
 
     # ------------------------------------------------------------------------------------------------------------------

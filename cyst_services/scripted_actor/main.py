@@ -21,7 +21,13 @@ class ScriptedActorControl(ABC):
 
     @abstractmethod
     def execute_action(self, target: str, service: str, action: Action, session: Session | str | None = None,
-                       auth: Optional[Union[Authorization, AuthenticationToken]] = None) -> None:
+                       auth: Optional[Union[Authorization, AuthenticationToken]] = None,
+                       metadata: Optional[Dict[Union[str, type], Any]] = None) -> Request:
+        """
+        Sends a request with the given action. The values in `metadata` are set in the request's metadata before it is
+        sent, keyed by extension name or schema type. This is how a scenario labels the requests of its actor, e.g.,
+        with hidden ground truth. Returns the sent request.
+        """
         pass
 
     @abstractmethod
@@ -79,7 +85,8 @@ class ScriptedActor(ActiveService, ScriptedActorControl):
         return self._sessions
 
     def execute_action(self, target: str, service: str, action: Action, session: Session | str | None = None,
-                       auth: Optional[Union[Authorization, AuthenticationToken]] = None) -> None:
+                       auth: Optional[Union[Authorization, AuthenticationToken]] = None,
+                       metadata: Optional[Dict[Union[str, type], Any]] = None) -> Request:
 
         if isinstance(session, str):
             s = self._sessions.get(session, None)
@@ -90,7 +97,11 @@ class ScriptedActor(ActiveService, ScriptedActorControl):
                 session = s
 
         request = self._messaging.create_request(target, service, action, session=session, auth=auth)
+        if metadata:
+            for extension, value in metadata.items():
+                request.metadata.set(extension, value)
         self._messaging.send_message(request)
+        return request
 
     async def process_message(self, message: Message) -> Tuple[bool, int]:
         self._last_message_type = message.type

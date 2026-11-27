@@ -52,6 +52,15 @@ packages = [
     deprecated = "^1.2.18"
     sqlalchemy = "^2.0.41"
 
+# Building the documentation in docs/source: poetry install --with docs
+[tool.poetry.group.docs]
+    optional = true
+
+[tool.poetry.group.docs.dependencies]
+    sphinx = ">=7.2"
+    sphinx-rtd-theme = ">=2.0.0"
+    sphinx-tabs = ">=3.4.5"
+
 [build-system]
     requires = ["poetry-core"]
     build-backend = "poetry.core.masonry.api"
@@ -70,6 +79,9 @@ packages = [
     firewall="cyst.platform.network.firewall:service_description"
 
 [tool.poetry.plugins."cyst.metadata_providers"]
+
+[tool.poetry.plugins."cyst.metadata_extensions"]
+    cyst_flow="cyst.core.logic.metadata:flow_metadata_description"
 
 [tool.poetry.plugins."cyst.platforms"]
     cyst_simulated_time="cyst.platform.main:simulated_time_platform_description"
