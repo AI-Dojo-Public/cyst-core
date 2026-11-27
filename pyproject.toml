@@ -46,11 +46,15 @@ packages = [
     semver = ">=3.0.2"
     networkx = ">=3.2.1"
     cachetools = ">=5.3.2"
-    pyserde = ">=0.12.5"
+    # 0.29.0 and newer reject IPAddress and ServiceParameter (py-flags) fields in the configuration classes
+    pyserde = ">=0.12.5,<0.29"
     importlib_metadata = ">=6.8.0"
     jsonpickle = ">=3.0.2"
     deprecated = "^1.2.18"
     sqlalchemy = "^2.0.41"
+	coverage = "^7.17.5"
+	pytest = "^9.2.0"
+	pytest-cov = "^7.1.0"
 
 # Building the documentation in docs/source: poetry install --with docs
 [tool.poetry.group.docs]
