@@ -150,6 +150,8 @@ class AuthenticationTokenImpl(AuthenticationToken):
         # TODO: Until the concept of sealed data is introduced in the code, all is assumed to be OPEN
         value = uuid.uuid4()
         self._content = None
+        # The value the content was created from. Tokens are compared by it, until hashed/encrypted data is implemented.
+        self._content_value = None
 
     @property
     def id(self) -> str:
@@ -187,7 +189,16 @@ class AuthenticationTokenImpl(AuthenticationToken):
     def _set_content(self, value) -> 'AuthenticationToken':
         # this is only needed until we resolve hashed/encrypted data
         self._content = DataImpl("", value)
+        self._content_value = value
         return self  # just so we can chain call with constructor
+
+    def matches(self, other: AuthenticationToken) -> bool:
+        """
+        Checks whether the other token is this one or its copy: the same identity and the same content. A token without
+        content matches nothing.
+        """
+        return isinstance(other, AuthenticationTokenImpl) and self._content_value is not None and \
+            other.identity == self.identity and other._content_value == self._content_value
 
 
 
@@ -366,8 +377,8 @@ class AuthenticationProviderImpl(AuthenticationProvider):
 
     def token_is_registered(self, token: AuthenticationToken):
         for token_state in set(self._tokens):
-            if token_state.token.identity == token.identity and token.content is not None:
-                # This is pretty weak but until encrypted/hashed stuff is implemented its okay for testing
+            registered = token_state.token
+            if isinstance(registered, AuthenticationTokenImpl) and registered.matches(token):
                 return True
         return False
 
@@ -429,7 +440,10 @@ class AuthenticationProviderImpl(AuthenticationProvider):
         elif self._target.service == srv_id:
             pass
         else:
-            raise RuntimeError  # TODO check what should be done here, exception might be too harsh
+            # A provider is the authentication target of its service, e.g., for the next factor of an access scheme.
+            raise RuntimeError(f"Authentication provider '{self._id}' is already used by the service "
+                               f"'{self._target.service}' and can't be used by '{srv_id}' as well. Each service needs "
+                               f"its own provider. A token can be registered with several of them.")
 
     def _set_address(self, ip: IPAddress):
         if self._target.address is None:

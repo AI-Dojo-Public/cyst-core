@@ -6,7 +6,6 @@ from cyst.api.logic.access import AuthenticationProvider, AuthenticationToken, A
 from cyst.api.logic.access import AuthenticationProviderType, AuthenticationTokenType, AuthenticationTokenSecurity
 from cyst.api.network.node import Node
 
-from cyst.platform.logic.access import AuthenticationProviderImpl
 from cyst.platform.logic.access import AuthenticationTokenImpl
 
 """ Environment configuration """
@@ -162,9 +161,8 @@ class AuthenticationProcessTestSSH(unittest.TestCase):
         service = next(filter(lambda x: x.name == "ssh", node.services.values()))
         provider = cls.env.configuration.general.get_object_by_id("ssh_service_local_auth_id",
                                                                   AuthenticationProvider)
-        token = None
-        if isinstance(provider, AuthenticationProviderImpl):
-            token = next(iter(provider._tokens)).token
+        token = cls.env.configuration.general.get_object_by_id("ssh_service_local_auth_id.user1",
+                                                               AuthenticationToken)
 
         assert None not in [node, service, provider, token]
 
@@ -215,11 +213,9 @@ class AuthenticationProcessTestCustomService(unittest.TestCase):
         service = next(filter(lambda x: x.name == "my_custom_service", node.services.values()))
         provider = cls.env.configuration.general.get_object_by_id("my_custom_service_auth_id",
                                                                   AuthenticationProvider)
-        token = None
-        if isinstance(provider, AuthenticationProviderImpl):
-            # TODO: It is confusing that with the change that lead to stte tracking of tokens the name remained _tokens
-            #       It should be token states to prevent confusion and accidental errors.
-            token = next(iter(provider._tokens)).token
+        # The first of the two factors
+        token = cls.env.configuration.general.get_object_by_id("my_custom_service_auth_id.user1",
+                                                               AuthenticationToken)
 
         assert None not in [node, service, provider, token]
 
@@ -274,8 +270,9 @@ class AuthenticationAccessManipulationTest(unittest.TestCase):
         service_local_1fa = next(filter(lambda x: x.name == "ssh", node.services.values()))
 
         provider = cls.env.configuration.general.get_object_by_id("ssh_service_local_auth_id",
-                                                                  AuthenticationProviderImpl)
-        token = provider.get_token_by_identity("user1")
+                                                                  AuthenticationProvider)
+        token = cls.env.configuration.general.get_object_by_id("ssh_service_local_auth_id.user1",
+                                                               AuthenticationToken)
 
         assert None not in [node, service_2fa, service_local_1fa, provider, token]
 

@@ -1,5 +1,4 @@
 import unittest
-import uuid
 
 from netaddr import IPAddress, IPNetwork
 
@@ -8,7 +7,7 @@ from cyst.api.configuration import AuthenticationProviderConfig, PassiveServiceC
     ActiveServiceConfig, RouterConfig, ConnectionConfig, FirewallConfig, FirewallChainConfig
 from cyst.api.host.service import Service
 from cyst.api.logic.access import AccessLevel, AuthenticationProviderType, AuthenticationTokenType, \
-    AuthenticationTokenSecurity, AuthenticationProvider, Authorization
+    AuthenticationTokenSecurity, AuthenticationProvider, AuthenticationToken, Authorization
 from cyst.api.environment.environment import Environment
 from cyst.api.environment.control import EnvironmentState
 from cyst.api.environment.configuration import ServiceParameter
@@ -16,8 +15,6 @@ from cyst.api.environment.message import StatusOrigin, StatusValue, Status
 from cyst.api.network.firewall import FirewallPolicy, FirewallChainType
 from cyst.api.network.node import Node
 from cyst.api.network.session import Session
-
-from cyst.platform.logic.access import AuthenticationTokenImpl
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
 
@@ -34,7 +31,7 @@ ssh_service = PassiveServiceConfig(
     version="8.1.0",
     local=False,
     access_level=AccessLevel.ELEVATED,
-    authentication_providers=[local_password_auth("openssh_local_auth")],
+    authentication_providers=[local_password_auth("openssh_local_auth", id="openssh_local_auth_id")],
     access_schemes=[AccessSchemeConfig(
         authentication_providers=["openssh_local_auth"],
         authorization_domain=AuthorizationDomainConfig(
@@ -121,9 +118,8 @@ class TestMETAIntegration(unittest.TestCase):
         cls._attacker: ScriptedActorControl = cls._env.configuration.service.get_service_interface(
             attacker_service.active_service, ScriptedActorControl)
 
-        # provider = cls._env.configuration.general.get_object_by_id(openssh_local_auth.id, AuthenticationProvider)
-        cls._ssh_token = AuthenticationTokenImpl(AuthenticationTokenType.PASSWORD,
-                                                 AuthenticationTokenSecurity.OPEN, "root", True, "forged_root_token")._set_content(uuid.uuid4())
+        # The token the access scheme of openssh created for root
+        cls._ssh_token = cls._env.configuration.general.get_object_by_id("openssh_local_auth_id.root", AuthenticationToken)
 
     @classmethod
     def tearDownClass(cls) -> None:
