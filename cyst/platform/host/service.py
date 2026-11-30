@@ -1,5 +1,5 @@
 from semver import VersionInfo
-from typing import List, Set, Union, Tuple, Optional, Dict
+from typing import Any, List, Set, Union, Tuple, Optional, Dict
 
 import cyst
 from cyst.api.host.service import Service, ActiveService, PassiveService, ServiceState
@@ -103,6 +103,7 @@ class PassiveServiceImpl(ServiceImpl, PassiveService):
         self._access_schemes: List[AccessScheme] = []
         self._active_authorizations: List[Authorization] = []
         self._authentication_tokens = set()
+        self._properties: Dict[str, Any] = {}
 
     # ------------------------------------------------------------------------------------------------------------------
     # PassiveService
@@ -180,6 +181,10 @@ class PassiveServiceImpl(ServiceImpl, PassiveService):
     @property
     def private_data(self) -> List[Data]:
         return self._private_data
+
+    @property
+    def properties(self) -> Dict[str, Any]:
+        return self._properties
 
     @property
     def public_data(self) -> List[Data]:

@@ -2,6 +2,7 @@ import logging.config
 import uuid
 import collections
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import List, Union, Optional, Dict, Any, Type, Tuple, Callable
 
@@ -287,6 +288,9 @@ class Configurator:
 
             for p in service.parameters:
                 self._platform.configuration.service.set_service_parameter(s.passive_service, p[0], p[1])
+
+            # A copy, so that services sharing an object in the configuration don't modify each other's properties.
+            self._platform.configuration.service.properties(s.passive_service).update(deepcopy(service.properties))
 
             for prov in service.authentication_providers:
                 self._platform.configuration.service.provides_auth(s,

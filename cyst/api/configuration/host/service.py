@@ -181,6 +181,11 @@ class PassiveServiceConfig(ConfigItem):
             ],
 
     :type parameters: List[Tuple[ServiceParameter, Any]]
+
+    :param properties: Parameters of the service for processing by behavioral models. By convention, their names are
+        prefixed by the namespace of the behavioral model. Each service gets its own copy, so services sharing an object
+        in the configuration don't modify each other's properties.
+    :type properties: Dict[str, Any]
     """
     name: str
     owner: str
@@ -194,5 +199,6 @@ class PassiveServiceConfig(ConfigItem):
     public_authorizations: List[Union[AuthorizationConfig, AuthenticationTokenConfig, str]] = field(default_factory=lambda: [])
     private_authorizations: List[Union[AuthorizationConfig, AuthenticationTokenConfig, str]] = field(default_factory=lambda: [])
     parameters: List[Tuple[ServiceParameter, Any]] = field(default_factory=lambda: [])
+    properties: Dict[str, Any] = field(default_factory=dict)
     id: str = ""
     ref: str = field(default_factory=lambda: str(uuid4()))
