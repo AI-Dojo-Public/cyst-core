@@ -201,6 +201,10 @@ So... what properties have you given the bash service with this description?
           node_id.service_type [if you feel that this is strange, yes it is and it shall be sorted in some future
           release]).
 
+Apart from these fields, a passive service can carry `properties`, a dictionary of parameters that CYST itself ignores
+and leaves for behavioral models to interpret. Which ones mean anything depends on the models you use, and their names
+are prefixed with the model's namespace, like `"fr:audit_policy"`.
+
 The rest of the configuration is mostly empty (but required), so the only important bit there is at (15) where the type
 of the bash service is set as the shell of the node. By itself the shell does not play an important role, but it is
 used for evaluation of specific actions and exploits.

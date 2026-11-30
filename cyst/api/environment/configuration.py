@@ -669,6 +669,18 @@ class ServiceConfiguration(ABC):
         """
 
     @abstractmethod
+    def properties(self, service: PassiveService) -> Dict[str, Any]:
+        """
+        Gets access to the properties of a passive service, i.e., its parameters for processing by behavioral models.
+        This can be used both to get and set the properties.
+
+        :param service: An instance of the passive service.
+        :type service: PassiveService
+
+        :return: The properties of the service.
+        """
+
+    @abstractmethod
     def public_authorizations(self, service: PassiveService) -> List[Authorization]:
         """
         Gets access to public authorizations present at the service.
