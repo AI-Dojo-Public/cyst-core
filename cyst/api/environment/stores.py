@@ -158,8 +158,85 @@ class ServiceStore(ABC):
         """
 
 
+@dataclass
+class TrackedEntry:
+    """
+    An entry tracked by the simulation, see :class:`Tracking`.
+
+    :param category: The category of the entry, namespaced, e.g., "fr:evidence".
+    :type category: str
+
+    :param time: The simulation time when the entry was tracked.
+    :type time: float
+
+    :param entry: The entry as it was tracked.
+    :type entry: Any
+
+    :param message_id: The ID of the message the entry is linked to, if any.
+    :type message_id: Optional[int]
+
+    :param metadata: Values of metadata extensions of the linked message, of any visibility, keyed by the extension
+        name. Only the extensions requested at tracking and having a value are present.
+    :type metadata: Dict[str, Any]
+    """
+    category: str
+    time: float
+    entry: Any
+    message_id: Optional[int]
+    metadata: Dict[str, Any]
+
+
+class Tracking(ABC):
+    """
+    Tracking lets behavioral models, and applications utilizing CYST, record what is happening in the simulated world,
+    e.g., evidence being created or destroyed, and read it back. The entries are kept in the data store.
+    """
+
+    @abstractmethod
+    def track(self, category: str, entry: Any, message: Optional[Message] = None,
+              metadata: Optional[List[str]] = None) -> None:
+        """
+        Tracks an entry. The entry is stored as a copy, together with the current simulation time.
+
+        Entries are serialized only when a data store backend needs it. To be serializable, an entry should be a
+        dataclass decorated with pyserde's `@serde`, with fields of other types than pyserde handles made serializable,
+        e.g., by the helpers in :mod:`cyst.api.utils.serialization`.
+
+        :param category: The category of the entry, namespaced like actions, e.g., "fr:evidence".
+        :type category: str
+
+        :param entry: The entry.
+        :type entry: Any
+
+        :param message: A message the entry is linked to.
+        :type message: Optional[Message]
+
+        :param metadata: Names of metadata extensions, whose values are copied from the linked message into the tracked
+            entry, regardless of their visibility. Extensions that are not enabled or have no value are skipped.
+        :type metadata: Optional[List[str]]
+
+        :raises ValueError: If metadata extensions are named without a linked message.
+        """
+
+    @abstractmethod
+    def tracked(self, category: str) -> List[TrackedEntry]:
+        """
+        Gets the entries tracked in a category, in the order they were tracked.
+
+        :param category: The category of the entries.
+        :type category: str
+
+        :return: The tracked entries. They are the stored objects, to be treated as read-only.
+        """
+
+
 @versionadded(version="0.6.0")
 class DataStore(ABC):
+    """
+    Data store receives two kinds of information. The first is the record of the run made by the core: actions,
+    messages, signals, and statistics. It can be turned off selectively, and it is write-only. The second is tracking by
+    the simulation itself (see :class:`Tracking`), which can be both written and read.
+    """
 
     @abstractmethod
     def add_action(self, *action: ActionModel) -> None:
@@ -203,6 +280,28 @@ class DataStore(ABC):
         :param signal: The signal(s) to store.
 
         :return: None
+        """
+
+    @abstractmethod
+    def add_tracked(self, *entry: TrackedEntry) -> None:
+        """
+        Store tracked entries. The entries are complete and are stored as given. Tracking itself is done through
+        :class:`Tracking`.
+
+        :param entry: The entries to store.
+
+        :return: None
+        """
+
+    @abstractmethod
+    def tracked(self, category: str) -> List[TrackedEntry]:
+        """
+        Get the stored entries of a category, in the order they were stored.
+
+        :param category: The category of the entries.
+        :type category: str
+
+        :return: The stored entries.
         """
 
 

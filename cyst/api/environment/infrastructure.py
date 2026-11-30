@@ -2,7 +2,7 @@ from abc import ABC, abstractmethod
 
 from cyst.api.environment.configuration import RuntimeConfiguration
 from cyst.api.environment.stats import Statistics
-from cyst.api.environment.stores import ServiceStore, DataStore
+from cyst.api.environment.stores import ServiceStore, DataStore, Tracking
 
 
 class EnvironmentInfrastructure(ABC):
@@ -27,6 +27,15 @@ class EnvironmentInfrastructure(ABC):
         Data store provides access to storing run-related data for later analysis.
 
         :rtype: DataStore
+        """
+
+    @property
+    @abstractmethod
+    def tracking(self) -> Tracking:
+        """
+        Tracking provides recording of what is happening in the simulated world, and reading it back.
+
+        :return: The tracking interface.
         """
 
     @property

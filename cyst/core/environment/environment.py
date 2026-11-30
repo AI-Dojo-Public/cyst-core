@@ -170,7 +170,8 @@ class _Environment(Environment, PlatformInterface):
             self._data_store = self._data_stores[self._runtime_configuration.data_backend].creation_fn(self._run_id, self._runtime_configuration.data_backend_params)
 
         self._infrastructure = EnvironmentInfrastructureImpl(self._runtime_configuration, self._data_store,
-                                                             self._service_store, self._statistics)
+                                                             self._service_store, self._statistics,
+                                                             self._environment_resources)
 
         self._platform = self._create_platform(self._platform_spec)
 

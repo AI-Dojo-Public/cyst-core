@@ -6,6 +6,9 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Type, TypeVar, Union
 from flags import Flags
 from netaddr import IPAddress
+from serde import serde
+
+from cyst.api.utils.serialization import ip_field, flags_field
 
 if TYPE_CHECKING:
     from cyst.api.environment.message import MessageType
@@ -65,6 +68,7 @@ class FlowDirection(Enum):
     RESPONSE = auto()
 
 
+@serde
 @dataclass
 class Flow:
     """
@@ -95,10 +99,11 @@ class Flow:
     direction: FlowDirection
     packet_count: int
     duration: int
-    flags: TCPFlags
+    flags: TCPFlags = flags_field(TCPFlags)
     protocol: Protocol
 
 
+@serde
 @dataclass
 class FlowMetadata:
     """
@@ -121,8 +126,8 @@ class FlowMetadata:
     :param flows: A list of flows associated with the message.
     :type flows: List[Flow]
     """
-    src_ip: Optional[IPAddress] = None
-    dst_ip: Optional[IPAddress] = None
+    src_ip: Optional[IPAddress] = ip_field(default=None)
+    dst_ip: Optional[IPAddress] = ip_field(default=None)
     dst_service: Optional[str] = None
     flows: List[Flow] = field(default_factory=list)
 
@@ -187,6 +192,9 @@ class MetadataExtensionDescription:
 
     :param schema: The type of the extension's values. Every value must be an instance of this type, and the type can
         be used instead of the name to address the extension. It must be unique among the registered extensions.
+        Values can end up in a data store, e.g., copied into tracked entries, so the type should be serializable: a
+        dataclass decorated with pyserde's `@serde`, with fields of other types than pyserde handles made serializable,
+        e.g., by the helpers in :mod:`cyst.api.utils.serialization`.
     :type schema: Type
 
     :param visibility: Who can read the extension's values.

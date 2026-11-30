@@ -240,6 +240,8 @@ def _commit(self: _Environment) -> None:
         self._data_store_batch.add_statistics(memory["statistics"])
         self._data_store_batch.add_action(*memory["actions"])
         self._data_store_batch.add_message(*memory["messages"])
+        for entries in memory["tracked"].values():
+            self._data_store_batch.add_tracked(*entries)
 
 
 def _add_pause_on_request(self: _Environment, id: str) -> None:

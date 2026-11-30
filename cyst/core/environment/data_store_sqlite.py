@@ -1,10 +1,11 @@
+from collections import defaultdict
 from sqlalchemy import create_engine, ForeignKey
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, MappedAsDataclass, Session, relationship
 from typing import Dict, List
 
 from cyst.api.environment.data_model import ActionModel
 from cyst.api.environment.stats import Statistics
-from cyst.api.environment.stores import DataStore, DataStoreDescription
+from cyst.api.environment.stores import DataStore, DataStoreDescription, TrackedEntry
 from cyst.api.environment.message import Status, Message, Request, Response, Signal
 
 
@@ -144,6 +145,8 @@ class DataStoreSQLite(DataStore):
         self._db = create_engine(f"sqlite+pysqlite:///{self._db_path}")
         Base.metadata.create_all(self._db)
 
+        self._tracked: Dict[str, List[TrackedEntry]] = defaultdict(list)
+
     def add_action(self, *action: ActionModel) -> None:
         with Session(self._db) as session:
             for a in action:
@@ -266,6 +269,16 @@ class DataStoreSQLite(DataStore):
                     ))
 
             session.commit()
+
+    # Tracked entries are kept only in memory for now. Storing them in the database needs serialization of the entries
+    # and of metadata values, which is not designed yet.
+    def add_tracked(self, *entry: TrackedEntry) -> None:
+        for e in entry:
+            self._tracked[e.category].append(e)
+
+    def tracked(self, category: str) -> List[TrackedEntry]:
+        return list(self._tracked.get(category, []))
+
 
 def create_data_store_sqlite(run_id: str, params: Dict[str, str]) -> DataStore:
     return DataStoreSQLite(run_id, params)
