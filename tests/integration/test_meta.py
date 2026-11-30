@@ -123,7 +123,7 @@ class TestMETAIntegration(unittest.TestCase):
 
         # provider = cls._env.configuration.general.get_object_by_id(openssh_local_auth.id, AuthenticationProvider)
         cls._ssh_token = AuthenticationTokenImpl(AuthenticationTokenType.PASSWORD,
-                                                 AuthenticationTokenSecurity.OPEN, "root", True)._set_content(uuid.uuid4())
+                                                 AuthenticationTokenSecurity.OPEN, "root", True, "forged_root_token")._set_content(uuid.uuid4())
 
     @classmethod
     def tearDownClass(cls) -> None:

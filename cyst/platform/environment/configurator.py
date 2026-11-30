@@ -239,8 +239,8 @@ class Configurator:
                     token = self._platform.configuration.access.create_authentication_token(type=provider_conf.token_type,
                                                                                             security=AuthenticationTokenSecurity.OPEN,
                                                                                             identity=token_cfg.identity,
-                                                                                            is_local=True)
-                    self._obj_refs[token_cfg.id] = token
+                                                                                            is_local=True,
+                                                                                            id=token_cfg.id)
                 else:
                     if provider_conf.token_type != token.type:
                         raise RuntimeError(f"Attempting to bind a token of type {token.type} to a authentication provider of type {provider_conf.token_type}.")

@@ -32,9 +32,13 @@ class AccessConfigurationImpl(AccessConfiguration):
         return _create_authentication_provider(self._platform, provider_type, token_type, security, ip, timeout, id)
 
     def create_authentication_token(self, type: AuthenticationTokenType, security: AuthenticationTokenSecurity,
-                                    identity: str, is_local: bool) -> AuthenticationToken:
-        return AuthenticationTokenImpl(type, security, identity, is_local)._set_content(uuid.uuid4())
+                                    identity: str, is_local: bool, id: str = "") -> AuthenticationToken:
+        if not id:
+            id = str(uuid.uuid4())
         # content setting is temporary until encrypted/hashed data is implemented
+        token = AuthenticationTokenImpl(type, security, identity, is_local, id)._set_content(uuid.uuid4())
+        self._platform._general_configuration.add_object(token.id, token)
+        return token
 
     def register_authentication_token(self, provider: AuthenticationProvider, token: AuthenticationToken) -> bool:
         if isinstance(provider, AuthenticationProviderImpl):
@@ -112,6 +116,10 @@ class AccessConfigurationImpl(AccessConfiguration):
         if isinstance(service, PassiveService):
             ok, tokens = self._access_service(service, identity, access_level, tokens)
             if ok:
+                # Tokens created by the providers of the access scheme are registered like all others. Supplied ones
+                # are registered already, which this does not change.
+                for token in tokens:
+                    self._platform._general_configuration.add_object(token.id, token)
                 return tokens
         return None
 

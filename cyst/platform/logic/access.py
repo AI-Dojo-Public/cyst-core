@@ -135,7 +135,12 @@ class PolicyStats:
 class AuthenticationTokenImpl(AuthenticationToken):
 
     def __init__(self, token_type: AuthenticationTokenType, security: AuthenticationTokenSecurity, identity: str,
-                 is_local: bool):
+                 is_local: bool, id: str = ""):
+        # The ID is deliberately not a part of the AuthenticationToken interface, because agents hold tokens. Whoever
+        # creates a token has to supply it, so that it can be registered under it.
+        if not id:
+            raise ValueError("An authentication token must be created with an ID.")
+        self._id = id
         self._type = token_type
         self._security = security
         self._identity = identity
@@ -145,6 +150,10 @@ class AuthenticationTokenImpl(AuthenticationToken):
         # TODO: Until the concept of sealed data is introduced in the code, all is assumed to be OPEN
         value = uuid.uuid4()
         self._content = None
+
+    @property
+    def id(self) -> str:
+        return self._id
 
     @property
     def type(self) -> AuthenticationTokenType:
@@ -364,7 +373,7 @@ class AuthenticationProviderImpl(AuthenticationProvider):
 
     def create_token(self, identity: str) -> AuthenticationToken:
         return AuthenticationTokenImpl(self._token_type, self._security, identity,
-                self._provider_type is AuthenticationProviderType.LOCAL)._set_content(uuid.uuid4())
+                self._provider_type is AuthenticationProviderType.LOCAL, str(uuid.uuid4()))._set_content(uuid.uuid4())
 
     def register_new_token(self, identity: str) -> AuthenticationToken:
         token = self.create_token(identity)
