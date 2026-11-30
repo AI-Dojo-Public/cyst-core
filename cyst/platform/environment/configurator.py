@@ -28,7 +28,7 @@ from cyst.api.configuration.network.router import RouterConfig
 from cyst.api.configuration.network.node import NodeConfig
 from cyst.api.environment.environment import Environment
 from cyst.api.host.service import AccessLevel
-from cyst.api.logic.access import AuthenticationTokenSecurity
+from cyst.api.logic.access import AuthenticationTokenSecurity, AuthenticationProviderType
 from cyst.api.network.node import Node
 
 from cyst.platform.network.firewall import FirewallImpl
@@ -136,6 +136,11 @@ class Configurator:
             AuthenticationTokenConfig: self._authentication_tokens
         }
 
+        # An item can be referenced from several places, e.g., a token stored in two services and also configured at
+        # the top level. It must be instantiated only once.
+        if item.ref in self._refs:
+            return
+
         for key, value in item.__dict__.items():
             if not isinstance(value, list):
                 value = [value]
@@ -209,11 +214,22 @@ class Configurator:
                 if isinstance(auth, AuthorizationConfig) or isinstance(auth, FederatedAuthorizationConfig):
                     identity = auth.identity
 
-                    # This is not very pretty, but the original version that ran this code for each provider caused
-                    # problems with the new approach that correctly tracks IDs of objects. In this case objects with
-                    # identical IDs could be created multiple times.
+                    # One token per provider and identity, with a predictable ID, so that it can be obtained by
+                    # get_object_by_id. If another scheme already created it, it is reused.
                     for provider_conf in scheme.authentication_providers:
-                        self._platform.configuration.access.create_and_register_authentication_token(self._obj_refs[provider_conf.id], identity)
+                        if isinstance(provider_conf, str):
+                            provider_conf = self._refs[provider_conf]
+                        token_id = f"{provider_conf.id}.{identity}"
+                        if token_id in self._obj_refs:
+                            continue
+                        token = self._platform.configuration.access.create_authentication_token(
+                            type=provider_conf.token_type,
+                            security=provider_conf.token_security,
+                            identity=identity,
+                            is_local=provider_conf.provider_type == AuthenticationProviderType.LOCAL,
+                            id=token_id)
+                        self._platform.configuration.access.register_authentication_token(
+                            self._obj_refs[provider_conf.id], token)
 
                     # WARN: this creates authorizations with services = ["*"], nodes = ["*"] if not Federated is
                     # created, when the authorization process is
@@ -233,7 +249,12 @@ class Configurator:
         for token_cfg in self._authentication_tokens:
             token = None
             for provider_ref in token_cfg.providers:
-                provider_conf: AuthenticationProviderConfig = self._refs[provider_ref]
+                provider_conf: Optional[AuthenticationProviderConfig] = self._refs.get(provider_ref)
+                # Providers are instantiated only as parts of access schemes.
+                if not provider_conf or provider_conf.id not in self._obj_refs:
+                    name = provider_conf.id if provider_conf else provider_ref
+                    raise RuntimeError(f"Authentication token '{token_cfg.id}' refers to the authentication provider "
+                                       f"'{name}', which is not a part of any access scheme.")
 
                 if not token:
                     token = self._platform.configuration.access.create_authentication_token(type=provider_conf.token_type,

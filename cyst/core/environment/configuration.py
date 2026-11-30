@@ -794,7 +794,9 @@ class Configurator:
         return item
 
     def get_configuration(self) -> List[ConfigItem]:
-        top_level = [*self._nodes, *self._routers, *self._connections, *self._exploits, *self._sessions]
+        # Tokens are passed on too, because they can be configured without being stored anywhere in the infrastructure.
+        top_level = [*self._nodes, *self._routers, *self._connections, *self._exploits, *self._sessions,
+                     *self._authentication_tokens]
         result = []
         for item in top_level:
             result.append(self._resolve_config_item(item))

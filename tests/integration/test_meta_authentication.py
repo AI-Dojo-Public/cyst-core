@@ -1,5 +1,4 @@
 import unittest
-import uuid
 
 from cyst.api.configuration import *
 from cyst.api.environment.control import EnvironmentState
@@ -8,7 +7,7 @@ from cyst.api.environment.message import Status, StatusOrigin, StatusValue, Stat
 from cyst.api.host.service import Service
 from cyst.api.logic.access import AuthenticationProviderType, AuthenticationTokenType, AuthenticationTokenSecurity
 
-from cyst.api.logic.access import AuthenticationProvider, Authorization, AuthenticationTarget
+from cyst.api.logic.access import AuthenticationToken, Authorization, AuthenticationTarget
 from cyst_services.scripted_actor.main import ScriptedActorControl
 
 from cyst.platform.logic.access import AuthenticationTokenImpl
@@ -74,10 +73,10 @@ my_custom_service = PassiveServiceConfig(
     version="1.0.0",
     local=True,
     access_level=AccessLevel.LIMITED,
-    authentication_providers=[local_password_auth("my_custom_service_auth_id")],
+    authentication_providers=[local_password_auth("my_custom_service_auth_ref", id="my_custom_service_auth_id")],
     access_schemes=[
         AccessSchemeConfig(
-            authentication_providers=["my_custom_service_auth_id", remote_email_auth.ref],
+            authentication_providers=["my_custom_service_auth_ref", remote_email_auth.ref],
             authorization_domain=AuthorizationDomainConfig(
                 type=AuthorizationDomainType.LOCAL,
                 authorizations=[
@@ -190,14 +189,11 @@ class TestMetaAuth(unittest.TestCase):
         #  create environment from config
         cls._env = Environment.create().configure(email_server, sso_server, target, router1, attacker1, *connections)
 
-        # due to the fact that we don't yet have the exploits/means to extract tokens from providers,
-        # get the tokens directly
-        provider = cls._env.configuration.general.get_object_by_id("ssh_service_local_auth_id",
-                                                                   AuthenticationProvider)
-
-        cls._ssh_token = AuthenticationTokenImpl(AuthenticationTokenType.PASSWORD, AuthenticationTokenSecurity.OPEN, "user1", True, "forged_ssh_token")._set_content(uuid.uuid4())
-        cls._custom_token = AuthenticationTokenImpl(AuthenticationTokenType.PASSWORD, AuthenticationTokenSecurity.OPEN, "user1", True, "forged_custom_token")._set_content(uuid.uuid4())
-        # the above will work only until new methods of tokens will be implemented
+        # The tokens the access schemes created for user1. The custom service has two factors, this is the first.
+        cls._ssh_token = cls._env.configuration.general.get_object_by_id("ssh_service_local_auth_id.user1",
+                                                                         AuthenticationToken)
+        cls._custom_token = cls._env.configuration.general.get_object_by_id("my_custom_service_auth_id.user1",
+                                                                            AuthenticationToken)
 
         # init the environment
         cls._env.control.init()
