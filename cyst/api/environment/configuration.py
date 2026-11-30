@@ -176,6 +176,23 @@ class GeneralConfiguration(ABC):
         :return:
         """
 
+    @abstractmethod
+    def get_object_id(self, obj: Any) -> str:
+        """
+        Gets the ID of an object of the simulated infrastructure, i.e., the inverse of get_object_by_id. IDs are
+        deliberately not a part of the interfaces that agents can reach, such as Node, so that agents can't read them.
+
+        Objects that have an ID are, e.g., nodes, routers, services (accessed through the Service interface, not through
+        the ActiveService implementation), and authentication tokens.
+
+        :param obj: The object.
+        :type obj: Any
+
+        :return: The ID of the object.
+
+        :raises ValueError: If the object does not have an ID.
+        """
+
 
 class NodeConfiguration(ABC):
     """
@@ -1081,7 +1098,7 @@ class AccessConfiguration(ABC):
 
     @abstractmethod
     def create_authentication_token(self, type: AuthenticationTokenType, security: AuthenticationTokenSecurity,
-                                    identity: str, is_local: bool) -> AuthenticationToken:
+                                    identity: str, is_local: bool, id: str = "") -> AuthenticationToken:
         """
         Creates an authentication token for a given identity. This token is given a unique identifier, which
         distinguishes it from other tokens.
@@ -1100,6 +1117,9 @@ class AccessConfiguration(ABC):
 
         :param is_local: No idea...
         :type is_local: bool
+
+        :param id: An ID of the token. If not provided, it is generated.
+        :type id: str
 
         :return: An instance of authentication token.
         """

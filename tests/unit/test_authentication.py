@@ -182,7 +182,8 @@ class AuthenticationProcessTestSSH(unittest.TestCase):
                                                                               AuthenticationTokenType.PASSWORD,
                                                                               AuthenticationTokenSecurity.OPEN,
                                                                               identity="user1",
-                                                                              is_local=True
+                                                                              is_local=True,
+                                                                              id="invalid_token"
                                                                           ),  # everything ok except id
                                                                           self.node,
                                                                           IPAddress("0.0.0.0"))
@@ -251,7 +252,8 @@ class AuthenticationProcessTestCustomService(unittest.TestCase):
                                                                               AuthenticationTokenType.PASSWORD,
                                                                               AuthenticationTokenSecurity.OPEN,
                                                                               identity="user1",
-                                                                              is_local=True
+                                                                              is_local=True,
+                                                                              id="invalid_token"
                                                                           ),  # everything ok except id
                                                                           self.node,
                                                                           IPAddress("0.0.0.0"))
@@ -318,7 +320,7 @@ class AuthenticationAccessManipulationTest(unittest.TestCase):
         identity = "intruder2"
         # Provider parameters: PASSWORD, SEALED, LOCAL
         token = AuthenticationTokenImpl(AuthenticationTokenType.PASSWORD, AuthenticationTokenSecurity.SEALED,
-                                        identity, True)._set_content("pass")
+                                        identity, True, "supplied_token")._set_content("pass")
         result = self.create_service_access(self.service_local_1fa, identity, AccessLevel.ELEVATED, [token])
 
         self.assertIsNotNone(result, "Access creation should succeed")
@@ -335,7 +337,7 @@ class AuthenticationAccessManipulationTest(unittest.TestCase):
     def test_003_add_acount_with_invalid_token(self) -> None:
         identity = "intruder3"
         invalid_token = AuthenticationTokenImpl(AuthenticationTokenType.BIOMETRIC, AuthenticationTokenSecurity.SEALED,
-                                                identity, True)._set_content("pass")
+                                                identity, True, "biometric_token")._set_content("pass")
         result = self.create_service_access(self.service_local_1fa, identity, AccessLevel.ELEVATED, [invalid_token])
 
         self.assertIsNone(result, "Access creation should not succeed")

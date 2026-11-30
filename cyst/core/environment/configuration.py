@@ -837,6 +837,11 @@ class GeneralConfigurationImpl(GeneralConfiguration):
         if self._env.platform:
             return self._env.platform.configuration.general.get_object_by_id(id, object_type)
 
+    def get_object_id(self, obj: Any) -> str:
+        if not self._env.platform:
+            raise RuntimeError("Objects have IDs only after the platform is created.")
+        return self._env.platform.configuration.general.get_object_id(obj)
+
     @staticmethod
     def cast_from(o: GeneralConfiguration) -> 'GeneralConfigurationImpl':
         if isinstance(o, GeneralConfigurationImpl):

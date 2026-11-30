@@ -32,6 +32,12 @@ class GeneralConfigurationImpl(GeneralConfiguration):
     def get_object_by_id(self, id: str, object_type: Type[ObjectType]) -> ObjectType:
         return self._configurator.get_object_by_id(id, object_type)
 
+    def get_object_id(self, obj: Any) -> str:
+        id = getattr(obj, "id", None)
+        if not isinstance(id, str) or not id:
+            raise ValueError(f"The object of type {type(obj).__name__} does not have an ID.")
+        return id
+
     def add_object(self, id: str, obj: Any) -> None:
         self._configurator.add_object(id, obj)
 

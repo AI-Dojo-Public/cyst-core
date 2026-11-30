@@ -195,8 +195,8 @@ class TestMetaAuth(unittest.TestCase):
         provider = cls._env.configuration.general.get_object_by_id("ssh_service_local_auth_id",
                                                                    AuthenticationProvider)
 
-        cls._ssh_token = AuthenticationTokenImpl(AuthenticationTokenType.PASSWORD, AuthenticationTokenSecurity.OPEN, "user1", True)._set_content(uuid.uuid4())
-        cls._custom_token = AuthenticationTokenImpl(AuthenticationTokenType.PASSWORD, AuthenticationTokenSecurity.OPEN, "user1", True)._set_content(uuid.uuid4())
+        cls._ssh_token = AuthenticationTokenImpl(AuthenticationTokenType.PASSWORD, AuthenticationTokenSecurity.OPEN, "user1", True, "forged_ssh_token")._set_content(uuid.uuid4())
+        cls._custom_token = AuthenticationTokenImpl(AuthenticationTokenType.PASSWORD, AuthenticationTokenSecurity.OPEN, "user1", True, "forged_custom_token")._set_content(uuid.uuid4())
         # the above will work only until new methods of tokens will be implemented
 
         # init the environment
@@ -280,7 +280,8 @@ class TestMetaAuth(unittest.TestCase):
                                                          AuthenticationTokenType.PASSWORD,
                                                          AuthenticationTokenSecurity.OPEN,
                                                          identity="user1",
-                                                         is_local=True
+                                                         is_local=True,
+                                                         id="wrong_token"
                                                      )
 
         self._attacker.execute_action(
@@ -365,7 +366,8 @@ class TestMetaAuth(unittest.TestCase):
                 AuthenticationTokenType.PASSWORD,
                 AuthenticationTokenSecurity.OPEN,
                 identity="user1",
-                is_local=True
+                is_local=True,
+                id="bad_local_token"
             )
 
         )
@@ -446,7 +448,8 @@ class TestMetaAuth(unittest.TestCase):
                 AuthenticationTokenType.PASSWORD,
                 AuthenticationTokenSecurity.OPEN,
                 identity="user1",
-                is_local=False
+                is_local=False,
+                id="bad_remote_token"
             )
 
         )
