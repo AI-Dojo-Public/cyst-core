@@ -256,12 +256,10 @@ class Router(NodeImpl):
     def routes(self, src: IPAddress, dst: IPAddress, service: str) -> Optional[PortImpl]:
         # I lost the code, so this may or may not be enough here
         # It is a butchered version of process message
+        # Used to construct sessions, which ignore the firewall (see SessionConfig).
         port = self._local_ips.get(dst, -1)
         if port != -1:
-            if src in self._ports[port].net or self._fw.evaluate(src, dst, service)[0]:
-                return self._ports[port]
-            else:
-                return None
+            return self._ports[port]
 
         # TODO: i do not understand this check
         elif self._is_local_ip(dst):
@@ -338,9 +336,11 @@ class Router(NodeImpl):
         # Check if the target is linked to a router port
         port = self._local_ips.get(message.dst_ip, -1)
         if port != -1:
-            # It is and (it is in the same network or have explicit permission in the firewall/routing policy)
-            # This would break when the message traversed more routers
-            if self._fw.evaluate(message.non_session_path[0].src.ip, message.dst_ip, message.dst_service)[0]:
+            # It is and (it is in the same network or have explicit permission in the firewall/routing policy). The
+            # firewall evaluates the source of the message as it is on the wire now, i.e., including rewrites on the
+            # way and forwarding at the end of a session.
+            if message.wire_src_ip in self._ports[port].net or \
+                    self._fw.evaluate(message.wire_src_ip, message.dst_ip, message.dst_service)[0]:
                 src_ip = self._ports[port].ip
                 message.set_next_hop(Endpoint(self.id, port, src_ip), self._ports[port].endpoint)
                 # Store the info about incoming port to enable pass-through of responses
