@@ -1,6 +1,6 @@
 from cachetools import LRUCache
 from enum import Enum
-from typing import List, Union, Optional, Tuple, Dict, NamedTuple, Set
+from typing import List, Union, Optional, Tuple, Dict, NamedTuple, Set, Callable, Awaitable
 from netaddr import IPAddress, IPNetwork
 
 from cyst.api.environment.environment import EnvironmentMessaging
@@ -9,12 +9,16 @@ from cyst.api.host.service import ActiveService
 from cyst.api.network.elements import Connection, Route
 from cyst.api.network.node import Node
 from cyst.api.network.firewall import FirewallPolicy, FirewallRule, FirewallChainType
+from cyst.api.network.traffic import TrafficPoint
 from cyst.api.utils.duration import msecs
 
 from cyst.platform.environment.message import MessageImpl, RequestImpl
 from cyst.platform.network.node import NodeImpl
 from cyst.platform.network.elements import PortImpl, InterfaceImpl, Endpoint, Resolver
 from cyst.platform.network.firewall import FirewallImpl
+
+# (router, message, point) -> (whether the message continues, delay, whether it was rewritten)
+TrafficProcessing = Callable[[NodeImpl, MessageImpl, TrafficPoint], Awaitable[Tuple[bool, float, bool]]]
 
 # TODO: The following is needed to automatically create a passive service representing the router itself for the purpose
 #       of exploitation. This ought to be changed in the near future by transforming the router into traffic processor.
@@ -24,11 +28,14 @@ from cyst.platform.host.service import PassiveServiceImpl, ActiveService
 
 class Router(NodeImpl):
 
-    def __init__(self, id: str, env: EnvironmentMessaging) -> None:
+    def __init__(self, id: str, env: EnvironmentMessaging, process_traffic: Optional[TrafficProcessing] = None) -> None:
 
         super(Router, self).__init__(id, "Router")
 
         self._env: EnvironmentMessaging = env
+        # The platform's processing of traffic processors (environment/traffic.py). The router doesn't have access to
+        # the platform, so it gets it at creation.
+        self._process_traffic = process_traffic
         self._ports: List[PortImpl] = []
         self._local_ips: Dict[IPAddress, int] = {}
         self._local_nets: List[IPNetwork] = []
@@ -36,6 +43,9 @@ class Router(NodeImpl):
         self._router_ips: Set[IPAddress] = set()
         # Cache storing last 64 requests
         self._request_cache: LRUCache = LRUCache(64)
+        # Requests that passed the router, to detect cycles. Keyed by the destination too, because a request rewritten
+        # by a traffic processor (e.g., a load balancer) can legitimately pass the router again.
+        self._passed_requests: LRUCache = LRUCache(64)
 
         self._fw: Optional[FirewallImpl] = None
 
@@ -276,12 +286,18 @@ class Router(NodeImpl):
 
         # Messages that are not dropped due to TTL are first inspected by the traffic processors that determine, whether
         # anything should be done with the message at all. Firewall gets a separate processing later.
-        for processor in self._traffic_processors:
-            if not isinstance(processor, FirewallImpl):
-                result, processor_delay = await processor.process_message(message)
-                processing_delay += processor_delay
-                if not result:
-                    return False, processing_delay
+        if self._process_traffic:
+            result, processor_delay, _ = await self._process_traffic(self, message, TrafficPoint.FORWARDED)
+            processing_delay += processor_delay
+            if not result:
+                return False, processing_delay
+        else:
+            for processor in self._traffic_processors:
+                if not isinstance(processor, FirewallImpl):
+                    result, processor_delay = await processor.process_message(message)
+                    processing_delay += processor_delay
+                    if not result:
+                        return False, processing_delay
 
         # If message is still going through a session then pass it along where it should go...
         if message.in_session:
@@ -299,7 +315,7 @@ class Router(NodeImpl):
 
         # Check for messages running around in circles
         if message.type == MessageType.REQUEST:
-            port = self._request_cache.get(message.id, -1)
+            port = self._passed_requests.get((message.id, message.dst_ip), -1)
             if port != -1:
                 m = self._env.create_response(message, status=Status(StatusOrigin.NETWORK, StatusValue.FAILURE),
                                  content="Message stuck in a cycle", session=message.session)
@@ -330,6 +346,7 @@ class Router(NodeImpl):
                 # Store the info about incoming port to enable pass-through of responses
                 if message.type == MessageType.REQUEST:
                     self._request_cache[message.id] = message.current.port
+                    self._passed_requests[(message.id, message.dst_ip)] = message.current.port
                 return True, processing_delay
             # It is, but in another network
             else:
@@ -355,6 +372,7 @@ class Router(NodeImpl):
                     # Store the info about incoming port to enable pass-through of responses
                     if message.type == MessageType.REQUEST:
                         self._request_cache[message.id] = message.current.port
+                        self._passed_requests[(message.id, message.dst_ip)] = message.current.port
                     return True, processing_delay
 
             m = self._env.create_response(message, status=Status(StatusOrigin.NETWORK, StatusValue.FAILURE), content="Network address {} not routable".format(message.dst_ip), session=message.session)

@@ -364,15 +364,15 @@ class Configurator:
                                                                                    node.id + ".firewall_0")  # TODO: This is definitely wrong in the new naming scheme
 
                     # This is not very pretty. But coding around it would require unnecessary expansion of the API.
-                    if isinstance(s, FirewallImpl):
-                        impl: FirewallImpl = s
+                    if isinstance(s.active_service, FirewallImpl):
+                        impl: FirewallImpl = s.active_service
 
                         for chain in processor_cfg.chains:
                             impl.set_default_policy(chain.type, chain.policy)
                             for rule in chain.rules:
                                 impl.add_rule(chain.type, rule)
 
-                self._platform.configuration.node.add_traffic_processor(n, s)
+                self._platform.configuration.node.add_traffic_processor(n, s.active_service)
 
             self._platform.configuration.node.set_shell(n, n.services.get(node.shell, None))
 
@@ -430,7 +430,8 @@ class Configurator:
                 if isinstance(processor_cfg, ActiveServiceConfig):
                     s = self._platform.configuration.service.create_active_service(processor_cfg.type, processor_cfg.owner,
                                                                               processor_cfg.name, r, processor_cfg.access_level,
-                                                                              processor_cfg.configuration)  # TODO: Default ID unknown
+                                                                              processor_cfg.configuration,
+                                                                              processor_cfg.id)
                 else:
                     # TODO: Owner/name/access_level not in the config. It should probably be there. Otherwise we have
                     #       to hardcode.

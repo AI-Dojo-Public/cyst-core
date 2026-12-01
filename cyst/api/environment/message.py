@@ -89,6 +89,9 @@ class StatusDetail(Flags):
     General:
         :UNKNOWN: There is no additional detail to be provided.
 
+    NETWORK.FAILURE:
+        :RESPONSE_NOT_RECEIVED: The request or its response was dropped on the way, and no response came.
+
     NODE.FAILURE:
         :PRIVILEGES_NOT_APPLICABLE: A wrong authentication/authorization used.
 
@@ -152,6 +155,9 @@ class StatusDetail(Flags):
 
     # SYSTEM.ERROR
     ACTION_NOT_EXISTING = ()
+
+    # NETWORK.FAILURE
+    RESPONSE_NOT_RECEIVED = ()
 
 
 @dataclass

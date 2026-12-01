@@ -12,10 +12,12 @@ from cyst.api.logic.access import Authorization, AuthenticationTarget, Authentic
 from cyst.api.logic.action import Action, ActionType
 from cyst.api.network.firewall import Firewall
 from cyst.api.network.session import Session
+from cyst.api.network.traffic import TrafficPoint
 from cyst.api.utils.counter import Counter
 from cyst.api.utils.duration import msecs
 
 from cyst.platform.environment.message import RequestImpl, ResponseImpl, MessageImpl, MessageType, SignalImpl
+from cyst.platform.environment.traffic import process_traffic, send_drop_response, is_local
 from cyst.platform.host.service import ServiceImpl
 # from cyst.platform.logic.action import ActionImpl
 from cyst.platform.network.elements import Endpoint, InterfaceImpl
@@ -95,6 +97,10 @@ def _send_message(self: CYSTPlatform, message: MessageImpl, delay: float = 0.0) 
         heappush(self._message_queue, (self._time + delay, Counter().get("msg"), message))
         return
 
+    # A traffic processor replied to the message it is processing (see environment/traffic.py)
+    if message.type == MessageType.RESPONSE and message.id in self._replies:
+        self._replies[message.id] = True
+
     if message.type == MessageType.REQUEST:
         # Set origin ID from platform-specific info
         caller_id: str = message.platform_specific["caller_id"]
@@ -162,26 +168,35 @@ async def _message_hop(self: CYSTPlatform, message: Message) -> None:
     # This is just for log messages
     message_type = str(message.type.name).lower()
 
+    current_node: NodeImpl = self._network.get_node_by_id(message.current.id)
+    traffic_delay = 0.0
+
     # Special processing on the first hop
     if not message.sent:
         message.sent = True
         self._message_log.debug(f"Sending a message: {str(message)}")
+
+        # Traffic processors see the message leaving its node. Processors that aren't TrafficProcessors see only
+        # requests, and not on routers, as before.
+        if message.type == MessageType.REQUEST or message.type == MessageType.RESPONSE:
+            legacy = message.type == MessageType.REQUEST and current_node.type != "Router"
+            result, traffic_delay, _ = await process_traffic(self, current_node, message, TrafficPoint.OUTGOING,
+                                                             legacy=legacy)
+            if not result:
+                return
+
+    # Processors that aren't TrafficProcessors are affecting requests at every hop from a node that isn't a router (not
+    # on routers, as that would double the processing)
+    elif message.type == MessageType.REQUEST and current_node.type != "Router":
+        result, traffic_delay, _ = await process_traffic(self, current_node, message, None, traffic=False)
+        if not result:
+            return
 
     # shortcut for wakeup messages
     # TODO: Commented out (origin may be problematic if not via send_message)
     # if message.type == MessageType.TIMEOUT:
     #     self._network.get_node_by_id(message.origin.id).process_message(message)  # MYPY: Node returned by get_node can be None
     #     return
-
-    # Traffic processor are affecting request before they are even sent out (not on routers, as that would double
-    # the processing)
-    if message.type == MessageType.REQUEST:
-        current_node: NodeImpl = self._network.get_node_by_id(message.current.id)
-        if current_node.type != "Router":
-            for processor in current_node.traffic_processors:
-                result, delay = await processor.process_message(message)
-                if not result:
-                    return
 
     # Store it into the history
     # Move platform-specific-and-data-store-worthy information into the platform_specific attribute
@@ -208,7 +223,7 @@ async def _message_hop(self: CYSTPlatform, message: Message) -> None:
 
     message = MessageImpl.cast_from(message)
     # TODO: Parametrization of platform should be in one place and not be magic constants everywhere
-    processing_time = max(msecs(20).to_float(), delay)
+    processing_time = max(msecs(20).to_float(), delay) + traffic_delay
 
     # HACK: Because we want to enable actions to be able to target routers, we need to bypass the router processing
     #       if the message is at the end of its journey
@@ -227,6 +242,13 @@ async def _message_hop(self: CYSTPlatform, message: Message) -> None:
         local_processing = False
         # Message still in session, pass it along
         if message.in_session:
+            # Traffic processors on the session's path see it, but can't reroute it. Routers call theirs themselves.
+            if current_node.type != "Router":
+                result, delay, _ = await process_traffic(self, current_node, message, TrafficPoint.FORWARDED,
+                                                         legacy=False)
+                if not result:
+                    return
+                processing_time += delay
             message.set_next_hop()
             heappush(self._message_queue, (self._time + processing_time, Counter().get("msg"), message))
             return
@@ -246,15 +268,13 @@ async def _message_hop(self: CYSTPlatform, message: Message) -> None:
                     break
             # It is not, this means the node was only a proxy to some other target
             if not local_processing:
-                # Find a way to nearest switch
-                gateway, port = current_node.gateway(message.dst_ip)  # MYPY: If this returns None, there is only one value and it will crash on unpacking it
-                # ##################
-                dest_node_endpoint = current_node.interfaces[port].endpoint  # MYPY: end vs endpoint
-                dest_node = self._network.get_node_by_id(dest_node_endpoint.id)
-                dest_node_ip = dest_node.interfaces[dest_node_endpoint.port].ip  # MYPY: dest_node can be None
-                message.set_next_hop(Endpoint(current_node.id, port, current_node.interfaces[port].ip),
-                                     Endpoint(dest_node_endpoint.id, dest_node_endpoint.port, dest_node_ip))
-                # ##################
+                result, delay, _ = await process_traffic(self, current_node, message, TrafficPoint.FORWARDED,
+                                                         legacy=False)
+                if not result:
+                    return
+                processing_time += delay
+
+                _route_from(self, current_node, message)
                 self._message_log.debug(
                     f"Proxying a {message_type} to {message.dst_ip} via {message.next_hop.id} on a node {current_node.id}")
                 heappush(self._message_queue, (self._time + processing_time, Counter().get("msg"), message))
@@ -262,6 +282,18 @@ async def _message_hop(self: CYSTPlatform, message: Message) -> None:
 
     # Message has to be processed locally
     heappush(self._execute_queue, (self._time + processing_time, Counter().get("msg"), message))
+
+
+def _route_from(self: CYSTPlatform, node: NodeImpl, message: MessageImpl) -> None:
+    # Find a way to nearest switch
+    gateway, port = node.gateway(message.dst_ip)  # MYPY: If this returns None, there is only one value and it will crash on unpacking it
+    # ##################
+    dest_node_endpoint = node.interfaces[port].endpoint  # MYPY: end vs endpoint
+    dest_node = self._network.get_node_by_id(dest_node_endpoint.id)
+    dest_node_ip = dest_node.interfaces[dest_node_endpoint.port].ip  # MYPY: dest_node can be None
+    message.set_next_hop(Endpoint(node.id, port, node.interfaces[port].ip),
+                         Endpoint(dest_node_endpoint.id, dest_node_endpoint.port, dest_node_ip))
+    # ##################
 
 
 async def _message_process(self: CYSTPlatform, message: Message) -> None:
@@ -277,14 +309,31 @@ async def _message_process(self: CYSTPlatform, message: Message) -> None:
     # Before a message reaches to services within, it is evaluated by all traffic processors
     # While they are returning true, everything is ok. Once they return false, the message processing stops
     # Traffic processors are free to send any reply as they see fit
+    # For TrafficProcessors, a message addressed to the node is INCOMING, any other one (e.g., a response passing back
+    # through the node) is FORWARDED.
     # TODO: Firewall does not return a response and currently we want it in some instances to return it and in
     #       some instances we don't. This is not a good situation.
-    for processor in current_node.traffic_processors:
-        # TODO Traffic processor responses are not correctly delayed
-        result, delay = await processor.process_message(message)
-        processing_time += delay
-        if not result:
+    # TODO Traffic processor responses are not correctly delayed
+    point = TrafficPoint.INCOMING if is_local(current_node, message.dst_ip) else TrafficPoint.FORWARDED
+    result, processing_time, rewritten = await process_traffic(self, current_node, message, point)
+    if not result:
+        return
+
+    # After the processors, a message that isn't addressed to the node: a request rewritten here is routed on from the
+    # node, a response passing back through the node continues along its request's path. Anything else is unresolved
+    # and dropped.
+    if message.type in (MessageType.REQUEST, MessageType.RESPONSE) and not is_local(current_node, message.dst_ip):
+        if message.type == MessageType.REQUEST and rewritten:
+            _route_from(self, current_node, message)
+        elif message.type == MessageType.RESPONSE and ResponseImpl.cast_from(message).can_retrace():
+            message.set_next_hop()
+        else:
+            self._message_log.debug(f"Dropping an unresolved {message_type} on a node {current_node.id}. {message}")
+            send_drop_response(self, message, processing_time)
             return
+
+        heappush(self._message_queue, (self._time + processing_time, Counter().get("msg"), message))
+        return
 
     # Service is requested
     response = None

@@ -352,12 +352,20 @@ class ResponseImpl(MessageImpl, Response):
     def status(self):
         return self._status
 
+    def set_status(self, status: Status, content: Any = None) -> None:
+        self._status = status
+        self._content = content
+
     @property
     def content(self):
         return self._content
 
     def set_in_session(self, value: bool = False) -> None:
         self._in_session = value
+
+    def can_retrace(self) -> bool:
+        # Whether the response can continue back along the path of its request
+        return self._path_index > 0 or self._session is not None
 
     @staticmethod
     def cast_from(o: Response) -> 'ResponseImpl':
