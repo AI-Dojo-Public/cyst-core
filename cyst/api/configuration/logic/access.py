@@ -48,10 +48,11 @@ class FederatedAuthorizationConfig(ConfigItem):
     :param access_level: An access level of this particular authorization
     :type access_level: AccessLevel
 
-    :param nodes: A list of node ids this authorization applies to.
+    :param nodes: A list of node IDs this authorization applies to, or ["*"] for all nodes.
     :type nodes: List[str]
 
-    :param services: A list of service ids this authorization applies to.
+    :param services: A list of service names this authorization applies to, on any of the nodes, or ["*"] for all
+        services. Names, not IDs: the authorization applies to a listed service on every listed node that has it.
     :type services: List[str]
     """
     identity: str
