@@ -40,6 +40,7 @@ class MessageImpl(Message):
         self._type = type
         self._origin = origin
         self._src_ip = src_ip
+        self._wire_src_ip: Optional[IPAddress] = None
         self._dst_ip = dst_ip
         self._src_service = ""
         self._dst_service = dst_service
@@ -85,6 +86,16 @@ class MessageImpl(Message):
 
     def set_src_ip(self, value: IPAddress) -> None:
         self._src_ip = value
+        self._wire_src_ip = None
+
+    @property
+    def wire_src_ip(self) -> Optional[IPAddress]:
+        # The source address of the message as it is on the wire now, which routers evaluate. It differs from src_ip
+        # only after the message was forwarded at the end of a session, from the forwarding node's address.
+        return self._wire_src_ip or self._src_ip
+
+    def set_wire_src_ip(self, value: IPAddress) -> None:
+        self._wire_src_ip = value
 
     @property
     def dst_ip(self) -> Optional[IPAddress]:

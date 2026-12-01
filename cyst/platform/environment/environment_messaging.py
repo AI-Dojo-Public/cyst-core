@@ -266,8 +266,14 @@ async def _message_hop(self: CYSTPlatform, message: Message) -> None:
                 if iface.index == end_port and iface.ip == message.dst_ip:  # MYPY: Interface does not have index
                     local_processing = True
                     break
-            # It is not, this means the node was only a proxy to some other target
+            # It is not, this means the node was only a proxy to some other target. On the wire, the message leaves
+            # from the node's own address, as from a pivot. The receiver still sees the session's originator as the
+            # source (see docs/notes/message_handling.md).
             if not local_processing:
+                if message.type == MessageType.REQUEST:
+                    _, port = current_node.gateway(message.dst_ip)
+                    message.set_wire_src_ip(current_node.interfaces[port].ip)
+
                 result, delay, _ = await process_traffic(self, current_node, message, TrafficPoint.FORWARDED,
                                                          legacy=False)
                 if not result:
