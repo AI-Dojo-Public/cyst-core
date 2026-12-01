@@ -4,7 +4,7 @@ import time
 
 from datetime import datetime
 from heapq import heappop
-from typing import List, Tuple, Union, Optional, Any, Callable
+from typing import List, Tuple, Union, Optional, Any, Callable, Dict
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.environment.clock import Clock
@@ -58,6 +58,8 @@ class CYSTPlatform(Platform, EnvironmentConfiguration, Clock):
         self._execute_queue: List[Tuple[int, int, Message]] = []
 
         self._messages_processing = 0
+        # Message IDs being processed by traffic processors -> whether a processor replied (see environment/traffic.py)
+        self._replies: Dict[int, bool] = {}
         self._message_storage = True
         if "platform_disable_message_storage" in self._infrastructure.runtime_configuration.other_params:
             self._message_storage = False
@@ -184,6 +186,15 @@ class CYSTPlatform(Platform, EnvironmentConfiguration, Clock):
     # ------------------------------------------------------------------------------------------------------------------
     def _finish_message_processing(self, task: asyncio.Task):
         self._messages_processing -= 1
+
+        # An exception in processing a message, e.g., from a traffic processor, terminates the run, as exceptions in
+        # behavioral models do. Otherwise, it would be lost with the task.
+        if not task.cancelled() and task.exception():
+            task.get_loop().call_exception_handler({
+                "message": "Exception when processing a message",
+                "exception": task.exception(),
+                "future": task
+            })
 
     # ------------------------------------------------------------------------------------------------------------------
     async def process(self, time_advance: int) -> bool:
