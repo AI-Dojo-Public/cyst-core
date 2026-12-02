@@ -1615,9 +1615,10 @@ class DataConfiguration(ABC):
     :func:`check_access`, which behavioral models call as their semantics require. Operations during the run set the
     timestamps of data as a filesystem does.
 
-    The content of data, an ID standing for the actual bytes, e.g., a hash, is obtained only by :func:`read`, which sets
-    the access time. :class:`cyst.api.logic.data.Data` objects returned by the other functions are metadata only. A
-    model that reveals content to an agent, or acts on it, reads it.
+    The content of data, a string standing for the actual bytes, e.g., a hash, is obtained only by :func:`read`, which
+    sets the access time. :class:`cyst.api.logic.data.Data` objects returned by the other functions are metadata only,
+    so they can be handed to agents. A model that reveals content to an agent, or acts on it, reads it. The free
+    properties of data, which behavioral models keep with it, are obtained by :func:`properties`.
 
     Errors follow Python's OS exceptions: PermissionError for a write through a read-only mount, FileExistsError, and
     FileNotFoundError.
@@ -1742,8 +1743,8 @@ class DataConfiguration(ABC):
         :param service: A service on the node.
         :type service: Optional[Service]
 
-        :return: The content ID, standing for the actual bytes. Raises FileNotFoundError if there is no data at the
-            path.
+        :return: The content, a string standing for the actual bytes. Raises FileNotFoundError if there is no data at
+            the path.
         """
 
     @abstractmethod
@@ -1780,7 +1781,7 @@ class DataConfiguration(ABC):
         :param owner: The identity of the owner.
         :type owner: str
 
-        :param content: An ID of the content, standing for the actual bytes, e.g., a hash. Obtainable later only by
+        :param content: The content, a string standing for the actual bytes, e.g., a hash. Obtainable later only by
             :func:`read`.
         :type content: str
 
@@ -1814,7 +1815,7 @@ class DataConfiguration(ABC):
         :param path: The full path.
         :type path: str
 
-        :param content: An ID of the new content.
+        :param content: The new content, a string standing for the actual bytes.
         :type content: str
 
         :param size: The new size, in bytes.
@@ -1887,6 +1888,19 @@ class DataConfiguration(ABC):
         :type access_level: AccessLevel
 
         :return: Whether the identity has the right.
+        """
+
+    @abstractmethod
+    def properties(self, data: Data) -> Dict[str, Any]:
+        """
+        Gets access to the free properties of data, under namespaced keys, i.e., what behavioral models keep with it.
+        They are not a part of the Data interface, because they are not for agents. This can be used both to get and
+        set the properties.
+
+        :param data: The data.
+        :type data: Data
+
+        :return: The properties of the data.
         """
 
 

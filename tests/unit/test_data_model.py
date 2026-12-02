@@ -4,8 +4,11 @@ Data, volumes and mounts (docs/notes/data_model.md).
 - a volume is a store of data objects, defined independently of nodes and shareable,
 - a mount attaches a volume at a mount point, on a node (visible to all its services) or on a service (visible only
   to it); a path is resolved through the visible mounts, the longest matching mount point first,
-- a data object is metadata only (size, access list, timestamps, free properties); its content, an ID standing for the
-  bytes, is obtained only by reading it, which sets the access time; listing and resolving are not reading,
+- a data object is metadata only (owner, size, access list, timestamps), what `ls -l` shows, so it can be handed to
+  agents; its content, a string standing for the bytes, e.g., a hash, is obtained only by reading it, which sets the access time;
+  listing and resolving are not reading,
+- what is not for agents is not on the data object: its free properties, the state of behavioral models, are obtained
+  through the data interface, its ID through the general configuration,
 - timestamps (created, modified, accessed, changed) are None unless set: by the configuration, or by the data
   interface during the run, as a filesystem sets them. `changed` can't be set at runtime; `set_times` (timestomping)
   sets it to now,
@@ -106,7 +109,7 @@ class ConfigurationTest(DataTestCase):
         self.assertIsInstance(data, Data)
         self.assertEqual((data.owner, data.path, data.size), ("projx-svc", "projx/cohort_2023.parquet", 1_048_576))
         self.assertEqual(data.access, {"researcher_b": frozenset({DataAccess.READ})})
-        self.assertEqual(data.properties, {"test:classification": "special-category/health"})
+        self.assertEqual(self.data.properties(data), {"test:classification": "special-category/health"})
         # No times in the configuration: none at all.
         self.assertEqual(data.times, DataTimes())
         # The content only by reading.
@@ -138,6 +141,25 @@ class ConfigurationTest(DataTestCase):
         self.assertEqual(env.configuration.data.read(pod, "/data/projx/README"), "sha256:readme")
         env.control.commit()
         env.cleanup()
+
+    def test_0005_data_object_has_no_id_or_properties(self):
+        # Not for agents, who may get hold of data objects, e.g., by listing a directory.
+        for attribute in ("id", "properties"):
+            with self.subTest(attribute=attribute):
+                self.assertFalse(hasattr(Data, attribute))
+
+    def test_0006_data_has_an_id_for_models(self):
+        general = self._env.configuration.general
+        data = self.data.resolve(self.pod, COHORT)
+
+        self.assertEqual(general.get_object_id(data), "cohort")
+        self.assertIs(general.get_object_by_id("cohort", Data), data)
+
+    def test_0007_data_created_at_runtime_has_an_id_for_models(self):
+        general = self._env.configuration.general
+        data = self.data.create(self.pod, "/data/projx/notes.txt", "projx-svc", "sha256:notes", 42)
+
+        self.assertIs(general.get_object_by_id(general.get_object_id(data), Data), data)
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -285,10 +307,16 @@ class OperationTest(DataTestCase):
 
     def test_0012_properties_belong_to_the_data(self):
         data = self.data.resolve(self.pod, COHORT)
-        data.properties["test:accessed"] = 12.5
+        self.data.properties(data)["test:accessed"] = 12.5
 
         on_host = self.data.resolve(self.host, "/mnt/projx/projx/cohort_2023.parquet")
-        self.assertEqual(on_host.properties["test:accessed"], 12.5)
+        self.assertEqual(self.data.properties(on_host)["test:accessed"], 12.5)
+
+    def test_0013_properties_of_created_data(self):
+        data = self.data.create(self.pod, "/data/projx/notes.txt", "projx-svc", "sha256:notes", 42,
+                                properties={"test:origin": "R4"})
+
+        self.assertEqual(self.data.properties(data), {"test:origin": "R4"})
 
 
 # ----------------------------------------------------------------------------------------------------------------------

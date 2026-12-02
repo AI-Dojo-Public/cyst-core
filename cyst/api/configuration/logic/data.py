@@ -25,9 +25,9 @@ class DataConfig(ConfigItem):
         path is not considered.
     :type path: str
 
-    :param content: An ID of the content, standing for the actual bytes, e.g., a hash. The bytes themselves are never a
-        part of the simulation. At runtime, the content is obtainable only by reading the data
-        (:func:`cyst.api.environment.configuration.DataConfiguration.read`), not from the Data object.
+    :param content: The content, a string standing for the actual bytes, e.g., a hash. Equal strings mean equal content.
+        The bytes themselves are never a part of the simulation. At runtime, the content is obtainable only by reading
+        the data (:func:`cyst.api.environment.configuration.DataConfiguration.read`), not from the Data object.
     :type content: str
 
     :param size: The size of the content, in bytes.
