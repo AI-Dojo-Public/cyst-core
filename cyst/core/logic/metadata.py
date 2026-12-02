@@ -139,6 +139,7 @@ class MetadataImpl(PlatformMetadata):
     def __init__(self, registry: MetadataExtensionRegistry) -> None:
         self._registry = registry
         self._values: Dict[str, Any] = {}
+        self._sealed = False
 
     def extensions(self) -> List[ExtensionInfo]:
         return self._registry.enabled_extensions()
@@ -153,8 +154,26 @@ class MetadataImpl(PlatformMetadata):
         return self._values.get(description.name)
 
     def set(self, extension: Union[str, Type[T]], value: Optional[T]) -> None:
+        if self._sealed:
+            raise RuntimeError(f"The metadata of a sent message are sealed; the extension '{extension}' can't be set. "
+                               f"Traffic processors set observable values through their TrafficControl.")
         # Visibility restricts reading only.
         self.set_any(extension, value)
+
+    def seal(self) -> None:
+        self._sealed = True
+
+    def set_observable(self, extension: Union[str, Type[T]], value: Optional[T]) -> None:
+        description = self._registry.enabled_description(extension)
+        if not description:
+            return
+        if description.visibility == Visibility.HIDDEN:
+            raise RuntimeError(f"The metadata extension '{description.name}' is hidden; components on the path of a "
+                               f"message can set only observable ones.")
+        if description.name.startswith("cyst:"):
+            raise RuntimeError(f"The metadata extension '{description.name}' is kept by the platform; components on "
+                               f"the path of a message can't set it.")
+        self.set_any(description.name, value)
 
     def get_any(self, extension: Union[str, Type[T]]) -> Optional[T]:
         description = self._registry.enabled_description(extension)
@@ -187,6 +206,7 @@ class MetadataImpl(PlatformMetadata):
         result = MetadataImpl(self._registry)
         memodict[id(self)] = result
         result._values = deepcopy(self._values, memodict)
+        result._sealed = self._sealed
         return result
 
     def __str__(self) -> str:

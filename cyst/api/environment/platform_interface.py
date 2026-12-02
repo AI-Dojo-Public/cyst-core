@@ -52,6 +52,34 @@ class PlatformMetadata(Metadata):
         :return: The values of both visibilities, keyed by the extension's name.
         """
 
+    @abstractmethod
+    def seal(self) -> None:
+        """
+        Seals the metadata: :func:`cyst.api.logic.metadata.Metadata.set` fails from now on. The core seals the metadata
+        of a message when it sends it, after the metadata providers. A platform seals the metadata of messages it sends
+        itself, e.g., responses it creates. Sealing sealed metadata does nothing. The functions of this interface are not
+        affected.
+
+        :return: None
+        """
+
+    @abstractmethod
+    def set_observable(self, extension: Union[str, Type[T]], value: Optional[T]) -> None:
+        """
+        Sets the value of an extension on behalf of a component on the message's path, e.g., a traffic processor (see
+        :func:`cyst.api.network.traffic.TrafficControl.set_metadata`). Only observable extensions outside the `cyst:`
+        namespace can be set, sealed or not. Otherwise, it works like :func:`set_any`.
+
+        :param extension: The name or the schema type of the extension.
+        :type extension: Union[str, Type[T]]
+
+        :param value: The new value. It must be an instance of the extension's schema type.
+        :type value: Optional[T]
+
+        :raises RuntimeError: If the extension is hidden or in the `cyst:` namespace.
+        :raises TypeError: If the value does not match the schema of an enabled extension.
+        """
+
     @staticmethod
     def cast_from(o: Metadata) -> 'PlatformMetadata':
         if isinstance(o, PlatformMetadata):

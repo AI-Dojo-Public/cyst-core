@@ -17,6 +17,12 @@ Step 3:
 - they write through the agent-level view, restricted to the declared extensions,
 - values written to an extension that already has one are combined by the extension's `merge`.
 
+Sealing (docs/notes/traffic_processors.md):
+- metadata are sealed once a message is sent: after the providers, `Metadata.set` fails for requests and responses
+  alike, wherever they were created, so that nobody on the path can change values, hidden ones included,
+- the platform and the core keep writing through `PlatformMetadata`; traffic processors write observable values through
+  their `TrafficControl` (test_traffic_processing.py).
+
 Most tests register extensions through a private hook on the environment, so that they don't depend on what is
 installed. The step 2 tests replace the entry-point lookup instead.
 """
@@ -637,6 +643,49 @@ class MessageLifecycleTest(EnvironmentTestCase):
 
         self.assertEqual(PlatformMetadata.cast_from(first.metadata).get_any(TruthLabel), TruthLabel("attacker", "R1"))
         self.assertEqual(PlatformMetadata.cast_from(second.metadata).get_any(TruthLabel), TruthLabel("attacker", "R2"))
+
+    # Sealing
+    def assert_sealed(self, message: Message) -> None:
+        for extension, value in ((ObservedNote, ObservedNote("later")), (TruthLabel, TruthLabel("someone else")),
+                                 (ObservedNote, None)):
+            with self.subTest(extension=extension, value=value):
+                with self.assertRaisesRegex(RuntimeError, "sealed"):
+                    message.metadata.set(extension, value)
+
+    def test_0007_a_request_is_sealed_once_sent(self):
+        request = self._attacker.execute_action(TARGET_IP, "lighttpd", self._echo,
+                                                metadata={ObservedNote: ObservedNote("from agent")})
+
+        self.assert_sealed(request)
+        # Reading is unaffected, and so are the values.
+        self.assertEqual(request.metadata.get(ObservedNote), ObservedNote("from agent"))
+
+    def test_0008_an_unsent_request_is_not_sealed(self):
+        request = self._env.messaging.create_request(TARGET_IP, "lighttpd", self._echo)
+        request.metadata.set(ObservedNote, ObservedNote("before sending"))
+
+        self.assertEqual(request.metadata.get(ObservedNote), ObservedNote("before sending"))
+
+    def test_0009_a_response_of_a_service_is_sealed(self):
+        response = self.send_labelled_request(TARGET_IP, "lighttpd")
+
+        self.assertEqual(response.status.value, StatusValue.SUCCESS)
+        self.assert_sealed(response)
+
+    def test_0010_a_response_of_the_platform_is_sealed(self):
+        for target, service in ((TARGET_IP, "nonexistent"), (UNROUTABLE_IP, "lighttpd")):
+            with self.subTest(target=target, service=service):
+                self.assert_sealed(self.send_labelled_request(target, service))
+
+    def test_0011_the_platform_can_still_write(self):
+        self.send_labelled_request(TARGET_IP, "lighttpd")
+        metadata = PlatformMetadata.cast_from(self._sent.metadata)
+
+        metadata.set_any(ObservedNote, ObservedNote("by the platform"))
+        metadata.set_any(TruthLabel, TruthLabel("platform"))
+
+        self.assertEqual(metadata.get(ObservedNote), ObservedNote("by the platform"))
+        self.assertEqual(metadata.get_any(TruthLabel), TruthLabel("platform"))
 
 
 # ----------------------------------------------------------------------------------------------------------------------

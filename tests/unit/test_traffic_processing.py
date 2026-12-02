@@ -8,6 +8,9 @@ Traffic processors: active services that act on messages passing through their n
 - `control.rewrite` changes a message's addressing at the current hop; actor, action and ID stay; a message rewritten
   away from the node is routed on, and its response retraces the path, so the processor can restore the addresses,
 - `control.track` is write-only tracking linked to the message,
+- `control.set_metadata` sets the value of an observable extension of the message, seen from then on along its path;
+  hidden extensions and the `cyst:` ones, which the platform keeps, are refused. Writing through `message.metadata`
+  fails: the message has been sealed when it was sent,
 - a processor declares the operations it uses; an undeclared one is refused, and so is a `control` kept after its call;
   either terminates the run,
 - every request gets a response: one dropped without a reply gets a NETWORK/FAILURE response, as if from the target
@@ -18,6 +21,7 @@ Traffic processors: active services that act on messages passing through their n
 The topology: a client, a load balancer, a backend and a gateway, all connected to one router.
 """
 import unittest
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -32,7 +36,7 @@ from cyst.api.environment.message import Message, MessageType, Request, Response
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import ActiveService, ActiveServiceDescription, Service
-from cyst.api.logic.metadata import MetadataExtensionDescription, Visibility
+from cyst.api.logic.metadata import MetadataExtensionDescription, Visibility, FlowMetadata
 from cyst.api.network.traffic import TrafficProcessor, TrafficControl, TrafficPoint, TrafficOperation
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
@@ -55,6 +59,16 @@ truth_description = MetadataExtensionDescription(
 
 
 @dataclass
+class Note:
+    text: str = ""
+
+
+note_description = MetadataExtensionDescription(
+    name="test:note", version="1.0.0", description="An observable note, e.g., a header", schema=Note
+)
+
+
+@dataclass
 class Seen:
     """What a processor saw, as it saw it."""
     processor: str
@@ -65,6 +79,7 @@ class Seen:
     src_service: str
     dst_ip: IPAddress
     dst_service: str
+    note: Optional[Note] = None
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -91,7 +106,7 @@ class Probe(TrafficProcessor):
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, float]:
         seen = Seen(self._name, control.point, message.type, message.id, message.src_ip, message.src_service,
-                    message.dst_ip, message.dst_service)
+                    message.dst_ip, message.dst_service, deepcopy(message.metadata.get(Note)))
         self.seen.append(seen)
         control.track("test:seen", seen, metadata=[truth_description.name])
 
@@ -170,11 +185,12 @@ class Rogue(Terminated, TrafficProcessor):
 
 
 class Hoarder(Terminated, TrafficProcessor):
-    """Keeps the control of the first message and uses it on the second one."""
-    operations = {TrafficOperation.REWRITE}
+    """Keeps the control of the first message and uses it on the second one: rewrites, or sets metadata."""
+    operations = {TrafficOperation.REWRITE, TrafficOperation.METADATA}
 
     def __init__(self, msg, res, id, args):
         self._kept: Optional[TrafficControl] = None
+        self._metadata = (args or {}).get("metadata", False)
 
     async def run(self) -> None:
         pass
@@ -184,9 +200,40 @@ class Hoarder(Terminated, TrafficProcessor):
             return True, 0
         if self._kept is None:
             self._kept = control
+        elif self._metadata:
+            self._kept.set_metadata(Note, Note("late"))
         else:
             self._kept.rewrite(dst_ip=BACKEND_IP, dst_service="web")
         return True, 0
+
+
+class Annotator(Terminated, TrafficProcessor):
+    """
+    Sets a metadata extension of the requests it sees, e.g., a proxy adding a header. With `direct`, it tries to write
+    through the message's metadata instead of its control.
+    """
+    operations = {TrafficOperation.METADATA}
+
+    def __init__(self, msg, res, id, args):
+        self._extension = args["extension"]
+        self._value = args["value"]
+        self._direct = args.get("direct", False)
+
+    async def run(self) -> None:
+        pass
+
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, float]:
+        if isinstance(message, Request):
+            if self._direct:
+                message.metadata.set(self._extension, self._value)
+            else:
+                control.set_metadata(self._extension, self._value)
+        return True, 0
+
+
+class UndeclaredAnnotator(Annotator):
+    """Sets metadata without declaring it."""
+    operations = {TrafficOperation.REWRITE}
 
 
 class PlainProcessor(ActiveService):
@@ -208,6 +255,8 @@ TEST_SERVICES = [
     ActiveServiceDescription("test_load_balancer", "A load balancer with one backend", LoadBalancer),
     ActiveServiceDescription("test_rogue", "Rewrites without declaring it", Rogue),
     ActiveServiceDescription("test_hoarder", "Keeps a control after its call", Hoarder),
+    ActiveServiceDescription("test_annotator", "Sets metadata of passing requests", Annotator),
+    ActiveServiceDescription("test_undeclared_annotator", "Sets metadata without declaring it", UndeclaredAnnotator),
     ActiveServiceDescription("test_plain", "A processor that isn't a TrafficProcessor", PlainProcessor),
 ]
 
@@ -274,6 +323,7 @@ class TrafficTestCase(unittest.TestCase):
         for description in TEST_SERVICES:
             self._env._service_store.add_service(description)
         self._env._register_metadata_extension(truth_description, enabled=True)
+        self._env._register_metadata_extension(note_description, enabled=True)
         self._env.configure(*create_configuration(processors))
         self._env.control.init()
 
@@ -286,11 +336,18 @@ class TrafficTestCase(unittest.TestCase):
         self._env.control.commit()
         self._env.cleanup()
 
-    def send(self, ip: IPAddress, service: str, session=None) -> Request:
+    def send(self, ip: IPAddress, service: str, session=None, metadata: Optional[Dict] = None) -> Request:
         request = self._attacker.execute_action(str(ip), service, self._echo, session=session,
-                                                metadata={"test:truth": Truth(actor="attacker")})
+                                                metadata={"test:truth": Truth(actor="attacker"), **(metadata or {})})
         self._env.control.run()
         return request
+
+    def terminated(self, processor: str) -> str:
+        """Runs a request through the frontend, which the processor makes fail. Returns why the run was terminated."""
+        self._attacker.execute_action(str(FRONTEND_IP), "https", self._echo)
+        _, state = self._env.control.run()
+        self.assertEqual(state, EnvironmentState.TERMINATED)
+        return self.processor(processor).termination
 
     def responses(self) -> List[Response]:
         responses = self._attacker.get_last_response(count=1000)
@@ -531,6 +588,106 @@ class ControlTest(TrafficTestCase):
         self.assertEqual(state, EnvironmentState.TERMINATED)
         self.assertIn("after the processing it was given for had finished",
                       self.processor("lb.hoarder").termination)
+
+    def test_0002_a_control_is_valid_only_during_its_call_for_metadata_too(self):
+        self.configure({"lb": [processor("test_hoarder", "lb", "hoarder", metadata=True)]})
+        self._attacker.execute_action(str(FRONTEND_IP), "https", self._echo)
+        self._attacker.execute_action(str(FRONTEND_IP), "https", self._echo)
+
+        _, state = self._env.control.run()
+
+        self.assertEqual(state, EnvironmentState.TERMINATED)
+        self.assertIn("after the processing it was given for had finished",
+                      self.processor("lb.hoarder").termination)
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Metadata
+# ----------------------------------------------------------------------------------------------------------------------
+def annotator(node: str, extension, value, direct: bool = False, declared: bool = True) -> ActiveServiceConfig:
+    return processor("test_annotator" if declared else "test_undeclared_annotator", node, "annotator",
+                     extension=extension, value=value, direct=direct)
+
+
+class SetMetadataTest(TrafficTestCase):
+
+    def setUp(self) -> None:
+        # The router annotates, e.g., a proxy adding a header; the backend's probe and the annotator's neighbour see it.
+        self.configure({"router": [annotator("router", Note, Note("via router")), probe("router")],
+                        "backend": [probe("backend")], "client": [probe("client")]})
+
+    def test_0000_seen_downstream(self):
+        self.send(BACKEND_IP, "web")
+
+        [seen] = self.seen("backend.probe", MessageType.REQUEST)
+        self.assertEqual(seen.note, Note("via router"))
+        self.assertEqual(self.response().status.value, StatusValue.SUCCESS)
+
+    def test_0001_seen_by_the_next_processor_on_the_node(self):
+        self.send(BACKEND_IP, "web")
+
+        [seen] = self.seen("router.probe", MessageType.REQUEST)
+        self.assertEqual(seen.note, Note("via router"))
+
+    def test_0002_not_seen_upstream(self):
+        self.send(BACKEND_IP, "web")
+
+        [seen] = self.seen("client.probe", MessageType.REQUEST)
+        self.assertIsNone(seen.note)
+
+    def test_0003_replaces_the_value(self):
+        self.send(BACKEND_IP, "web", metadata={Note: Note("from the agent")})
+
+        [seen] = self.seen("backend.probe", MessageType.REQUEST)
+        self.assertEqual(seen.note, Note("via router"))
+
+    def test_0004_the_response_has_its_own_metadata(self):
+        # The extension isn't inherited: the response starts without a value.
+        self.send(BACKEND_IP, "web")
+
+        self.assertIsNone(self.response().metadata.get(Note))
+
+    def test_0005_the_hidden_values_stay(self):
+        self.send(BACKEND_IP, "web")
+
+        [entry] = [e for e in self._env.infrastructure.tracking.tracked("test:seen")
+                   if e.entry.processor == "backend.probe" and e.entry.type == MessageType.REQUEST]
+        self.assertEqual(entry.metadata["test:truth"], Truth(actor="attacker"))
+
+
+class SetMetadataRefusedTest(TrafficTestCase):
+    """A violation terminates the run, as with rewriting."""
+
+    def test_0000_a_hidden_extension(self):
+        self.configure({"lb": [annotator("lb", "test:truth", Truth(actor="someone else"))]})
+
+        termination = self.terminated("lb.annotator")
+        self.assertIn("hidden", termination)
+        self.assertIn("test:truth", termination)
+
+    def test_0001_a_platform_extension(self):
+        self.configure({"lb": [annotator("lb", FlowMetadata, FlowMetadata(src_ip=CLIENT_IP))]})
+
+        termination = self.terminated("lb.annotator")
+        self.assertIn("cyst:flow", termination)
+
+    def test_0002_undeclared(self):
+        self.configure({"lb": [annotator("lb", Note, Note("x"), declared=False)]})
+
+        termination = self.terminated("lb.annotator")
+        self.assertIn("without declaring it", termination)
+        self.assertIn("set_metadata", termination)
+
+    def test_0003_a_value_of_another_schema(self):
+        self.configure({"lb": [annotator("lb", Note, Truth(actor="x"))]})
+
+        self.assertIn("Note", self.terminated("lb.annotator"))
+
+    def test_0004_writing_through_the_message(self):
+        # The message was sealed when it was sent.
+        self.configure({"lb": [annotator("lb", Note, Note("x"), direct=True)]})
+
+        self.assertIn("sealed", self.terminated("lb.annotator"))
 
 
 # ----------------------------------------------------------------------------------------------------------------------
