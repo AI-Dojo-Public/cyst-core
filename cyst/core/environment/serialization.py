@@ -21,6 +21,7 @@ from cyst.api.environment.message import MessageType, StatusOrigin, StatusValue,
 from cyst.api.host.service import ServiceState
 from cyst.api.logic.access import AccessLevel, AuthenticationTokenType, AuthenticationTokenSecurity, AuthenticationProviderType
 from cyst.api.logic.action import ActionParameterDomainType, ActionParameterType
+from cyst.api.logic.data import DataAccess
 from cyst.api.logic.exploit import ExploitCategory, ExploitLocality, ExploitParameterType
 from cyst.api.logic.metadata import TCPFlags, Protocol, FlowDirection
 from cyst.api.network.firewall import FirewallPolicy, FirewallChainType

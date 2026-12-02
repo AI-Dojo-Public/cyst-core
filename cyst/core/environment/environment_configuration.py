@@ -7,7 +7,8 @@ from cyst.api.environment.configuration import (
     ExploitConfiguration,
     ActionConfiguration,
     AccessConfiguration,
-    PhysicalConfiguration
+    PhysicalConfiguration,
+    DataConfiguration
 )
 
 class EnvironmentConfigurationImpl(EnvironmentConfiguration):
@@ -21,6 +22,7 @@ class EnvironmentConfigurationImpl(EnvironmentConfiguration):
         self._action = action
         self._access = platform.access
         self._physical = physical
+        self._data = platform.data
 
     @property
     def general(self) -> GeneralConfiguration:
@@ -53,3 +55,7 @@ class EnvironmentConfigurationImpl(EnvironmentConfiguration):
     @property
     def physical(self) -> PhysicalConfiguration:
         return self._physical
+
+    @property
+    def data(self) -> DataConfiguration:
+        return self._data

@@ -14,7 +14,7 @@ from cyst.api.host.service import Service, PassiveService, ActiveService
 from cyst.api.logic.action import ActionParameterDomain
 from cyst.api.logic.access import Authorization, AccessLevel, AuthenticationTokenType, AuthenticationTokenSecurity,\
     AuthenticationToken, AuthenticationProviderType, AuthenticationProvider, AccessScheme, AuthenticationTarget
-from cyst.api.logic.data import Data
+from cyst.api.logic.data import Data, DataAccess, Mount, Volume
 from cyst.api.logic.exploit import VulnerableService, ExploitCategory, ExploitLocality, ExploitParameter, ExploitParameterType, Exploit
 from cyst.api.network.elements import Connection, Interface, Route
 from cyst.api.network.firewall import FirewallRule, FirewallPolicy
@@ -110,6 +110,16 @@ class EnvironmentConfiguration(ABC):
 
         :rtype: PhysicalConfiguration
         """
+
+    @property
+    @abstractmethod
+    def data(self) -> 'DataConfiguration':
+        """
+        Data configuration enables manipulation with volumes, their mounts, and the data in them.
+
+        :return: The data configuration.
+        """
+
 
 class GeneralConfiguration(ABC):
     """
@@ -1592,6 +1602,291 @@ class PhysicalConfiguration(ABC):
         :type asset: str
 
         :return: The id of a location, or an empty string if the asset is in limbo.
+        """
+
+
+class DataConfiguration(ABC):
+    """
+    Data configuration enables behavioral models to work with data at the level of volumes and mounts: to find data by
+    path as a node or a service sees it, to read, create, change and delete it, and to check access to it.
+
+    A service sees the mounts of its node and its own mounts. A path is resolved through the visible mounts, the longest
+    matching mount point first. The interface enforces read-only mounts; access lists are checked by
+    :func:`check_access`, which behavioral models call as their semantics require. Operations during the run set the
+    timestamps of data as a filesystem does.
+
+    The content of data, an ID standing for the actual bytes, e.g., a hash, is obtained only by :func:`read`, which sets
+    the access time. :class:`cyst.api.logic.data.Data` objects returned by the other functions are metadata only. A
+    model that reveals content to an agent, or acts on it, reads it.
+
+    Errors follow Python's OS exceptions: PermissionError for a write through a read-only mount, FileExistsError, and
+    FileNotFoundError.
+    """
+
+    @abstractmethod
+    def create_volume(self, id: str = "", persistent: bool = True) -> Volume:
+        """
+        Creates an empty volume.
+
+        :param id: The ID of the volume. Generated if not provided.
+        :type id: str
+
+        :param persistent: Whether the volume survives a restart.
+        :type persistent: bool
+
+        :return: The volume.
+        """
+
+    @abstractmethod
+    def delete_volume(self, volume: Volume) -> None:
+        """
+        Deletes a volume with all its data.
+
+        :param volume: The volume. It must not be mounted anywhere.
+        :type volume: Volume
+
+        :return: None. Raises RuntimeError if the volume is mounted.
+        """
+
+    @abstractmethod
+    def wipe_volume(self, volume: Volume) -> None:
+        """
+        Deletes all data in a volume, e.g., an ephemeral volume when its node restarts.
+
+        :param volume: The volume.
+        :type volume: Volume
+
+        :return: None
+        """
+
+    @abstractmethod
+    def mount(self, volume: Volume, path: str, read_only: bool = False, node: Optional[Node] = None,
+              service: Optional[Service] = None) -> Mount:
+        """
+        Mounts a volume on a node, where all its services see it, or on a passive service, where only that service sees
+        it. Exactly one of node and service must be provided.
+
+        :param volume: The volume.
+        :type volume: Volume
+
+        :param path: The mount point, an absolute path.
+        :type path: str
+
+        :param read_only: Whether data can't be created, changed, or deleted through the mount.
+        :type read_only: bool
+
+        :param node: The node to mount the volume on.
+        :type node: Optional[Node]
+
+        :param service: The passive service to mount the volume on.
+        :type service: Optional[Service]
+
+        :return: The mount.
+        """
+
+    @abstractmethod
+    def unmount(self, mount: Mount) -> None:
+        """
+        Removes a mount.
+
+        :param mount: The mount.
+        :type mount: Mount
+
+        :return: None
+        """
+
+    @abstractmethod
+    def mounts(self, node: Node, service: Optional[Service] = None) -> List[Mount]:
+        """
+        Gets the mounts visible to a node, or to a service on it.
+
+        :param node: The node.
+        :type node: Node
+
+        :param service: A service on the node. If provided, its own mounts are included.
+        :type service: Optional[Service]
+
+        :return: The visible mounts.
+        """
+
+    @abstractmethod
+    def resolve(self, node: Node, path: str, service: Optional[Service] = None) -> Optional[Data]:
+        """
+        Finds data by its full path, as a node or a service on it sees it, like `stat`. A lookup without side effects,
+        which gives metadata only; to read the content, use :func:`read`.
+
+        :param node: The node.
+        :type node: Node
+
+        :param path: The full path.
+        :type path: str
+
+        :param service: A service on the node.
+        :type service: Optional[Service]
+
+        :return: The data, or None if there is none at the path.
+        """
+
+    @abstractmethod
+    def read(self, node: Node, path: str, service: Optional[Service] = None) -> str:
+        """
+        Reads data: finds it as :func:`resolve` does, sets its access time, and returns its content. This is the only
+        way to get the content of data.
+
+        :param node: The node.
+        :type node: Node
+
+        :param path: The full path.
+        :type path: str
+
+        :param service: A service on the node.
+        :type service: Optional[Service]
+
+        :return: The content ID, standing for the actual bytes. Raises FileNotFoundError if there is no data at the
+            path.
+        """
+
+    @abstractmethod
+    def list(self, node: Node, prefix: str, service: Optional[Service] = None) -> List[Tuple[str, Data]]:
+        """
+        Lists data under a path prefix, as a node or a service on it sees it, like `ls -l`. A lookup without side
+        effects, which gives metadata only; listing doesn't change the access times of the data.
+
+        :param node: The node.
+        :type node: Node
+
+        :param prefix: The path prefix, e.g., a directory.
+        :type prefix: str
+
+        :param service: A service on the node.
+        :type service: Optional[Service]
+
+        :return: The full paths and the data.
+        """
+
+    @abstractmethod
+    def create(self, node: Node, path: str, owner: str, content: str, size: int, service: Optional[Service] = None,
+               description: str = "", access: Optional[Dict[str, List[DataAccess]]] = None,
+               properties: Optional[Dict[str, Any]] = None) -> Data:
+        """
+        Creates data at a full path. All its timestamps are set to the current time.
+
+        :param node: The node.
+        :type node: Node
+
+        :param path: The full path.
+        :type path: str
+
+        :param owner: The identity of the owner.
+        :type owner: str
+
+        :param content: An ID of the content, standing for the actual bytes, e.g., a hash. Obtainable later only by
+            :func:`read`.
+        :type content: str
+
+        :param size: The size of the content, in bytes.
+        :type size: int
+
+        :param service: A service on the node.
+        :type service: Optional[Service]
+
+        :param description: What the data is.
+        :type description: str
+
+        :param access: The access list.
+        :type access: Optional[Dict[str, List[DataAccess]]]
+
+        :param properties: Free properties of the data.
+        :type properties: Optional[Dict[str, Any]]
+
+        :return: The data. Raises FileExistsError if there is data at the path, FileNotFoundError if no mount covers
+            the path, and PermissionError if the mount is read-only.
+        """
+
+    @abstractmethod
+    def write(self, node: Node, path: str, content: str, size: int, service: Optional[Service] = None) -> Data:
+        """
+        Changes the content of data. Its modification and change times are set to the current time.
+
+        :param node: The node.
+        :type node: Node
+
+        :param path: The full path.
+        :type path: str
+
+        :param content: An ID of the new content.
+        :type content: str
+
+        :param size: The new size, in bytes.
+        :type size: int
+
+        :param service: A service on the node.
+        :type service: Optional[Service]
+
+        :return: The data. Raises FileNotFoundError if there is none at the path, and PermissionError if the mount is
+            read-only.
+        """
+
+    @abstractmethod
+    def delete(self, node: Node, path: str, service: Optional[Service] = None) -> None:
+        """
+        Deletes data.
+
+        :param node: The node.
+        :type node: Node
+
+        :param path: The full path.
+        :type path: str
+
+        :param service: A service on the node.
+        :type service: Optional[Service]
+
+        :return: None. Raises FileNotFoundError if there is no data at the path, and PermissionError if the mount is
+            read-only.
+        """
+
+    @abstractmethod
+    def set_times(self, data: Data, created: Optional[float] = None, modified: Optional[float] = None,
+                  accessed: Optional[float] = None) -> None:
+        """
+        Sets timestamps of data, e.g., to model timestomping. The change time is always set to the current time, and it
+        can't be set otherwise.
+
+        :param data: The data.
+        :type data: Data
+
+        :param created: The creation time. Unchanged if not provided.
+        :type created: Optional[float]
+
+        :param modified: The modification time. Unchanged if not provided.
+        :type modified: Optional[float]
+
+        :param accessed: The access time. Unchanged if not provided.
+        :type accessed: Optional[float]
+
+        :return: None
+        """
+
+    @abstractmethod
+    def check_access(self, data: Data, identity: str, access: DataAccess,
+                     access_level: AccessLevel = AccessLevel.LIMITED) -> bool:
+        """
+        Checks whether an identity has a right to data. The owner can always read and write, ELEVATED access level
+        bypasses the access list.
+
+        :param data: The data.
+        :type data: Data
+
+        :param identity: The identity.
+        :type identity: str
+
+        :param access: The right.
+        :type access: DataAccess
+
+        :param access_level: The access level of the accessing process.
+        :type access_level: AccessLevel
+
+        :return: Whether the identity has the right.
         """
 
 

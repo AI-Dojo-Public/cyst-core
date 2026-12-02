@@ -21,6 +21,7 @@ class NodeImpl(Node):
             self._interfaces.append(InterfaceImpl(ip, mask))
         self._shell = shell
         self._traffic_processors: List[ActiveService] = []
+        self.mounts: List = []
 
     @property
     def id(self) -> str:

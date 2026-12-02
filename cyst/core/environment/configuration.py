@@ -1,6 +1,7 @@
 import jsonpickle
 import logging.config
 
+from copy import deepcopy
 from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
 from typing import Dict, List, Union, Any, Callable, Optional, Type, Iterable
@@ -21,7 +22,7 @@ from cyst.api.configuration.infrastructure.infrastructure import InfrastructureC
 from cyst.api.configuration.infrastructure.log import LogConfig, LogSource, log_defaults
 from cyst.api.configuration.logic.access import AuthorizationConfig, AuthenticationProviderConfig, AccessSchemeConfig, \
     AuthorizationDomainConfig, FederatedAuthorizationConfig, AuthenticationTokenConfig
-from cyst.api.configuration.logic.data import DataConfig
+from cyst.api.configuration.logic.data import DataConfig, VolumeConfig, MountConfig
 from cyst.api.configuration.logic.metadata import MetadataConfig
 from cyst.api.configuration.logic.exploit import VulnerableServiceConfig, ExploitParameterConfig, ExploitConfig
 from cyst.api.configuration.network.elements import PortConfig, InterfaceConfig, ConnectionConfig, RouteConfig, SessionConfig
@@ -36,6 +37,8 @@ class Configurator:
     def __init__(self, environment: Environment):
         self._env = environment
         self._refs: Dict[str, Any] = {}
+        # Configuration items as they were before processing, to recognize their copies (see _process_cfg_item)
+        self._originals: Dict[str, Any] = {}
         self._connections: List[ConnectionConfig] = []
         self._sessions: List[SessionConfig] = []
         self._nodes: List[NodeConfig] = []
@@ -46,6 +49,8 @@ class Configurator:
         self._interfaces: List[Union[InterfaceConfig, PortConfig]] = []
         self._authorizations: List[AuthorizationConfig] = []
         self._data: List[DataConfig] = []
+        self._volumes: List[VolumeConfig] = []
+        self._mounts: List[MountConfig] = []
         self._exploits: List[ExploitConfig] = []
         self._authentication_providers: List[AuthenticationProviderConfig] = []
         self._authentication_tokens: List[AuthenticationTokenConfig] = []
@@ -67,6 +72,7 @@ class Configurator:
 
     def reset(self):
         self._refs.clear()
+        self._originals.clear()
         self._connections.clear()
         self._sessions.clear()
         self._nodes.clear()
@@ -77,6 +83,8 @@ class Configurator:
         self._interfaces.clear()
         self._authorizations.clear()
         self._data.clear()
+        self._volumes.clear()
+        self._mounts.clear()
         self._exploits.clear()
         self._authentication_providers.clear()
         self._authentication_tokens.clear()
@@ -180,6 +188,7 @@ class Configurator:
         cfg.active_services = active_service_refs
         cfg.traffic_processors = traffic_processor_refs
         cfg.interfaces = interface_refs
+        cfg.mounts = self._process_cfg_items(cfg.mounts)
 
         self._nodes.append(cfg)
         self._refs[cfg.ref] = cfg
@@ -262,7 +271,25 @@ class Configurator:
                 access_scheme_refs.append(self._process_cfg_item(scheme))
         cfg.access_schemes = access_scheme_refs
 
+        cfg.mounts = self._process_cfg_items(cfg.mounts)
+
         return cfg.ref
+
+    def _process_VolumeConfig(self, cfg: VolumeConfig) -> str:
+        self._refs[cfg.ref] = cfg
+        self._volumes.append(cfg)
+        cfg.data = self._process_cfg_items(cfg.data)
+        return cfg.ref
+
+    def _process_MountConfig(self, cfg: MountConfig) -> str:
+        self._refs[cfg.ref] = cfg
+        self._mounts.append(cfg)
+        if not isinstance(cfg.volume, str):
+            cfg.volume = self._process_cfg_item(cfg.volume)
+        return cfg.ref
+
+    def _process_cfg_items(self, items: List[Any]) -> List[str]:
+        return [item if isinstance(item, str) else self._process_cfg_item(item) for item in items]
 
     def _process_AuthorizationConfig(self, cfg: AuthorizationConfig) -> str:
         self._refs[cfg.ref] = cfg
@@ -377,11 +404,16 @@ class Configurator:
 
     def _process_cfg_item(self, cfg: Any) -> str:
         if hasattr(cfg, "ref") and cfg.ref in self._refs:
-            if self._refs[cfg.ref] != cfg:
+            # A configuration item referenced from several places may come as several equal copies, e.g., from a saved
+            # configuration. Processing changes an item (nested items become references), so a copy is compared with
+            # the item as it was before processing.
+            if self._refs[cfg.ref] is not cfg and self._originals.get(cfg.ref, self._refs[cfg.ref]) != cfg:
                 raise ValueError("Duplicate identifier for different configuration objects found: {}".format(cfg.ref))
             else:
                 return cfg.ref
         else:
+            if hasattr(cfg, "ref"):
+                self._originals[cfg.ref] = deepcopy(cfg)
             fn: Callable[[ConfigItem], str] = getattr(self, "_process_" + type(cfg).__name__, self._process_default)
             return fn(cfg)
 
@@ -795,8 +827,9 @@ class Configurator:
 
     def get_configuration(self) -> List[ConfigItem]:
         # Tokens are passed on too, because they can be configured without being stored anywhere in the infrastructure.
+        # So are volumes, which can exist without being mounted.
         top_level = [*self._nodes, *self._routers, *self._connections, *self._exploits, *self._sessions,
-                     *self._authentication_tokens]
+                     *self._authentication_tokens, *self._volumes]
         result = []
         for item in top_level:
             result.append(self._resolve_config_item(item))
