@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, List, Optional, Tuple, Type, Union
 
 from netaddr import IPAddress
 
 from cyst.api.environment.message import MessageType, Status, StatusOrigin, StatusValue, StatusDetail
+from cyst.api.environment.platform_interface import PlatformMetadata
 from cyst.api.environment.stores import Tracking
+from cyst.api.logic.metadata import T
 from cyst.api.network.traffic import TrafficControl, TrafficOperation, TrafficPoint, TrafficProcessor
 from cyst.api.utils.duration import secs
 
@@ -58,6 +60,10 @@ class TrafficControlImpl(TrafficControl):
             message.dst_service = dst_service
 
         self.rewritten = True
+
+    def set_metadata(self, extension: Union[str, Type[T]], value: Optional[T]) -> None:
+        self._check(TrafficOperation.METADATA, "set_metadata")
+        PlatformMetadata.cast_from(self._message.metadata).set_observable(extension, value)
 
     def track(self, category: str, entry: Any, metadata: Optional[List[str]] = None) -> None:
         self._check()

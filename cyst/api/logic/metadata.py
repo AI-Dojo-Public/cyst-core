@@ -257,6 +257,12 @@ class Metadata(ABC):
 
     Setting a value stores a copy of it. Getting a value returns the stored object itself, for cost: treat it as
     read-only and change values only through :func:`set`.
+
+    Metadata are sealed once their message is sent: values are set by the message's creator before sending, and by the
+    metadata providers at sending. After that, :func:`set` fails. Only the platform changes values of a sent message
+    (:class:`cyst.api.environment.platform_interface.PlatformMetadata`), and traffic processors change observable ones
+    through :func:`cyst.api.network.traffic.TrafficControl.set_metadata`. So nobody who handles the message on its way
+    can change what it carries, hidden values in particular.
     """
 
     @abstractmethod
@@ -295,9 +301,9 @@ class Metadata(ABC):
     @abstractmethod
     def set(self, extension: Union[str, Type[T]], value: Optional[T]) -> None:
         """
-        Sets the value of an extension of any visibility. A copy of the value is stored, so changing the object
-        afterwards does not affect the metadata. Setting None removes the value. If the extension is not enabled in the
-        current run, nothing happens.
+        Sets the value of an extension of any visibility, before the message is sent. A copy of the value is stored,
+        so changing the object afterwards does not affect the metadata. Setting None removes the value. If the
+        extension is not enabled in the current run, nothing happens.
 
         :param extension: The name or the schema type of the extension.
         :type extension: Union[str, Type[T]]
@@ -306,4 +312,5 @@ class Metadata(ABC):
         :type value: Optional[T]
 
         :raises TypeError: If the value does not match the schema of an enabled extension.
+        :raises RuntimeError: If the metadata are sealed, i.e., the message has been sent.
         """

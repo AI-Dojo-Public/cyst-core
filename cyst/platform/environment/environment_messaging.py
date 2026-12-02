@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Optional, Any, Union, Dict, List
 from cyst.api.environment.message import Request, Response, Status, Message, StatusValue, StatusOrigin, ComponentState, \
     Signal
 from cyst.api.environment.messaging import EnvironmentMessaging
+from cyst.api.environment.platform_interface import PlatformMetadata
 from cyst.api.host.service import ServiceState
 from cyst.api.logic.access import Authorization, AuthenticationTarget, AuthenticationToken
 from cyst.api.logic.action import Action, ActionType
@@ -96,6 +97,9 @@ def _send_message(self: CYSTPlatform, message: MessageImpl, delay: float = 0.0) 
     if message.type == MessageType.TIMEOUT:
         heappush(self._message_queue, (self._time + delay, Counter().get("msg"), message))
         return
+
+    # Messages the platform creates and sends itself, e.g., error responses, don't pass the core's sending.
+    PlatformMetadata.cast_from(message.metadata).seal()
 
     # A traffic processor replied to the message it is processing (see environment/traffic.py)
     if message.type == MessageType.RESPONSE and message.id in self._replies:

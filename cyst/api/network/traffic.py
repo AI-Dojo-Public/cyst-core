@@ -1,11 +1,12 @@
 from abc import ABC, abstractmethod
 from enum import Enum, auto
-from typing import Any, ClassVar, FrozenSet, List, Optional, Tuple
+from typing import Any, ClassVar, FrozenSet, List, Optional, Tuple, Type, Union
 
 from netaddr import IPAddress
 
 from cyst.api.environment.message import Message
 from cyst.api.host.service import ActiveService
+from cyst.api.logic.metadata import T
 
 
 class TrafficPoint(Enum):
@@ -29,8 +30,10 @@ class TrafficOperation(Enum):
 
     Possible values:
         :REWRITE: Changing the addressing of a message, see :func:`TrafficControl.rewrite`.
+        :METADATA: Setting observable metadata of a message, see :func:`TrafficControl.set_metadata`.
     """
     REWRITE = auto()
+    METADATA = auto()
 
 
 class TrafficControl(ABC):
@@ -67,6 +70,32 @@ class TrafficControl(ABC):
 
         :param dst_service: The new destination service. Unchanged if not provided.
         :type dst_service: Optional[str]
+        """
+
+    @abstractmethod
+    def set_metadata(self, extension: Union[str, Type[T]], value: Optional[T]) -> None:
+        """
+        Sets the value of an observable metadata extension of the message, e.g., to add a header like a proxy does. The
+        value is seen from the current hop on, by the processors after this one and at the destination. A response has
+        metadata of its own.
+
+        The metadata of a message are sealed once it is sent, so this is the only way for a processor to change them.
+        Hidden extensions can't be set, and neither can the ones in the `cyst:` namespace, which the platform keeps.
+
+        Like :func:`cyst.api.logic.metadata.Metadata.set`, it replaces the whole value with a copy of the given one, and
+        setting None removes the value. To change a part of a value, get it from the message's metadata, change a copy,
+        and set it. If the extension is not enabled in the current run, nothing happens.
+
+        Requires :attr:`TrafficOperation.METADATA`.
+
+        :param extension: The name or the schema type of the extension.
+        :type extension: Union[str, Type[T]]
+
+        :param value: The new value, an instance of the extension's schema type.
+        :type value: Optional[T]
+
+        :raises RuntimeError: If the extension is hidden or in the `cyst:` namespace.
+        :raises TypeError: If the value does not match the schema of the extension.
         """
 
     @abstractmethod

@@ -118,7 +118,8 @@ def _send_message(self: _Environment, message: Message, delay: int = 0) -> None:
                     action_record.src_ip = str(node.ips[0])
                 self._active_actions[message.id] = action_record
             else:
-                # Send it to the platform.
+                # Send it to the platform, sealed.
+                PlatformMetadata.cast_from(message.metadata).seal()
                 self._platform.messaging.send_message(message, delay)
 
         # ------------------------------------------------------------------------------------------------------------------
@@ -160,7 +161,8 @@ def _send_message(self: _Environment, message: Message, delay: int = 0) -> None:
                         registered.provider.set_metadata(action, message, view)
 
             # --------------------------------------------------------------------------------------------------------------
-            # Send it to the platform.
+            # Send it to the platform. From now on, only the platform and traffic processors change the metadata.
+            metadata.seal()
             self._platform.messaging.send_message(message, delay)
 
         # ------------------------------------------------------------------------------------------------------------------
