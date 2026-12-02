@@ -6,6 +6,7 @@ from serde import serialize, coerce
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration.host.service import ActiveServiceConfig, PassiveServiceConfig
+from cyst.api.configuration.logic.data import MountConfig
 from cyst.api.configuration.network.elements import InterfaceConfig
 from cyst.api.configuration.network.firewall import FirewallConfig
 
@@ -35,12 +36,16 @@ class NodeConfig(ConfigItem):
 
     :param interfaces: A list of interfaces on the node.
     :type interfaces: List[Union[InterfaceConfig, str]]
+
+    :param mounts: Volumes mounted on the node, which all its services see.
+    :type mounts: List[Union[MountConfig, str]]
     """
     active_services: List[Union[ActiveServiceConfig, str]]
     passive_services: List[Union[PassiveServiceConfig, str]]
     traffic_processors: List[Union[FirewallConfig, ActiveServiceConfig, str]]
     shell: str
     interfaces: List[Union[InterfaceConfig, str]]
+    mounts: List[Union[MountConfig, str]] = field(default_factory=list)
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__node"
     id: str = ""

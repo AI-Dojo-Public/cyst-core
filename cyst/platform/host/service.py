@@ -93,6 +93,7 @@ class PassiveServiceImpl(ServiceImpl, PassiveService):
         self._version = VersionInfo.parse(version)
         self._public_data: List[Data] = []
         self._private_data: List[Data] = []
+        self.mounts: List[Any] = []
         self._public_authorizations: List[Authorization] = []
         self._private_authorizations: List[Authorization] = []
         self._tags: Set[str] = set()  # Mypy: I did not find out the type

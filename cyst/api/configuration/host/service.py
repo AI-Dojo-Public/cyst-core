@@ -7,7 +7,7 @@ from serde import serialize, coerce
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration.logic.access import AuthorizationConfig, AccessSchemeConfig, AuthenticationProviderConfig, AuthenticationTokenConfig
-from cyst.api.configuration.logic.data import DataConfig
+from cyst.api.configuration.logic.data import DataConfig, MountConfig
 
 from cyst.api.logic.access import AccessLevel
 
@@ -186,6 +186,10 @@ class PassiveServiceConfig(ConfigItem):
         prefixed by the namespace of the behavioral model. Each service gets its own copy, so services sharing an object
         in the configuration don't modify each other's properties.
     :type properties: Dict[str, Any]
+
+    :param mounts: Volumes mounted for this service only, e.g., for a container. The service also sees the mounts of
+        its node.
+    :type mounts: List[Union[MountConfig, str]]
     """
     name: str
     owner: str
@@ -200,5 +204,6 @@ class PassiveServiceConfig(ConfigItem):
     private_authorizations: List[Union[AuthorizationConfig, AuthenticationTokenConfig, str]] = field(default_factory=lambda: [])
     parameters: List[Tuple[ServiceParameter, Any]] = field(default_factory=lambda: [])
     properties: Dict[str, Any] = field(default_factory=dict)
+    mounts: List[Union[MountConfig, str]] = field(default_factory=list)
     id: str = ""
     ref: str = field(default_factory=lambda: str(uuid4()))

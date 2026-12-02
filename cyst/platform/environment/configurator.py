@@ -19,7 +19,7 @@ from cyst.api.configuration.infrastructure.infrastructure import InfrastructureC
 from cyst.api.configuration.infrastructure.log import LogConfig, LogSource, log_defaults
 from cyst.api.configuration.logic.access import AuthorizationConfig, AuthenticationProviderConfig, AccessSchemeConfig, \
     AuthorizationDomainConfig, FederatedAuthorizationConfig
-from cyst.api.configuration.logic.data import DataConfig
+from cyst.api.configuration.logic.data import DataConfig, VolumeConfig, MountConfig
 from cyst.api.configuration.logic.exploit import VulnerableServiceConfig, ExploitParameterConfig, ExploitConfig
 from cyst.api.configuration.network.elements import PortConfig, InterfaceConfig, ConnectionConfig, RouteConfig, SessionConfig
 from cyst.api.configuration.network.firewall import FirewallChainConfig, FirewallConfig, FirewallPolicy, FirewallChainType
@@ -35,6 +35,8 @@ from cyst.platform.network.firewall import FirewallImpl
 from cyst.platform.network.elements import ConnectionImpl
 from cyst.platform.network.node import NodeImpl
 from cyst.platform.host.service import ServiceImpl, PassiveServiceImpl, ServiceState
+from cyst.platform.environment.configuration_data import create_data_from_config
+from cyst.platform.logic.data import VolumeImpl
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -55,6 +57,8 @@ class Configurator:
         self._interfaces: List[Union[InterfaceConfig, PortConfig]] = []
         self._authorizations: List[AuthorizationConfig] = []
         self._data: List[DataConfig] = []
+        self._volumes: List[VolumeConfig] = []
+        self._mounts: List[MountConfig] = []
         self._exploits: List[ExploitConfig] = []
         self._authentication_providers: List[AuthenticationProviderConfig] = []
         self._authentication_tokens: List[AuthenticationTokenConfig] = []
@@ -81,6 +85,8 @@ class Configurator:
         self._interfaces.clear()
         self._authorizations.clear()
         self._data.clear()
+        self._volumes.clear()
+        self._mounts.clear()
         self._exploits.clear()
         self._authentication_providers.clear()
         self._authentication_tokens.clear()
@@ -127,6 +133,8 @@ class Configurator:
             PassiveServiceConfig: self._passive_services,
             AuthorizationConfig: self._authorizations,
             DataConfig: self._data,
+            VolumeConfig: self._volumes,
+            MountConfig: self._mounts,
             FirewallConfig: self._firewalls,
             ExploitConfig: self._exploits,
             AuthenticationProviderConfig: self._authentication_providers,
@@ -269,7 +277,12 @@ class Configurator:
                 self._platform.configuration.access.register_authentication_token(self._obj_refs[provider_conf.id], token)
 
         for data in self._data:
-            d = self._platform.configuration.service.create_data(data.id, data.owner, data.path, data.description)
+            create_data_from_config(self._platform, data)
+
+        for volume_cfg in self._volumes:
+            volume = self._platform.configuration.data.create_volume(volume_cfg.id, volume_cfg.persistent)
+            for data in volume_cfg.data:
+                VolumeImpl.cast_from(volume).add(self._obj_refs[data.id])
 
         for exploit in self._exploits:
             params = []
@@ -313,6 +326,10 @@ class Configurator:
             # A copy, so that services sharing an object in the configuration don't modify each other's properties.
             self._platform.configuration.service.properties(s.passive_service).update(deepcopy(service.properties))
 
+            for mount in service.mounts:
+                self._platform.configuration.data.mount(self._obj_refs[mount.volume.id], mount.path, mount.read_only,
+                                                        service=s)
+
             for prov in service.authentication_providers:
                 self._platform.configuration.service.provides_auth(s,
                                                               self._obj_refs[prov.id if isinstance(prov,
@@ -338,6 +355,10 @@ class Configurator:
             for i in node.interfaces:
                 obj_i = self._obj_refs[i.id]
                 self._platform.configuration.node.add_interface(n, obj_i, obj_i.index)
+
+            for mount in node.mounts:
+                self._platform.configuration.data.mount(self._obj_refs[mount.volume.id], mount.path, mount.read_only,
+                                                        node=n)
 
             for service in node.passive_services:
                 self._platform.configuration.node.add_service(n, passive_service_obj[service.id])
