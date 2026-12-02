@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import Any, Dict, FrozenSet, List, Mapping, Optional
+from typing import FrozenSet, List, Mapping, Optional
 
 from serde import serde
 
@@ -57,16 +57,11 @@ class Data(ABC):
     content: the content is obtained only by reading the data, see
     :func:`cyst.api.environment.configuration.DataConfiguration.read`, which also sets the access time. So whatever
     gets hold of a Data object, e.g., by listing a directory, has not read the content.
+
+    It also hides some other information from agents: the data's ID, which models get by
+    :func:`cyst.api.environment.configuration.GeneralConfiguration.get_object_id`, and its free properties, see
+    :func:`cyst.api.environment.configuration.DataConfiguration.properties`.
     """
-
-    @property
-    @abstractmethod
-    def id(self) -> str:
-        """
-        An identifier of the data that is unique within one service, but preferably across simulation.
-
-        :rtype: str
-        """
 
     @property
     @abstractmethod
@@ -122,15 +117,6 @@ class Data(ABC):
         The timestamps of the data. They change only through the data interface.
 
         :return: The timestamps.
-        """
-
-    @property
-    @abstractmethod
-    def properties(self) -> Dict[str, Any]:
-        """
-        Free properties of the data, under namespaced keys, for whatever behavioral models keep with it.
-
-        :return: The properties, which can be changed in place.
         """
 
 

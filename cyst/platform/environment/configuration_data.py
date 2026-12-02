@@ -153,6 +153,9 @@ class DataConfigurationImpl(DataConfiguration):
         rights = data.access.get(identity, frozenset()) | data.access.get("*", frozenset())
         return access in rights
 
+    def properties(self, data: Data) -> Dict[str, Any]:
+        return DataImpl.cast_from(data).properties
+
     # ------------------------------------------------------------------------------------------------------------------
     # Internal
     def _now(self) -> float:
