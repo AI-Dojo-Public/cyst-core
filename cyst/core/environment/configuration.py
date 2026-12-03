@@ -4,7 +4,8 @@ import logging.config
 from copy import deepcopy
 from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
-from typing import Dict, List, Union, Any, Callable, Optional, Type, Iterable
+from types import UnionType
+from typing import Dict, List, Union, Any, Callable, Optional, Type, Iterable, get_args, get_origin, get_type_hints
 from uuid import uuid4
 
 import netaddr
@@ -31,6 +32,34 @@ from cyst.api.configuration.network.network import NetworkConfig
 from cyst.api.configuration.network.router import RouterConfig
 from cyst.api.configuration.network.node import NodeConfig
 from cyst.api.utils.counter import Counter
+
+
+_reference_fields_cache: Dict[type, Dict[str, bool]] = {}
+
+
+def _refers_to_config_item(hint: Any) -> bool:
+    if isinstance(hint, type):
+        return issubclass(hint, ConfigItem)
+    return get_origin(hint) in (Union, UnionType) and any(_refers_to_config_item(arg) for arg in get_args(hint))
+
+
+def _reference_fields(cls: type) -> Dict[str, bool]:
+    """
+    The fields of a configuration item that can hold references to other items: those typed as items, or as lists of
+    them. Maps each to whether it is a list.
+    """
+    if cls not in _reference_fields_cache:
+        result = {}
+        for name, hint in get_type_hints(cls).items():
+            if name in ("ref", "id", "name"):
+                continue
+            is_list = get_origin(hint) is list
+            if is_list:
+                hint = next(iter(get_args(hint)), Any)
+            if _refers_to_config_item(hint):
+                result[name] = is_list
+        _reference_fields_cache[cls] = result
+    return _reference_fields_cache[cls]
 
 
 class Configurator:
@@ -314,6 +343,8 @@ class Configurator:
     def _process_AuthenticationTokenConfig(self, cfg: AuthenticationTokenConfig) -> str:
         self._refs[cfg.ref] = cfg
         self._authentication_tokens.append(cfg)
+        # The platform takes the providers as refs.
+        cfg.providers = self._process_cfg_items(cfg.providers)
         return cfg.ref
 
     def _process_AccessSchemeConfig(self, cfg: AccessSchemeConfig) -> str:
@@ -806,24 +837,50 @@ class Configurator:
         else:
             return self._refs[id]
 
-    def _resolve_config_item(self, item: ConfigItem) -> ConfigItem:
-        replaced = {}
-        # Authentication tokens are special-cased to prevent resolving the providers
+    def _resolve_config_item(self, item: ConfigItem, resolving: Optional[set] = None) -> ConfigItem:
+        """
+        Replaces the references in an item, and in the items it refers to, by the items. References are only the
+        fields typed as configuration items (or lists of them), and they refer by `ref`. Any other string, e.g., an
+        `id` or a name, is not a reference, even if it equals some item's `ref`.
+        """
+        resolving = resolving if resolving is not None else set()
+        if item.ref in resolving:
+            return item
+        resolving.add(item.ref)
+
+        # The platform takes the providers of authentication tokens as refs. They are checked, not replaced.
         if isinstance(item, AuthenticationTokenConfig):
+            for provider in item.providers:
+                self._referenced(item, "providers", provider)
             return item
 
-        for key, value in item.__dict__.items():
-            if isinstance(value, str) and not key.endswith("ref") and value in self._refs:
-                replaced[key] = self._resolve_config_item(self._refs[value])
-            if isinstance(value, list):
-                tmp = []
-                for element in value:
-                    if isinstance(element, str) and element in self._refs:
-                        tmp.append(self._resolve_config_item(self._refs[element]))
-                if tmp:
-                    replaced[key] = tmp
-        item.__dict__.update(replaced)
+        for key, is_list in _reference_fields(type(item)).items():
+            value = getattr(item, key, None)
+            # Fields named as refs, e.g., the ends of a connection, stay refs for the platform. They are checked.
+            if key.endswith("_ref"):
+                self._referenced(item, key, value)
+            elif is_list and isinstance(value, list):
+                setattr(item, key, [self._resolve_config_item(self._referenced(item, key, element), resolving)
+                                    if isinstance(element, str) else element for element in value])
+            elif isinstance(value, str):
+                setattr(item, key, self._resolve_config_item(self._referenced(item, key, value), resolving))
         return item
+
+    def _referenced(self, item: ConfigItem, key: str, ref: Any) -> Any:
+        """The item a reference refers to. A string that is no item's ref is an error."""
+        if not isinstance(ref, str):
+            return ref
+        if ref in self._refs:
+            return self._refs[ref]
+
+        where = f"{type(item).__name__}{f' {item.id!r}' if item.id else ''}, field '{key}',"
+        owner = next((c for c in self._refs.values() if getattr(c, "id", None) == ref), None)
+        if owner is not None:
+            raise ValueError(f"The configuration item {where} refers to {ref!r}, which is the id of a "
+                             f"{type(owner).__name__}. Configuration items refer to each other by ref, not by id: "
+                             f"use the item itself, or its ref.")
+        raise ValueError(f"The configuration item {where} refers to {ref!r}, which is not the ref of any "
+                         f"configuration item.")
 
     def get_configuration(self) -> List[ConfigItem]:
         # Tokens are passed on too, because they can be configured without being stored anywhere in the infrastructure.

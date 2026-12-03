@@ -8,7 +8,7 @@ target = NodeConfig(
     active_services=[],
     passive_services=[
         PassiveServiceConfig(
-            type="bash",
+            name="bash",
             owner="root",
             version="8.1.0",
             access_level=AccessLevel.LIMITED,

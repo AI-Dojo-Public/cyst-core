@@ -71,7 +71,7 @@ class PassiveServiceConfig(ConfigItem):
     """ A configuration for a Passive service.
 
         Any configuration parameter in the form Union[...Config, str] means that the parameter can be specified either
-        inline, or can be referenced by its id. This enables a better structuring of a code.
+        inline, or can be referenced by its ref. This enables a better structuring of a code.
 
     :param name: A name of the passive service.
 
