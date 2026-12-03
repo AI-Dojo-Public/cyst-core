@@ -6,7 +6,7 @@ target = NodeConfig(
     active_services=[],
     passive_services=[
         PassiveServiceConfig(
-            type="bash",
+            name="bash",
             owner="root",
             version="8.1.0",
             access_level=AccessLevel.LIMITED,
@@ -17,7 +17,7 @@ target = NodeConfig(
         # Addition to 02_create_machine.py
         # --------------------------------------------------------------------------------------------------------------
         PassiveServiceConfig(
-            type="lighttpd",
+            name="lighttpd",
             owner="www",
             version="1.4.62",
             access_level=AccessLevel.LIMITED,
@@ -38,7 +38,7 @@ target = NodeConfig(
 exploit1 = ExploitConfig(
     services=[
         VulnerableServiceConfig(
-            name="lighttpd",
+            service="lighttpd",
             min_version="1.4.62",
             max_version="1.4.62"
         )

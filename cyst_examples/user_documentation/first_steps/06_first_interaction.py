@@ -13,7 +13,7 @@ target = NodeConfig(
     active_services=[],
     passive_services=[
         PassiveServiceConfig(
-            type="bash",
+            name="bash",
             owner="root",
             version="8.1.0",
             access_level=AccessLevel.LIMITED,
@@ -21,7 +21,7 @@ target = NodeConfig(
             id="bash_service"
         ),
         PassiveServiceConfig(
-            type="lighttpd",
+            name="lighttpd",
             owner="www",
             version="1.4.62",
             access_level=AccessLevel.LIMITED,
@@ -41,8 +41,7 @@ attacker = NodeConfig(
             type="scripted_actor",
             name="attacker",
             owner="attacker",
-            access_level=AccessLevel.LIMITED,
-            id="attacker_service"
+            access_level=AccessLevel.LIMITED
         )
     ],
     passive_services=[],
@@ -55,7 +54,7 @@ attacker = NodeConfig(
 exploit1 = ExploitConfig(
     services=[
         VulnerableServiceConfig(
-            name="lighttpd",
+            service="lighttpd",
             min_version="1.4.62",
             max_version="1.4.62"
         )
@@ -83,16 +82,16 @@ router = RouterConfig(
 )
 
 connection1 = ConnectionConfig(
-        src_id="target",
+        src_ref=target,
         src_port=-1,
-        dst_id="router",
+        dst_ref=router,
         dst_port=0
 )
 
 connection2 = ConnectionConfig(
-        src_id="attacker_node",
+        src_ref=attacker,
         src_port=-1,
-        dst_id="router",
+        dst_ref=router,
         dst_port=1
 )
 

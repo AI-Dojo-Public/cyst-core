@@ -140,7 +140,7 @@ class AuthenticationTokenConfig(ConfigItem):
     :param identity: The identity of a user this token is tied to.
     :type identity: str | None
 
-    :param providers: A list of authentication providers this token works on.
+    :param providers: A list of authentication providers this token works on, or their refs.
     :type providers: List[str | AuthenticationProviderConfig]
     """
     identity: str | None
@@ -162,19 +162,18 @@ class AccessSchemeConfig(ConfigItem):
 
     .. code-block:: python
 
+        ssh_password = AuthenticationProviderConfig(
+            provider_type=AuthenticationProviderType.LOCAL,
+            token_type=AuthenticationTokenType.PASSWORD,
+            token_security=AuthenticationTokenSecurity.SEALED,
+            timeout=30
+        )
+
         PassiveServiceConfig(
             ...
-            authentication_providers=[
-                AuthenticationProviderConfig(
-                    provider_type=AuthenticationProviderType.LOCAL,
-                    token_type=AuthenticationTokenType.PASSWORD,
-                    token_security=AuthenticationTokenSecurity.SEALED,
-                    timeout=30,
-                    id="openssh_local_pwd_auth"
-                )
-            ],
+            authentication_providers=[ssh_password],
             access_schemes=[AccessSchemeConfig(
-                authentication_providers=["openssh_local_pwd_auth"],
+                authentication_providers=[ssh_password],    # or [ssh_password.ref]
                 authorization_domain=AuthorizationDomainConfig(
                     type=AuthorizationDomainType.LOCAL,
                     authorizations=[
@@ -187,7 +186,7 @@ class AccessSchemeConfig(ConfigItem):
             ...
         )
 
-    :param authentication_providers: A list of authentication providers or their ids.
+    :param authentication_providers: A list of authentication providers or their refs.
     :type authentication_providers: List[Union[AuthenticationProviderConfig, str]]
 
     :param authorization_domain: A domain from which authorization tokens are created after successful authentication.

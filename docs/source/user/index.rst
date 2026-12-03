@@ -147,7 +147,7 @@ to your previous code:
                     active_services=[],
                     passive_services=[
                         PassiveServiceConfig(
-                            type="bash",
+                            name="bash",
                             owner="root",
                             version="8.1.0",
                             access_level=AccessLevel.LIMITED,
@@ -177,8 +177,8 @@ properties.
 
 So... what properties have you given the bash service with this description?
 
-        - The type of the service is "bash". A passive service can have any type (even of non-existent service).
-          However, the importance of the type name is that it is used for evaluation of its exploitability. IOW,
+        - The name of the service is "bash". A passive service can have any name (even of non-existent service).
+          However, the importance of the name is that it is used for evaluation of its exploitability. IOW,
           if you have bash exploit, you can't really use it against bwash service.
 
         - The owner is set as "root". This affects under which identity will the (pseudo)actions of the passive service
@@ -196,10 +196,9 @@ So... what properties have you given the bash service with this description?
         - The local parameter specifies, if the service is opened to the network and can be contacted remotely. In case
           of the bash service, it can't be contacted.
 
-        - The id is an optional parameter that can be used when you need to somewhere reference the concrete service
-          configuration (not the service itself - for that you need to provide a fully qualified name of
-          node_id.service_type [if you feel that this is strange, yes it is and it shall be sorted in some future
-          release]).
+        - The id is an optional parameter that identifies the service in the running simulation. By default, it is
+          constructed as node_id.service_name. It is not used to refer to this configuration from other configuration
+          items; for that, use the configuration item itself, or its ref.
 
 Apart from these fields, a passive service can carry `properties`, a dictionary of parameters that CYST itself ignores
 and leaves for behavioral models to interpret. Which ones mean anything depends on the models you use, and their names
@@ -237,7 +236,7 @@ But first, let's create a new service. This time remotely accessible, so that th
         :linenos:
 
         PassiveServiceConfig(
-            type="lighttpd",
+            name="lighttpd",
             owner="www",
             version="1.4.62",
             access_level=AccessLevel.LIMITED,
@@ -247,7 +246,7 @@ But first, let's create a new service. This time remotely accessible, so that th
 
 As before, we will keep the configuration minimal for the time being. If you compare it with bash from the previous
 tutorial the differences are rather self-explanatory. The three most important lines for this tutorial are 2, 4, and 6.
-The first two define the type and version and will be crucial for exploit preparation, and the third specifies that the
+The first two define the name and version and will be crucial for exploit preparation, and the third specifies that the
 service can be accessed from outside the machine.
 
 For simplicity, let's say that lighttpd version 1.4.62 has a remote code execution vulnerability that got patched in a
@@ -263,7 +262,7 @@ configuration can look like this:
         exploit1 = ExploitConfig(
             services=[
                 VulnerableServiceConfig(
-                    name="lighttpd",
+                    service="lighttpd",
                     min_version="1.4.62",
                     max_version="1.4.62"
                 )
@@ -274,7 +273,7 @@ configuration can look like this:
         )
 
 Each exploit specifies services, which are affected by it (lines 5-11). The specification is dependent on the service
-type and its version. One exploit can work for an arbitrary number of services. Aside from services, the exploit
+name and its version. One exploit can work for an arbitrary number of services. Aside from services, the exploit
 specifies, if it can be used remotely (line 12) and what effect it does have (line 13). It also enables specification of
 additional parameters (see :class:`cyst.api.configuration.logic.exploit.ExploitConfig`), but we leave this out for now
 and will return back to it later.
@@ -292,7 +291,7 @@ To recap, this is the resulting code, which creates a machine with a specified s
             active_services=[],
             passive_services=[
                 PassiveServiceConfig(
-                    type="bash",
+                    name="bash",
                     owner="root",
                     version="8.1.0",
                     access_level=AccessLevel.LIMITED,
@@ -300,7 +299,7 @@ To recap, this is the resulting code, which creates a machine with a specified s
                     id="bash_service"
                 ),
                 PassiveServiceConfig(
-                    type="lighttpd",
+                    name="lighttpd",
                     owner="www",
                     version="1.4.62",
                     access_level=AccessLevel.LIMITED,
@@ -317,7 +316,7 @@ To recap, this is the resulting code, which creates a machine with a specified s
         exploit1 = ExploitConfig(
             services=[
                 VulnerableServiceConfig(
-                    name="lighttpd",
+                    service="lighttpd",
                     min_version="1.4.62",
                     max_version="1.4.62"
                 )
@@ -401,9 +400,9 @@ So, now it's time to connect the router and the node.
                 from cyst.api.configuration import ConnectionConfig
 
                 connection1 = ConnectionConfig(
-                        src_id="target",
+                        src_ref=target,
                         src_port=-1,
-                        dst_id="router",
+                        dst_ref=router,
                         dst_port=0
                 )
 
@@ -442,8 +441,7 @@ The code is similar to the configuration of the target machine:
                     type="scripted_actor",
                     name="attacker",
                     owner="attacker",
-                    access_level=AccessLevel.LIMITED,
-                    id="attacker_service"
+                    access_level=AccessLevel.LIMITED
                 )
             ],
             passive_services=[],
@@ -463,9 +461,9 @@ The other step is to connect the adversary to the same router as the target, so 
                 :linenos:
 
                 connection2 = ConnectionConfig(
-                        src_id="attacker_node",
+                        src_ref=attacker,
                         src_port=-1,
-                        dst_id="router",
+                        dst_ref=router,
                         dst_port=1
                 )
 
@@ -510,7 +508,7 @@ This is the final code (it could be made much more compact if you want to sacrif
             active_services=[],
             passive_services=[
                 PassiveServiceConfig(
-                    type="bash",
+                    name="bash",
                     owner="root",
                     version="8.1.0",
                     access_level=AccessLevel.LIMITED,
@@ -518,7 +516,7 @@ This is the final code (it could be made much more compact if you want to sacrif
                     id="bash_service"
                 ),
                 PassiveServiceConfig(
-                    type="lighttpd",
+                    name="lighttpd",
                     owner="www",
                     version="1.4.62",
                     access_level=AccessLevel.LIMITED,
@@ -538,8 +536,7 @@ This is the final code (it could be made much more compact if you want to sacrif
                     type="scripted_actor",
                     name="attacker",
                     owner="attacker",
-                    access_level=AccessLevel.LIMITED,
-                    id="attacker_service"
+                    access_level=AccessLevel.LIMITED
                 )
             ],
             passive_services=[],
@@ -552,7 +549,7 @@ This is the final code (it could be made much more compact if you want to sacrif
         exploit1 = ExploitConfig(
             services=[
                 VulnerableServiceConfig(
-                    name="lighttpd",
+                    service="lighttpd",
                     min_version="1.4.62",
                     max_version="1.4.62"
                 )
@@ -580,16 +577,16 @@ This is the final code (it could be made much more compact if you want to sacrif
         )
 
         connection1 = ConnectionConfig(
-                src_id="target",
+                src_ref=target,
                 src_port=-1,
-                dst_id="router",
+                dst_ref=router,
                 dst_port=0
         )
 
         connection2 = ConnectionConfig(
-                src_id="attacker_node",
+                src_ref=attacker,
                 src_port=-1,
-                dst_id="router",
+                dst_ref=router,
                 dst_port=1
         )
 
@@ -862,7 +859,7 @@ Here is the complete code:
             active_services=[],
             passive_services=[
                 PassiveServiceConfig(
-                    type="bash",
+                    name="bash",
                     owner="root",
                     version="8.1.0",
                     access_level=AccessLevel.LIMITED,
@@ -870,7 +867,7 @@ Here is the complete code:
                     id="bash_service"
                 ),
                 PassiveServiceConfig(
-                    type="lighttpd",
+                    name="lighttpd",
                     owner="www",
                     version="1.4.62",
                     access_level=AccessLevel.LIMITED,
@@ -890,8 +887,7 @@ Here is the complete code:
                     type="scripted_actor",
                     name="attacker",
                     owner="attacker",
-                    access_level=AccessLevel.LIMITED,
-                    id="attacker_service"
+                    access_level=AccessLevel.LIMITED
                 )
             ],
             passive_services=[],
@@ -921,7 +917,7 @@ Here is the complete code:
         exploit1 = ExploitConfig(
             services=[
                 VulnerableServiceConfig(
-                    name="lighttpd",
+                    service="lighttpd",
                     min_version="1.4.62",
                     max_version="1.4.62"
                 )
@@ -932,16 +928,16 @@ Here is the complete code:
         )
 
         connection1 = ConnectionConfig(
-            src_id="target",
+            src_ref=target,
             src_port=-1,
-            dst_id="router",
+            dst_ref=router,
             dst_port=0
         )
 
         connection2 = ConnectionConfig(
-            src_id="attacker_node",
+            src_ref=attacker,
             src_port=-1,
-            dst_id="router",
+            dst_ref=router,
             dst_port=1
         )
 
