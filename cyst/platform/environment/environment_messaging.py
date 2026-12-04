@@ -272,7 +272,7 @@ async def _message_hop(self: CYSTPlatform, message: Message) -> None:
                     break
             # It is not, this means the node was only a proxy to some other target. On the wire, the message leaves
             # from the node's own address, as from a pivot. The receiver still sees the session's originator as the
-            # source (see docs/notes/message_handling.md).
+            # source.
             if not local_processing:
                 if message.type == MessageType.REQUEST:
                     _, port = current_node.gateway(message.dst_ip)

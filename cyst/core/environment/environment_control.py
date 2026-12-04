@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import uuid
 import time
 
-from contextlib import suppress
 from typing import Tuple, TYPE_CHECKING
 
 from cyst.api.environment.control import EnvironmentState, EnvironmentControl
@@ -13,6 +13,7 @@ from cyst.api.environment.platform_specification import PlatformType
 from cyst.api.environment.stats import Statistics
 from cyst.api.host.service import ServiceState
 
+from cyst.core.environment.run_loop import Stop, StopKind
 from cyst.core.environment.serialization import Serializer
 from cyst.core.environment.stats import StatisticsImpl
 
@@ -88,8 +89,8 @@ def _init(self: _Environment) -> Tuple[bool, EnvironmentState]:
     if self._state == EnvironmentState.RUNNING or self._state == EnvironmentState.PAUSED:
         return False, self._state
 
-    self._pause = False
-    self._terminate = False
+    self._stop = None
+    self._fault = None
     self._state = EnvironmentState.INIT
 
     # Set basic statistics
@@ -100,6 +101,7 @@ def _init(self: _Environment) -> Tuple[bool, EnvironmentState]:
     # Initialize the platform, if needed
     if self._platform:
         self._platform.init()
+        self._clock_origin = self._platform.clock.current_time()
 
     self._initialized = True
 
@@ -114,90 +116,76 @@ def _reset(self: _Environment, run_id: str = str(uuid.uuid4())) -> Tuple[bool, E
     self._time = 0
     self._start_time = time.localtime()
     self._message_queue.clear()
-    self._pause = False
-    self._terminate = False
+    self._stop = None
+    self._fault = None
     self._run_id = run_id
     self._state = EnvironmentState.INIT
 
     return True, self._state
 
 def _run(self: _Environment) -> Tuple[bool, EnvironmentState]:
-
-    if not self._initialized:
+    # Only from INIT, or from PAUSED to resume.
+    if not self._initialized or self._state not in (EnvironmentState.INIT, EnvironmentState.PAUSED):
         return False, self._state
 
-    # if paused, unpause
-    if self._state == EnvironmentState.PAUSED:
-        self._pause = False
+    # Resuming clears the pause; a terminal stop recorded while paused ends the run without processing anything.
+    if self._stop and not self._stop.terminal:
+        self._stop = None
 
-    # Run
-    self._finish = False
+    self._state = EnvironmentState.RUNNING
+    if not self._stop:
+        self._loop_thread = threading.get_ident()
+        try:
+            self._loop.run_until_complete(self._pump())
+        finally:
+            self._loop_thread = None
 
-    service_run_tasks = set()
-    # As a first thing after init, we run all the services (and make sure we don't run it multiple times)
-    if self._state == EnvironmentState.INIT and len(service_run_tasks) == 0:
-        for service in self._service_store.get_active_services():
-            t = self._loop.create_task(service.run())
-            service_run_tasks.add(t)
-            t.add_done_callback(service_run_tasks.discard)
-
-    while not (self._pause or self._finish or self._terminate):
-        # Make sure to not terminate the pump before the run() methods finish
-        if self._state == EnvironmentState.INIT:
-            if len(service_run_tasks) == 0:
-                self._state = EnvironmentState.RUNNING
-
-        # And now we are finally doing the ordinary stuff
-        t = self._loop.create_task(self._process_async())
-        self._loop.call_soon(self._loop.stop)
-        self._loop.run_forever()
-
-    if self._pause:
+    if not self._stop.terminal:
         self._state = EnvironmentState.PAUSED
-    else:
-        # Send a notification to all active services that we had to terminate
-        effect_description = ""
-        # Terminate description has a priority
-        if self._terminate and self._terminate_reason:
-            effect_description = self._terminate_reason
-        if not effect_description and self._finish and self._finish_reason:
-            effect_description = self._finish_reason
+        return True, self._state
 
-        end_signal = self.messaging.create_signal(signal_origin="__environment",
-                                                  state=ComponentState.TERMINATED if self._terminate else ComponentState.FINISHED,
-                                                  effect_origin="__environment",
-                                                  effect_description=effect_description)
-
-        for service in self._service_store.get_active_services():
-            self._loop.create_task(service.process_message(end_signal))
-
-        self._data_store.add_signal(end_signal)
-
-        # Realistically, we need some more loop steps to serve the awaits when all futures are set
-        # The number 4 was chosen because it works and gives also a hefty margin. As far as I checked, 1 is enough.
-        for _ in range(4):
-            self._loop.create_task(self._process_async())
-            self._loop.call_soon(self._loop.stop)
-            self._loop.run_forever()
-
-        # Terminate clears the task queue and sets the clock back to zero
-        if self._terminate:
-            self._state = EnvironmentState.TERMINATED
-            self._time = 0
-            self._message_queue.clear()
-
-        else:
-            self._state = EnvironmentState.FINISHED
-
-        # Clear the loop if there are any outstanding tasks
-        pending = asyncio.all_tasks(self._loop)
-        for task in pending:
-            task.cancel()
-
-            with suppress(asyncio.CancelledError):
-                self._loop.run_until_complete(task)
-
+    _end_run(self)
     return True, self._state
+
+
+def _end_run(self: _Environment) -> None:
+    """The end of a run."""
+    # Exceptions nobody retrieved, in tasks that failed before the stop, are faults; a fault dominates the outcome.
+    before, after = self._tasks.sweep()
+    for exception in before:
+        self._record_stop(Stop(StopKind.FAULT, f"An unhandled exception in a task: {repr(exception)}.", exception))
+    for exception in after:
+        self._system_log.error(f"An exception after the run's end, not changing its outcome: {repr(exception)}.")
+
+    outcome = self._fault or self._stop
+    terminated = self._fault is not None or self._stop.kind == StopKind.TERMINATE
+
+    self._ending = True
+    self._tasks.stopped = True
+
+    # Every service whose run() returned gets the end signal once. Its reactions run until they finish or block; what
+    # they send isn't delivered, nothing is processed any more.
+    end_signal = self.messaging.create_signal(signal_origin="__environment",
+                                              state=ComponentState.TERMINATED if terminated else ComponentState.FINISHED,
+                                              effect_origin="__environment",
+                                              effect_description=outcome.reason)
+    self._data_store.add_signal(end_signal)
+
+    reactions = [self._spawn(service.process_message(end_signal), self._log_end_fault)
+                 for service in self._service_store.get_active_services()
+                 if id(service) in self._returned_services]
+    self._loop.run_until_complete(self._tasks.settle(reactions))
+
+    # Whatever is left is cancelled.
+    pending = [task for task in asyncio.all_tasks(self._loop) if not task.done()]
+    for task in pending:
+        task.cancel()
+    if pending:
+        self._loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+    self._tasks.sweep()
+
+    self._state = EnvironmentState.TERMINATED if terminated else EnvironmentState.FINISHED
+    self._ending = False
 
 
 def _pause(self: _Environment) -> Tuple[bool, EnvironmentState]:
@@ -205,16 +193,17 @@ def _pause(self: _Environment) -> Tuple[bool, EnvironmentState]:
     if self._state != EnvironmentState.RUNNING:
         return False, self._state
 
-    self._pause = True
-    # This will return True + running state, but it will be returned to an actor other than the one who called
-    # Environment.run() in the first place. Or I hope so...
+    # A signal: the run gets there without unnecessary delay.
+    self.request_stop(Stop(StopKind.PAUSE, "Direct call to environment pause method."))
     return True, self._state
 
 
 def _terminate(self: _Environment) -> Tuple[bool, EnvironmentState]:
 
-    self._terminate = True
-    self._terminate_reason = "Direct call to environment terminate method."
+    if self._state not in (EnvironmentState.RUNNING, EnvironmentState.PAUSED):
+        return False, self._state
+
+    self.request_stop(Stop(StopKind.TERMINATE, "Direct call to environment terminate method."))
 
     if self._platform:
         self._platform.terminate()
@@ -225,7 +214,7 @@ def _terminate(self: _Environment) -> Tuple[bool, EnvironmentState]:
 def _commit(self: _Environment) -> None:
     s = StatisticsImpl.cast_from(self.infrastructure.statistics)
     s.end_time_real = time.time()
-    s.end_time_virtual = self._time
+    s.end_time_virtual = self._platform.clock.current_time() - self._clock_origin if self._platform else 0
 
     self._data_store.add_statistics(self.infrastructure.statistics)
 

@@ -1,5 +1,6 @@
 import logging
 import asyncio
+import math
 import time
 
 from datetime import datetime
@@ -203,81 +204,43 @@ class CYSTPlatform(Platform, EnvironmentConfiguration, Clock):
             })
 
     # ------------------------------------------------------------------------------------------------------------------
-    async def process(self, time_advance: int) -> bool:
-
+    async def process(self, time_advance: float) -> bool:
+        # Everything due now is processed; then, if none of its message processing is in progress, the platform may
+        # advance time by at most time_advance (0: not at all) to its next event.
         if self._platform_type == PlatformType.REAL_TIME:
             self._time = time.time()
 
-        have_something_to_do = bool(self._message_queue) or bool(self._execute_queue) or self._messages_processing > 0
-        time_jump = 0
+        self._process_due()
 
-        # Message-passing tasks
-        if self._message_queue:
-            next_time = self._message_queue[0][0]
+        if time_advance > 0 and self._messages_processing == 0:
+            next_events = [queue[0][0] for queue in (self._message_queue, self._execute_queue) if queue]
+            target = self._time + time_advance
+            if next_events:
+                target = min(target, min(next_events))
 
-            delta = next_time - self._time
-            if time_jump == 0 or delta < time_jump:
-                time_jump = delta
-
-        # Request execution tasks
-        if self._execute_queue:
-            next_time = self._execute_queue[0][0]
-
-            delta = next_time - self._time
-            if time_jump == 0 or delta < time_jump:
-                time_jump = delta
-
-        # Messages hopping
-        # If hops are asynchronously processed, then we must not move the time forward, but we must enable processing
-        # of another messages and messages hops that may arise from them.
-        if self._messages_processing > 0:
-            time_jump = 0
-
-        if self._platform_type == PlatformType.SIMULATED_TIME:
-            # If there is nothing to do, just jump simulated time as asked
-            if not have_something_to_do:
-                self._time += time_advance
-                return False
+            if self._platform_type == PlatformType.SIMULATED_TIME:
+                if target != math.inf and target > self._time:
+                    self._time = target
+                    self._process_due()
             else:
-                # If there is something to do, but it is further than the environment requested, we just move the clock and
-                # do nothing
-                if time_advance > 0 and time_jump > time_advance:
-                    self._time += time_advance
-                    return True
-                # It is sooner than the environment requested, let's do it and proceed with the rest of the code
-                else:
-                    self._time += time_jump
-        else:
-            # We do not jump in time more than ordered
-            if time_advance > 0 and time_jump > time_advance:
-                time_jump = time_advance
+                # Real time runs by itself: wait, without blocking the event loop, at most the wait factor.
+                wait = min(target - self._time, self._real_time_wait_factor)
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                self._time = time.time()
+                self._process_due()
 
-            # We do not jump in time more than the wait factor
-            if time_jump > self._real_time_wait_factor:
-               time_jump = self._real_time_wait_factor
+        # Yield processing to the event loop if there are messages being processed
+        if self._messages_processing > 0:
+            await asyncio.sleep(0)
 
-            # We jump the minimum needed
-            if time_jump > 0:
-                # Not async - we really want to let it wait, because we know that nothing can happen in the meantime
-                # await asyncio.sleep(time_jump)
-                time.sleep(time_jump)
+        return bool(self._message_queue) or bool(self._execute_queue) or self._messages_processing > 0
 
-            # And signal that we do not have anything to do
-            if not have_something_to_do:
-                return False
-
-        # --------------------------------------------------------------------------------------------------------------
-        # Task processing
+    def _process_due(self) -> None:
+        """Starts processing of every message and execution due at the current time."""
         messages_to_process = []
-
-        if self._message_queue:
-            next_time = self._message_queue[0][0]
-            while next_time <= self._time:
-                messages_to_process.append(heappop(self._message_queue)[2])
-                if self._message_queue:
-                    next_time = self._message_queue[0][0]
-                else:
-                    break
+        while self._message_queue and self._message_queue[0][0] <= self._time:
+            messages_to_process.append(heappop(self._message_queue)[2])
 
         for message in messages_to_process:
             if message.type == MessageType.TIMEOUT:
@@ -290,26 +253,13 @@ class CYSTPlatform(Platform, EnvironmentConfiguration, Clock):
                 self._messages_processing += 1
 
         tasks_to_execute = []
-
-        if self._execute_queue:
-            next_time = self._execute_queue[0][0]
-            while next_time <= self._time:
-                tasks_to_execute.append(heappop(self._execute_queue)[2])
-                if self._execute_queue:
-                    next_time = self._execute_queue[0][0]
-                else:
-                    break
+        while self._execute_queue and self._execute_queue[0][0] <= self._time:
+            tasks_to_execute.append(heappop(self._execute_queue)[2])
 
         for task in tasks_to_execute:
             t: asyncio.Task = asyncio.get_running_loop().create_task(self._environment_messaging.message_process(task))
             t.add_done_callback(self._finish_message_processing)
             self._messages_processing += 1
-
-        # Yield processing to the event loop if there are messages being processed
-        if self._messages_processing > 0:
-            await asyncio.sleep(0)
-
-        return True
 
 
 def create_simulated_time_platform(platform_interface: PlatformInterface, general_configuration: GeneralConfiguration,

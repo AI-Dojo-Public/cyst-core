@@ -6,7 +6,7 @@ The router's firewall and the source address of messages.
 - traffic within one subnet passes the router without the firewall; between subnets, the firewall decides,
 - on the wire, a message forwarded at the end of a session leaves from the address of the session end's outgoing
   interface, as from a pivot, and the router's firewall evaluates that address. The receiver still sees the session's
-  originator as the source; changing that is part of the message-handling cleanup (docs/notes/message_handling.md).
+  originator as the source; changing that is part of the message-handling cleanup.
 """
 import unittest
 from typing import Any, Dict, List, Optional, Tuple

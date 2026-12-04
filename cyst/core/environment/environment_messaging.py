@@ -19,6 +19,7 @@ from cyst.api.network.node import Node
 from cyst.api.network.session import Session
 from cyst.api.host.service import ActiveService
 
+from cyst.core.environment.run_loop import Stop, StopKind
 from cyst.core.logic.action import ActionImpl
 from cyst.core.logic.metadata import ProviderMetadata
 
@@ -180,4 +181,7 @@ def _send_message(self: _Environment, message: Message, delay: int = 0) -> None:
 
     # Pause on request is called regardless of action type
     if message.type is MessageType.REQUEST and message.platform_specific["caller_id"] in self._pause_on_request:
-        self._pause = True
+        self._record_stop(Stop(StopKind.PAUSE, f"Paused on a request from {message.platform_specific['caller_id']}."))
+
+    # Something was sent: the run loop may have work.
+    self._tasks.activity()
