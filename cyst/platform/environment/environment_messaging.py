@@ -18,6 +18,7 @@ from cyst.api.utils.counter import Counter
 from cyst.api.utils.duration import msecs
 
 from cyst.platform.environment.message import RequestImpl, ResponseImpl, MessageImpl, MessageType, SignalImpl
+from cyst.platform.environment.transit import Requester, Transit
 from cyst.platform.environment.traffic import process_traffic, send_drop_response, is_local
 from cyst.platform.host.service import ServiceImpl
 # from cyst.platform.logic.action import ActionImpl
@@ -101,41 +102,37 @@ def _send_message(self: CYSTPlatform, message: MessageImpl, delay: float = 0.0) 
     # Messages the platform creates and sends itself, e.g., error responses, don't pass the core's sending.
     PlatformMetadata.cast_from(message.metadata).seal()
 
-    # A traffic processor replied to the message it is processing (see environment/traffic.py)
-    if message.type == MessageType.RESPONSE and message.id in self._replies:
-        self._replies[message.id] = True
+    if message.type == MessageType.RESPONSE:
+        # A traffic processor replied to the request it is processing (see environment/traffic.py)
+        request_transit = message.transit.request if message.transit else None
+        if request_transit and request_transit.processing:
+            request_transit.replied = True
 
     if message.type == MessageType.REQUEST:
-        # Set origin ID from platform-specific info
-        caller_id: str = message.platform_specific["caller_id"]
-        node_id, service_id = caller_id.split(".")
+        # The request travels from its sender's node, as the core recorded the sender
+        requester = Requester.parse(message.platform_specific["caller_id"])
+        message.src_service = requester.service_id
+        message.set_transit(Transit.for_request(message.intent, Endpoint(requester.node_id, -1), message.session,
+                                                requester))
 
-        message.set_origin(Endpoint(node_id, -1))
-        message.src_service = service_id
+    transit = message.transit
+    if not transit:
+        # E.g., a response to a composite action's request, which the composite action manager resolves
+        raise RuntimeError(f"Could not send a message, it answers a request that never traveled: {message}")
 
     # set a first hop for a message
-    source = self._network.get_node_by_id(message.origin.id)
+    source = self._network.get_node_by_id(transit.origin.id)
     # Find a next hop for messages without one
-    if source and not message.next_hop:
+    if source and not transit.next_hop:
         # New request with session should follow the session first
         # Response should either follow newly established session, or route to session endpoint
-        # TODO rearrange it to reflect changes in response set_next_hop handling
         if message.type == MessageType.REQUEST and message.session:
-            message.set_next_hop()
-            # Not a pretty thing, but I am not sure how to make it better
-            # it = SessionImpl.cast_from(message.session).forward_iterator
-            # hop = next(it)
-            # port = hop.src.port
-            # iface = source.interfaces[port]
-
-            # If this works it is a proof that the entire routing must be reviewed
-            message.set_src_ip(message.path[0].src.ip)
+            transit.follow()
+            message.fill_src_ip(transit.path[0].src.ip)
         elif message.type == MessageType.RESPONSE:
-            if message.session and message.current == SessionImpl.cast_from(message.session).endpoint:
-                # This is stupid, but it complains...
-                if isinstance(message, ResponseImpl):
-                    message.set_in_session(True)
-            message.set_next_hop()
+            if message.session and transit.current == SessionImpl.cast_from(message.session).endpoint:
+                transit.enter_session()
+            transit.follow()
         # Others go to a gateway
         else:
             target = message.dst_ip
@@ -143,8 +140,8 @@ def _send_message(self: CYSTPlatform, message: MessageImpl, delay: float = 0.0) 
 
             # Shortcut for localhost request
             if target == localhost:
-                message.set_src_ip(localhost)
-                message.set_next_hop(Endpoint(message.origin.id, 0, localhost), Endpoint(message.origin.id, 0, localhost))
+                message.fill_src_ip(localhost)
+                transit.route(Endpoint(transit.origin.id, 0, localhost), Endpoint(transit.origin.id, 0, localhost))
 
             else:
                 gateway, port = source.gateway(target)
@@ -152,12 +149,12 @@ def _send_message(self: CYSTPlatform, message: MessageImpl, delay: float = 0.0) 
                     raise Exception("Could not send a message, no gateway to route it through.")
 
                 iface = InterfaceImpl.cast_from(source.interfaces[port])
-                message.set_src_ip(iface.ip)
+                message.fill_src_ip(iface.ip)
 
-                message.set_origin(Endpoint(source.id, port, iface.ip))
+                transit.set_origin(Endpoint(source.id, port, iface.ip))
 
                 # First sending is specific, because the current value is set to origin
-                message.set_next_hop(message.origin, iface.endpoint)
+                transit.route(transit.origin, iface.endpoint)
 
     try:
         heappush(self._message_queue, (self._time + delay, Counter().get("msg"), message))
@@ -168,16 +165,17 @@ def _send_message(self: CYSTPlatform, message: MessageImpl, delay: float = 0.0) 
 #       then any router responses are sent as from time X (log-wise).
 async def _message_hop(self: CYSTPlatform, message: Message) -> None:
     message = MessageImpl.cast_from(message)
+    transit = message.transit
 
     # This is just for log messages
     message_type = str(message.type.name).lower()
 
-    current_node: NodeImpl = self._network.get_node_by_id(message.current.id)
+    current_node: NodeImpl = self._network.get_node_by_id(transit.current.id)
     traffic_delay = 0.0
 
     # Special processing on the first hop
-    if not message.sent:
-        message.sent = True
+    if not transit.sent:
+        transit.mark_sent()
         self._message_log.debug(f"Sending a message: {str(message)}")
 
         # Traffic processors see the message leaving its node. Processors that aren't TrafficProcessors see only
@@ -204,22 +202,22 @@ async def _message_hop(self: CYSTPlatform, message: Message) -> None:
 
     # Store it into the history
     # Move platform-specific-and-data-store-worthy information into the platform_specific attribute
-    message.platform_specific["current_hop_ip"] = str(message.current.ip)
-    message.platform_specific["current_hop_id"] = message.current.id
-    message.platform_specific["next_hop_ip"] = str(message.next_hop.ip)
-    message.platform_specific["next_hop_id"] = message.next_hop.id
+    message.platform_specific["current_hop_ip"] = str(transit.current.ip)
+    message.platform_specific["current_hop_id"] = transit.current.id
+    message.platform_specific["next_hop_ip"] = str(transit.next_hop.ip)
+    message.platform_specific["next_hop_id"] = transit.next_hop.id
 
     if self._message_storage:
         self._infrastructure.data_store.add_message(message)
 
     # Move message to a next hop
-    message.hop()
-    current_node: NodeImpl = self._network.get_node_by_id(message.current.id)  # MYPY: Get node can return None
+    transit.hop()
+    current_node: NodeImpl = self._network.get_node_by_id(transit.current.id)  # MYPY: Get node can return None
 
     # If the message was not running around localhost, get the connection delay
     delay = 0
     if message.src_ip != message.dst_ip:
-        connection = self.configuration.network.get_connections(current_node, message.current.port)[0]
+        connection = self.configuration.network.get_connections(current_node, transit.current.port)[0]
         delay, result = connection.evaluate(message)
         if delay < 0:
             # TODO: message dropped, what to do? Maybe send early without processing
@@ -231,7 +229,7 @@ async def _message_hop(self: CYSTPlatform, message: Message) -> None:
 
     # HACK: Because we want to enable actions to be able to target routers, we need to bypass the router processing
     #       if the message is at the end of its journey
-    last_hop = message.dst_ip == message.current.ip  # MYPY: current can return None
+    last_hop = message.dst_ip == transit.current.ip
 
     if not last_hop and current_node.type == "Router":
         result, delay = await current_node.process_message(message, processing_time)
@@ -245,7 +243,7 @@ async def _message_hop(self: CYSTPlatform, message: Message) -> None:
     if message.session:
         local_processing = False
         # Message still in session, pass it along
-        if message.in_session:
+        if transit.in_session:
             # Traffic processors on the session's path see it, but can't reroute it. Routers call theirs themselves.
             if current_node.type != "Router":
                 result, delay, _ = await process_traffic(self, current_node, message, TrafficPoint.FORWARDED,
@@ -253,7 +251,7 @@ async def _message_hop(self: CYSTPlatform, message: Message) -> None:
                 if not result:
                     return
                 processing_time += delay
-            message.set_next_hop()
+            transit.follow()
             heappush(self._message_queue, (self._time + processing_time, Counter().get("msg"), message))
             return
         # The session ends in the current node
@@ -276,7 +274,7 @@ async def _message_hop(self: CYSTPlatform, message: Message) -> None:
             if not local_processing:
                 if message.type == MessageType.REQUEST:
                     _, port = current_node.gateway(message.dst_ip)
-                    message.set_wire_src_ip(current_node.interfaces[port].ip)
+                    transit.set_wire_src_ip(current_node.interfaces[port].ip)
 
                 result, delay, _ = await process_traffic(self, current_node, message, TrafficPoint.FORWARDED,
                                                          legacy=False)
@@ -284,9 +282,13 @@ async def _message_hop(self: CYSTPlatform, message: Message) -> None:
                     return
                 processing_time += delay
 
-                _route_from(self, current_node, message)
+                # A request is routed on from the node; a response continues back along its request's way
+                if message.type == MessageType.REQUEST:
+                    _route_from(self, current_node, message)
+                else:
+                    transit.follow()
                 self._message_log.debug(
-                    f"Proxying a {message_type} to {message.dst_ip} via {message.next_hop.id} on a node {current_node.id}")
+                    f"Proxying a {message_type} to {message.dst_ip} via {transit.next_hop.id} on a node {current_node.id}")
                 heappush(self._message_queue, (self._time + processing_time, Counter().get("msg"), message))
                 return
 
@@ -301,8 +303,8 @@ def _route_from(self: CYSTPlatform, node: NodeImpl, message: MessageImpl) -> Non
     dest_node_endpoint = node.interfaces[port].endpoint  # MYPY: end vs endpoint
     dest_node = self._network.get_node_by_id(dest_node_endpoint.id)
     dest_node_ip = dest_node.interfaces[dest_node_endpoint.port].ip  # MYPY: dest_node can be None
-    message.set_next_hop(Endpoint(node.id, port, node.interfaces[port].ip),
-                         Endpoint(dest_node_endpoint.id, dest_node_endpoint.port, dest_node_ip))
+    message.transit.route(Endpoint(node.id, port, node.interfaces[port].ip),
+                          Endpoint(dest_node_endpoint.id, dest_node_endpoint.port, dest_node_ip))
     # ##################
 
 
@@ -312,7 +314,7 @@ async def _message_process(self: CYSTPlatform, message: Message) -> None:
 
     # This is just for log messages
     message_type = str(message.type.name).lower()
-    current_node: NodeImpl = self._network.get_node_by_id(message.current.id)  # MYPY: Get node can return None
+    current_node: NodeImpl = self._network.get_node_by_id(message.transit.current.id)
 
     self._message_log.debug(f"Processing a {message_type} on a node {current_node.id}. {message}")
 
@@ -335,8 +337,8 @@ async def _message_process(self: CYSTPlatform, message: Message) -> None:
     if message.type in (MessageType.REQUEST, MessageType.RESPONSE) and not is_local(current_node, message.dst_ip):
         if message.type == MessageType.REQUEST and rewritten:
             _route_from(self, current_node, message)
-        elif message.type == MessageType.RESPONSE and ResponseImpl.cast_from(message).can_retrace():
-            message.set_next_hop()
+        elif message.type == MessageType.RESPONSE and message.transit.can_follow():
+            message.transit.follow()
         else:
             self._message_log.debug(f"Dropping an unresolved {message_type} on a node {current_node.id}. {message}")
             send_drop_response(self, message, processing_time)

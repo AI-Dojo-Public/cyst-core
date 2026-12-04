@@ -60,8 +60,6 @@ class CYSTPlatform(Platform, EnvironmentConfiguration, Clock):
         self._execute_queue: List[Tuple[int, int, Message]] = []
 
         self._messages_processing = 0
-        # Message IDs being processed by traffic processors -> whether a processor replied (see environment/traffic.py)
-        self._replies: Dict[int, bool] = {}
         self._message_storage = True
         if "platform_disable_message_storage" in self._infrastructure.runtime_configuration.other_params:
             self._message_storage = False

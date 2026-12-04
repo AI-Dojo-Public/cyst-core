@@ -41,8 +41,6 @@ class Router(NodeImpl):
         self._local_nets: List[IPNetwork] = []
         self._routes: List[Route] = []
         self._router_ips: Set[IPAddress] = set()
-        # Cache storing last 64 requests
-        self._request_cache: LRUCache = LRUCache(64)
         # Requests that passed the router, to detect cycles. Keyed by the destination too, because a request rewritten
         # by a traffic processor (e.g., a load balancer) can legitimately pass the router again.
         self._passed_requests: LRUCache = LRUCache(64)
@@ -235,12 +233,11 @@ class Router(NodeImpl):
 
     async def process_message(self, message: MessageImpl, delay: float) -> Tuple[bool, float]:
         processing_delay = self._default_processing_time
+        transit = message.transit
 
         # Do not process messages that are going on for far too long
-        if message.decrease_ttl() == 0:
-            m = self._env.create_response(message, status=Status(StatusOrigin.NETWORK, StatusValue.FAILURE), content="TTL expired", session=message.session)
-            m.set_next_hop()
-            self._env.send_message(m, delay + self._default_processing_time)
+        if transit.decrease_ttl() == 0:
+            self._reply(message, "TTL expired", delay + self._default_processing_time)
             return False, processing_delay
 
         # Messages that are not dropped due to TTL are first inspected by the traffic processors that determine, whether
@@ -259,29 +256,19 @@ class Router(NodeImpl):
                         return False, processing_delay
 
         # If message is still going through a session then pass it along where it should go...
-        if message.in_session:
-            message.set_next_hop()
+        if transit.in_session:
+            transit.follow()
             return True, processing_delay
 
-        # ...the same goes for responses, which travel back from whence they came
+        # ...the same goes for responses, which travel back the way their requests came
         if message.type == MessageType.RESPONSE:
-            port = self._request_cache.get(message.id, -1)
-            if port != -1:
-                message.set_next_hop(Endpoint(self.id, port, self._ports[port].ip), self._ports[port].endpoint)
-                return True, processing_delay
-
-        # Unless the request vanished from cache - then we have to try to deliver it the old-fashioned way
+            transit.follow()
+            return True, processing_delay
 
         # Check for messages running around in circles
-        if message.type == MessageType.REQUEST:
-            port = self._passed_requests.get((message.id, message.dst_ip), -1)
-            if port != -1:
-                m = self._env.create_response(message, status=Status(StatusOrigin.NETWORK, StatusValue.FAILURE),
-                                 content="Message stuck in a cycle", session=message.session)
-                # The next hop is automatically calculated because it is a response
-                m.set_next_hop(Endpoint(self.id, port, self._ports[port].ip), self._ports[port].endpoint)
-                self._env.send_message(m, delay + processing_delay)
-                return False, processing_delay
+        if self._passed_requests.get((message.id, message.dst_ip), -1) != -1:
+            self._reply(message, "Message stuck in a cycle", delay + processing_delay)
+            return False, processing_delay
 
         # TODO evaluate permeability between networks!
         # When looking at the current target, the router must also check, if the target is within the same network as
@@ -300,46 +287,42 @@ class Router(NodeImpl):
             # It is and (it is in the same network or have explicit permission in the firewall/routing policy). The
             # firewall evaluates the source of the message as it is on the wire now, i.e., including rewrites on the
             # way and forwarding at the end of a session.
-            if message.wire_src_ip in self._ports[port].net or \
-                    self._fw.evaluate(message.wire_src_ip, message.dst_ip, message.dst_service)[0]:
-                src_ip = self._ports[port].ip
-                message.set_next_hop(Endpoint(self.id, port, src_ip), self._ports[port].endpoint)
-                # Store the info about incoming port to enable pass-through of responses
-                if message.type == MessageType.REQUEST:
-                    self._request_cache[message.id] = message.current.port
-                    self._passed_requests[(message.id, message.dst_ip)] = message.current.port
+            if transit.wire_src_ip in self._ports[port].net or \
+                    self._fw.evaluate(transit.wire_src_ip, message.dst_ip, message.dst_service)[0]:
+                self._route(message, port)
                 return True, processing_delay
             # It is, but in another network
             else:
-                m = self._env.create_response(message, status=Status(StatusOrigin.NETWORK, StatusValue.FAILURE),
-                             content="Host unreachable", session=message.session)
-                # The next hop is automatically calculated because it is a response
-                m.set_next_hop()
-                self._env.send_message(m, delay + self._default_processing_time)
+                self._reply(message, "Host unreachable", delay + self._default_processing_time)
                 return False, processing_delay
 
         # It is not, but belongs to router's constituency
         elif self._is_local_ip(message.dst_ip):
-            m = self._env.create_response(message, status=Status(StatusOrigin.NETWORK, StatusValue.FAILURE), content="Host unreachable", session=message.session)
-            # The next hop is automatically calculated because it is a response
-            m.set_next_hop()
-            self._env.send_message(m, delay + self._default_processing_time)
+            self._reply(message, "Host unreachable", delay + self._default_processing_time)
             return False, processing_delay
         # Try to send it somewhere
         else:
             for route in self._routes:
                 if message.dst_ip in route.net:
-                    message.set_next_hop(Endpoint(self.id, route.port, self._ports[route.port].ip), self._ports[route.port].endpoint)
-                    # Store the info about incoming port to enable pass-through of responses
-                    if message.type == MessageType.REQUEST:
-                        self._request_cache[message.id] = message.current.port
-                        self._passed_requests[(message.id, message.dst_ip)] = message.current.port
+                    self._route(message, route.port)
                     return True, processing_delay
 
-            m = self._env.create_response(message, status=Status(StatusOrigin.NETWORK, StatusValue.FAILURE), content="Network address {} not routable".format(message.dst_ip), session=message.session)
-            m.set_next_hop()
-            self._env.send_message(m, delay + self._default_processing_time)
+            self._reply(message, "Network address {} not routable".format(message.dst_ip),
+                        delay + self._default_processing_time)
             return False, processing_delay
+
+    def _route(self, message: MessageImpl, port: int) -> None:
+        transit = message.transit
+        transit.route(Endpoint(self.id, port, self._ports[port].ip), self._ports[port].endpoint)
+        # Remember the request, to detect it running in circles
+        self._passed_requests[(message.id, message.dst_ip)] = transit.current.port
+
+    def _reply(self, message: MessageImpl, content: str, delay: float) -> None:
+        # A failure from the network, sent from the router back the way the message came
+        response = self._env.create_response(message, status=Status(StatusOrigin.NETWORK, StatusValue.FAILURE),
+                                             content=content, session=message.session)
+        MessageImpl.cast_from(response).transit.follow()
+        self._env.send_message(response, delay)
 
     @staticmethod
     def cast_from(o: Node) -> 'Router':

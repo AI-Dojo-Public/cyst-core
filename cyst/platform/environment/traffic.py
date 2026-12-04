@@ -22,10 +22,6 @@ if TYPE_CHECKING:
 # platform.
 DROP_TIMEOUT = secs(1).to_float()
 
-# The addressing of a message before its first rewrite: (src_ip, src_service, dst_ip, dst_service). A response shares
-# platform-specific information with its request, so it sees the addressing of the request.
-ORIGINAL_ADDRESSING = "original_addressing"
-
 
 class TrafficControlImpl(TrafficControl):
 
@@ -46,10 +42,8 @@ class TrafficControlImpl(TrafficControl):
                 dst_ip: Optional[IPAddress] = None, dst_service: Optional[str] = None) -> None:
         self._check(TrafficOperation.REWRITE, "rewrite")
 
+        # Changes the addressing the message carries from here on; what its sender gave stays.
         message = self._message
-        if ORIGINAL_ADDRESSING not in message.platform_specific:
-            message.platform_specific[ORIGINAL_ADDRESSING] = (message.src_ip, message.src_service, message.dst_ip,
-                                                              message.dst_service)
         if src_ip is not None:
             message.set_src_ip(IPAddress(src_ip))
         if src_service is not None:
@@ -107,12 +101,14 @@ async def process_traffic(platform: CYSTPlatform, node: NodeImpl, message: Messa
 
             control = TrafficControlImpl(message, point, processor, platform._infrastructure.tracking)
             # Watching for replies, so that a dropped message without one gets the drop response
-            platform._replies[message.id] = False
+            transit = message.transit
+            transit.processing, transit.replied = True, False
             try:
                 result, processor_delay = await processor.process_traffic(message, control)
             finally:
                 control.invalidate()
-                replied = platform._replies.pop(message.id, False)
+                replied = transit.replied
+                transit.processing, transit.replied = False, False
 
             rewritten |= control.rewritten
             delay += processor_delay
@@ -140,29 +136,25 @@ def send_drop_response(platform: CYSTPlatform, message: MessageImpl, delay: floa
     Answers a dropped request, or replaces a dropped response, with a NETWORK/FAILURE response, as if from the target
     the sender addressed. It is delivered directly to the sender after a timeout: a dropped message leaves no traffic.
     """
-    caller_id = message.platform_specific.get("caller_id")
-    if not caller_id:
+    requester = message.transit.requester
+    if not requester:
         return
 
-    node_id, service_name = caller_id.split(".")
-    node = platform._network.get_node_by_id(node_id)
-    service = node.services.get(service_name) if node else None
+    node = platform._network.get_node_by_id(requester.node_id)
+    service = node.services.get(requester.service_id) if node else None
     if not service:
         return
 
     status = Status(StatusOrigin.NETWORK, StatusValue.FAILURE, StatusDetail.RESPONSE_NOT_RECEIVED)
     if message.type == MessageType.REQUEST:
         response = ResponseImpl.cast_from(platform.messaging.create_response(message, status))
+        request_intent = message.intent
     else:
         response = ResponseImpl.cast_from(message)
         response.set_status(status)
+        request_intent = message.transit.request_intent
 
-    original = message.platform_specific.get(ORIGINAL_ADDRESSING)
-    if original:
-        src_ip, src_service, dst_ip, dst_service = original
-        response.set_src_ip(dst_ip)
-        response.src_service = dst_service
-        response.set_dst_ip(src_ip)
-        response.dst_service = src_service
+    # As if from the target the request's sender addressed
+    response.set_addressing(request_intent.swapped())
 
     platform._platform_interface.execute_task(response, service, node, delay + DROP_TIMEOUT)

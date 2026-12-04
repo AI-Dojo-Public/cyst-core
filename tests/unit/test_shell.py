@@ -142,11 +142,8 @@ class TestForwardShell(unittest.TestCase):
 
     @unittest.skip("find out how to send dummy response")
     def test_0003_send_response(self) -> None:
-        # create dummy request and point its origin to attacker
+        # create dummy request; a request that was never sent has no travel, so its response can't be sent either
         request = self.env.messaging.create_request(ATTACKER, "active_service")
-        if isinstance(request, MessageImpl):
-            request.set_origin(Endpoint("foo", 0, IPAddress(TARGET)))
-            request.set_src_ip(IPAddress(TARGET))
         response = self.env.messaging.create_response(request, SUCCESS)
 
         self.env.messaging.send_message(response)

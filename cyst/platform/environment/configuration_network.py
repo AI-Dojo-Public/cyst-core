@@ -111,7 +111,8 @@ def _create_session_from_message(self: CYSTPlatform, message: Message, reverse_d
         owner = message.auth.identity
     else:
         owner = message.dst_service
-    path = message.non_session_path
+    # The hops the request took outside its session
+    path = message.transit.routed
     parent = message.session
 
     # In case someone attempts to create another session in the endpoint of already provided session, just return

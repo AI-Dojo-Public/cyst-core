@@ -10,8 +10,7 @@ from cyst.api.logic.metadata import Metadata
 from cyst.api.network.session import Session
 from cyst.api.utils.counter import Counter
 
-from cyst.platform.network.elements import Endpoint, Hop
-from cyst.platform.network.session import SessionImpl
+from cyst.platform.environment.transit import Addressing, Transit, DEFAULT_TTL
 
 
 # TODO No repeated encapsulation of content yet
@@ -23,9 +22,9 @@ class Content:
 
 
 class MessageImpl(Message):
-    def __init__(self, type: MessageType, origin: Endpoint = None, src_ip: IPAddress = None, dst_ip: IPAddress = None,
+    def __init__(self, type: MessageType, src_ip: IPAddress = None, dst_ip: IPAddress = None,
                  dst_service: str = "", session: Session = None,
-                 auth: Optional[Union[Authorization, AuthenticationToken, AuthenticationTarget]] = None, force_id: int = -1, ttl: int = 64,
+                 auth: Optional[Union[Authorization, AuthenticationToken, AuthenticationTarget]] = None, force_id: int = -1,
                  *, metadata: Metadata) -> None:
 
         super(MessageImpl, self).__init__()
@@ -38,26 +37,13 @@ class MessageImpl(Message):
             self._id = force_id
 
         self._type = type
-        self._origin = origin
-        self._src_ip = src_ip
-        self._wire_src_ip: Optional[IPAddress] = None
-        self._dst_ip = dst_ip
-        self._src_service = ""
-        self._dst_service = dst_service
-        self._current = origin
+        # The addressing as the sender gave it. The platform fills in the source when the message is sent.
+        self._intent = Addressing(src_ip, "", dst_ip, dst_service)
         self._session = session
         self._auth = auth
 
-        self._path: List[Hop] = []
-        self._non_session_path: List[Hop] = []
-
-        self._sent = False
-        self._next_hop = None
-
-        self._session_iterator = None
-        self._in_session = False
-
-        self._ttl = ttl
+        # The message's travel, once it travels (see transit.py)
+        self._transit: Optional[Transit] = None
 
         # Metadata are created by the core (PlatformInterface.create_metadata) and never replaced
         self._metadata = metadata
@@ -72,102 +58,72 @@ class MessageImpl(Message):
         return self._type
 
     @property
-    def origin(self) -> Optional[Endpoint]:
-        return self._origin
+    def transit(self) -> Optional[Transit]:
+        return self._transit
 
-    def set_origin(self, value: Endpoint) -> None:
-        self._origin = value
-        # Setting origin automatically resets the value of current endpoint
-        self._current = value
+    def set_transit(self, transit: Transit) -> None:
+        self._transit = transit
+
+    # ------------------------------------------------------------------------------------------------------------------
+    # Addressing: what the message carries at the point of its path it has reached, once it travels; before that, what
+    # its sender gave. Setting it changes it at that point (e.g., a rewrite by a traffic processor).
+    @property
+    def _addressing(self) -> Addressing:
+        return self._transit.addressing if self._transit else self._intent
+
+    @property
+    def intent(self) -> Addressing:
+        """The addressing as the sender gave it."""
+        return self._intent
+
+    def fill_src_ip(self, value: IPAddress) -> None:
+        """Sets the source address of the sender, when the message is sent."""
+        self._intent.src_ip = value
+        self.set_src_ip(value)
+
+    def set_addressing(self, addressing: Addressing) -> None:
+        """Replaces the addressing, as the sender gave it and where the message is."""
+        self._intent = Addressing(addressing.src_ip, addressing.src_service, addressing.dst_ip, addressing.dst_service)
+        if self._transit:
+            self._transit.set_src_ip(addressing.src_ip)
+            self._transit.addressing.src_service = addressing.src_service
+            self._transit.addressing.dst_ip = addressing.dst_ip
+            self._transit.addressing.dst_service = addressing.dst_service
 
     @property
     def src_ip(self) -> Optional[IPAddress]:
-        return self._src_ip
+        return self._addressing.src_ip
 
     def set_src_ip(self, value: IPAddress) -> None:
-        self._src_ip = value
-        self._wire_src_ip = None
-
-    @property
-    def wire_src_ip(self) -> Optional[IPAddress]:
-        # The source address of the message as it is on the wire now, which routers evaluate. It differs from src_ip
-        # only after the message was forwarded at the end of a session, from the forwarding node's address.
-        return self._wire_src_ip or self._src_ip
-
-    def set_wire_src_ip(self, value: IPAddress) -> None:
-        self._wire_src_ip = value
+        if self._transit:
+            self._transit.set_src_ip(value)
+        else:
+            self._intent.src_ip = value
 
     @property
     def dst_ip(self) -> Optional[IPAddress]:
-        return self._dst_ip
+        return self._addressing.dst_ip
 
     def set_dst_ip(self, value: IPAddress) -> None:
-        self._dst_ip = value
+        self._addressing.dst_ip = value
 
     @property
-    def sent(self) -> bool:
-        return self._sent
+    def src_service(self) -> str:
+        return self._addressing.src_service
 
-    @sent.setter
-    def sent(self, value) -> None:
-        self._sent = True
-
-    @property
-    def current(self) -> Optional[Endpoint]:
-        return self._current
-
+    @src_service.setter
+    def src_service(self, value: str) -> None:
+        self._addressing.src_service = value
 
     @property
-    def in_session(self) -> bool:
-        return self._in_session
+    def dst_service(self):
+        return self._addressing.dst_service
 
-    def hop(self) -> None:
-        self._current = self._next_hop
+    @dst_service.setter
+    def dst_service(self, value: str) -> None:
+        self._addressing.dst_service = value
 
-    @property
-    def next_hop(self) -> Optional[Endpoint]:
-        return self._next_hop
-
-    # Next hop can be explicitly set by a switch, or can be taken from an active session
-    def set_next_hop(self, origin_endpoint: Endpoint = None, destination_endpoint: Endpoint = None) -> None:
-        if origin_endpoint and destination_endpoint:
-            self._non_session_path.append(Hop(origin_endpoint, destination_endpoint))
-            self._path.append(Hop(origin_endpoint, destination_endpoint))
-            self._next_hop = destination_endpoint #type:ignore #MYPY: Should be fine
-        else:
-            # If it does not have a session then something is very wrong
-            if not self._session:
-                raise Exception("Message does not have a session to get next hop from")
-
-            # Get a session iterator if the message did not enter session yet
-            if not self._session_iterator:
-                if self.type == MessageType.REQUEST:
-                    self._session_iterator = SessionImpl.cast_from(self._session).forward_iterator #type:ignore #MYPY: Should be fine
-                elif self.type == MessageType.RESPONSE:
-                    self._session_iterator = SessionImpl.cast_from(self._session).reverse_iterator #type:ignore #MYPY: Should be fine
-                else:
-                    raise Exception("Attempting to send message other than request/response through session")
-
-                self._in_session = True
-
-            hop = next(self._session_iterator) #type: ignore #MYPY: probably fine
-            src: Endpoint = hop.src
-            self._next_hop = hop.dst
-
-            """MYPY: something like this?             if self._current is not None and self._current.port == -1:
-                self.set_origin(src)
-"""
-
-            if self._current.port == -1:
-                self.set_origin(src)
-
-            self._path.append(Hop(src, self._next_hop)) #MYPY: issue with hop, might currently return None, but should not based on annotation
-
-            # If the next hop is one of the session's end, turn off session flag
-            if (self.type == MessageType.REQUEST and self._next_hop.id == SessionImpl.cast_from(self._session).endpoint.id) or \
-                (self.type == MessageType.RESPONSE and self._next_hop.id == SessionImpl.cast_from(self._session).startpoint.id):
-                self._in_session = False #MYPY: if next hop really is None, then the call to id will fail
-
+    # ------------------------------------------------------------------------------------------------------------------
     # Can't really type it other then using string literal, because of dependency issues
     @property
     def session(self) -> Session:
@@ -187,7 +143,8 @@ class MessageImpl(Message):
 
     def __str__(self) -> str:
         result = "Message: [ID: {}, Type: {}, Origin: {}, Source: {}, Target: {}, Session: {}, Authorization: {}]"\
-                 .format(self.id, self.type.name, self._origin, self.src_ip, self.dst_ip, self.session, self.auth)
+                 .format(self.id, self.type.name, self._transit.origin if self._transit else None, self.src_ip,
+                         self.dst_ip, self.session, self.auth)
         return result
 
     def __lt__(self, other) -> bool:
@@ -197,36 +154,8 @@ class MessageImpl(Message):
             return self.id < other.id
 
     @property
-    def path(self) -> List[Hop]:
-        return self._path
-
-    @property
-    def non_session_path(self) -> List[Hop]:
-        return self._non_session_path
-
-    @property
-    def src_service(self) -> str:
-        return self._src_service
-
-    @src_service.setter
-    def src_service(self, value: str) -> None:
-        self._src_service = value
-
-    @property
-    def dst_service(self):
-        return self._dst_service
-
-    @dst_service.setter
-    def dst_service(self, value: str) -> None:
-        self._dst_service = value
-
-    @property
     def ttl(self):
-        return self._ttl
-
-    def decrease_ttl(self):
-        self._ttl -= 1
-        return self._ttl
+        return self._transit.ttl if self._transit else DEFAULT_TTL
 
     @property
     def metadata(self) -> Metadata:
@@ -258,6 +187,9 @@ class RequestImpl(MessageImpl, Request):
         if type(dst_ip) is str:
             dst_ip = IPAddress(dst_ip)
 
+        # A request created from another one, e.g., a step of a composite action, is sent on behalf of the original
+        # request's sender: it takes its session, authentication, source service and sender, unless given. Where it is
+        # sent from follows from the sender, when it is sent.
         _session = session
         if not _session and original_request:
             _session = original_request.session
@@ -266,15 +198,7 @@ class RequestImpl(MessageImpl, Request):
         if not _auth and original_request:
             _auth = original_request.auth
 
-        _origin = None
-        if original_request:
-            _origin = RequestImpl.cast_from(original_request).origin
-
-        _src_ip = None
-        if original_request:
-            _src_ip = original_request.src_ip
-
-        super(RequestImpl, self).__init__(MessageType.REQUEST, _origin, _src_ip, dst_ip, dst_service,
+        super(RequestImpl, self).__init__(MessageType.REQUEST, None, dst_ip, dst_service,
                                           session=_session, auth=_auth, metadata=metadata)
 
         if original_request:
@@ -292,21 +216,11 @@ class RequestImpl(MessageImpl, Request):
         self._action = value
 
     def __str__(self) -> str:
+        origin = self._transit.origin if self._transit else None
         result = "Request: [ID: {}, Type: {}, Origin: {}, Source: {}, Target: {}, Destination service: {}, Source service: {}, Action: {}, Session: {}, Authorization: {}]"\
-                   .format(self.id, self.type.name, self._origin.ip if self.origin else None, self.src_ip, self.dst_ip, self.dst_service, self.src_service, self.action.id,
+                   .format(self.id, self.type.name, origin.ip if origin else None, self.src_ip, self.dst_ip, self.dst_service, self.src_service, self.action.id,
                            self.session, self.auth)
         return result
-
-
-        """#MYPY: Maybe something liket this:
-            def __str__(self) -> str:
-        result = "Request: [ID: {}, Type: {}, Origin: {}, Source: {}, Target: {}, Destination service: {}, Source service: {}, Action: {}, Session: {}, Authorization: {}]"\
-                   .format(self.id, self.type.name, self._origin.ip if self._origin is not None else None, self.src_ip, self.dst_ip, self.dst_service, self.src_service, self.action.id if self.action is not None else None,
-                           self.session, self.auth)
-        return result
-        """
-
-
 
     @staticmethod
     def cast_from(o: Request) -> 'RequestImpl':
@@ -322,7 +236,9 @@ class ResponseImpl(MessageImpl, Response):
                  auth: Optional[Union[Authorization, AuthenticationToken, AuthenticationTarget]] = None,
                  original_response: Optional[Response] = None, *, metadata: Metadata) -> None:
 
-        super(ResponseImpl, self).__init__(MessageType.RESPONSE, request.current, request.dst_ip, request.src_ip,
+        # A response goes from where its request is addressed to where it came from, as the request's addressing is at
+        # the point it has reached.
+        super(ResponseImpl, self).__init__(MessageType.RESPONSE, request.dst_ip, request.src_ip,
                                            session=session, auth=auth, force_id=request.id, metadata=metadata)
 
         self._status = status
@@ -332,27 +248,21 @@ class ResponseImpl(MessageImpl, Response):
         else:
             raise RuntimeError("Attempting to create a response from non-request Message")
         # Response switches the source and destination services
-        self._src_service = request.dst_service
-        self._dst_service = request.src_service
-        self._non_session_path = request._non_session_path
-        self._path_index = len(self._non_session_path)
-        self.set_origin(request.current)
+        self._intent.src_service = request.dst_service
+        self._intent.dst_service = request.src_service
 
-        # Copy platform-specific information
-        self._platform_specific = request.platform_specific
+        # The response travels from where its request is. A request that never traveled, e.g., a composite action
+        # resolved by the composite action manager, gives its response no travel either.
+        if request.transit:
+            self._transit = Transit.for_response(self._intent, session, request.transit, request.intent)
 
-    def set_next_hop(self, origin_endpoint: Endpoint = None, destination_endpoint: Endpoint = None) -> None:
-        # Traversing the pre-session connections is done by traversing back the non-session path
-        # The rest is up to session management of message
-        if self._path_index == 0 or self._in_session:
-            return super(ResponseImpl, self).set_next_hop()
-
-        self._path_index -= 1
-        self._next_hop = self._non_session_path[self._path_index].src
+        # Its own copy of the platform-specific information, not the request's
+        self._platform_specific = dict(request.platform_specific)
 
     def __str__(self) -> str:
+        origin = self._transit.origin if self._transit else None
         result = "Response: [ID: {}, Type: {}, Origin: {}, Source: {}, Target: {}, Status: {}, Content: {}, Session: {}, Authorization: {}]"\
-                   .format(self.id, self.type.name, self._origin.ip if self._origin else None, self.src_ip, self.dst_ip, self._status, self._content, self.session, self.auth)
+                   .format(self.id, self.type.name, origin.ip if origin else None, self.src_ip, self.dst_ip, self._status, self._content, self.session, self.auth)
         return result
 
     @property
@@ -370,13 +280,6 @@ class ResponseImpl(MessageImpl, Response):
     @property
     def content(self):
         return self._content
-
-    def set_in_session(self, value: bool = False) -> None:
-        self._in_session = value
-
-    def can_retrace(self) -> bool:
-        # Whether the response can continue back along the path of its request
-        return self._path_index > 0 or self._session is not None
 
     @staticmethod
     def cast_from(o: Response) -> 'ResponseImpl':
