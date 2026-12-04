@@ -92,36 +92,6 @@ class Configurator:
         self._metadata: List[MetadataConfig] = []
         self._config_parametrization: ConfigParametrization | None = None
 
-    def __getstate__(self):
-        result = self.__dict__
-        return result
-
-    def __setstate__(self, state):
-        self.__dict__.update(state)
-
-    def reset(self):
-        self._refs.clear()
-        self._originals.clear()
-        self._connections.clear()
-        self._sessions.clear()
-        self._nodes.clear()
-        self._routers.clear()
-        self._active_services.clear()
-        self._passive_services.clear()
-        self._firewalls.clear()
-        self._interfaces.clear()
-        self._authorizations.clear()
-        self._data.clear()
-        self._volumes.clear()
-        self._mounts.clear()
-        self._exploits.clear()
-        self._authentication_providers.clear()
-        self._authentication_tokens.clear()
-        self._access_schemes.clear()
-        self._authorization_domains.clear()
-        self._logs.clear()
-        self._metadata.clear()
-
     # ------------------------------------------------------------------------------------------------------------------
     # All these _process_XXX functions resolve nested members to their id. In the end of the preprocessing, there should
     # be only a flat configuration with ids and no nesting (see members above)
