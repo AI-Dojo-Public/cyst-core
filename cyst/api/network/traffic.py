@@ -31,9 +31,11 @@ class TrafficOperation(Enum):
     Possible values:
         :REWRITE: Changing the addressing of a message, see :func:`TrafficControl.rewrite`.
         :METADATA: Setting observable metadata of a message, see :func:`TrafficControl.set_metadata`.
+        :TUNNEL: Putting a message into a tunnel, see :func:`TrafficControl.enter_tunnel`.
     """
     REWRITE = auto()
     METADATA = auto()
+    TUNNEL = auto()
 
 
 class TrafficControl(ABC):
@@ -96,6 +98,30 @@ class TrafficControl(ABC):
 
         :raises RuntimeError: If the extension is hidden or in the `cyst:` namespace.
         :raises TypeError: If the value does not match the schema of the extension.
+        """
+
+    @abstractmethod
+    def enter_tunnel(self, session_id: str) -> bool:
+        """
+        Puts the message, which is passing through the node, into a tunnel that starts at the node, as a gateway of a
+        site-to-site VPN or an overlay network does with the traffic it routes. The tunnel is a session from this node
+        to another gateway: from now on, the message carries the session's addressing until the session's end, where
+        it leaves the tunnel as at the end of any session (see :class:`cyst.api.network.session.SessionKind`). Its
+        response comes back through the same tunnel.
+
+        A message that isn't in a session of its own then follows the tunnel's path. A message in its own session keeps
+        the session's path, and can enter the tunnel only if that path passes the tunnel's end.
+
+        Requires :attr:`TrafficOperation.TUNNEL`.
+
+        :param session_id: The ID of the session that is the tunnel.
+        :type session_id: str
+
+        :raises RuntimeError: If there is no such session, if it doesn't start at the processor's node, or if the
+            message isn't passing through the node.
+
+        :return: Whether the message entered the tunnel. It doesn't if it is in a session of its own whose path doesn't
+            pass the tunnel's end.
         """
 
     @abstractmethod

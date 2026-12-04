@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from netaddr import IPAddress
 
@@ -54,6 +54,9 @@ class Layer:
     # The hops the layer spans, and the hops left until its end
     span: int = 0
     remaining: int = 0
+    # The tunnel's hops the message has yet to follow, if the tunnel decides the message's path: a tunnel a gateway put
+    # a routed message into. None if something else does (the message's own session).
+    path: Optional[List[Hop]] = None
 
     @property
     def kind(self) -> Optional[SessionKind]:
@@ -119,11 +122,14 @@ class Transit:
         self._sent = False
         self._ttl = DEFAULT_TTL
 
-        # A request's session, the hops it walked outside the session, and where it left tunnels
+        # A request's session, its session's hops (the parents' first) and how many it has followed, the hops it was
+        # routed through, where it left tunnels, and whether it entered a tunnel at the node it is at
         self._session: Optional[Session] = None
-        self._session_iterator: Optional[Iterator[Hop]] = None
+        self._session_hops: List[Hop] = []
+        self._session_followed = 0
         self._routed: List[Hop] = []
         self._tunnel_exits: List[TunnelExit] = []
+        self._entered_tunnel_here = False
         # Whether traffic processors are processing the request, and whether one of them replied (see traffic.py)
         self.processing = False
         self.replied = False
@@ -232,31 +238,28 @@ class Transit:
     # Moving
     def follow(self) -> None:
         """
-        Takes the next hop of the message's plan. A request follows its session; a response walks its request's path
-        back.
+        Takes the next hop of the message's plan. A request follows a tunnel a gateway put it into, or its session; a
+        response walks its request's path back.
         """
         if self._type == MessageType.RESPONSE:
             self._walk_back()
         else:
-            self._follow_session()
+            self._follow_plan()
 
     def can_follow(self) -> bool:
         """
-        Whether the message's plan has a next hop: for a request, more of its session; for a response, more of its
-        request's path to walk back.
+        Whether the message's plan has a next hop: for a request, more of a tunnel a gateway put it into, or of its
+        session; for a response, more of its request's path to walk back.
         """
         if self._type == MessageType.RESPONSE:
             return bool(self._retrace)
-        if not self._session:
-            return False
-        if not self._session_iterator:
-            return True
-        return self._session_iterator.has_next()
+        return bool(self._planned_hops())
 
     def hop(self) -> None:
         """Moves the message to its next hop."""
         self._current = self._next_hop
         self._hops += 1
+        self._entered_tunnel_here = False
         for layer in self._layers[1:]:
             layer.remaining -= 1
 
@@ -269,6 +272,8 @@ class Transit:
         """A request starts at its sender's node, with the addressing its sender gave."""
         transit = Transit(MessageType.REQUEST, replace(addressing), origin, requester)
         transit._session = session
+        if session:
+            transit._session_hops = list(SessionImpl.cast_from(session).forward_iterator)
         return transit
 
     def session_tunnels(self) -> List[Layer]:
@@ -308,15 +313,56 @@ class Transit:
         self._routed.append(hop)
         self._next_hop = dst
 
-    def _follow_session(self) -> None:
-        if not self._session:
-            raise RuntimeError("The request has no next hop to follow: it has no session.")
-        if not self._session_iterator:
-            self._session_iterator = SessionImpl.cast_from(self._session).forward_iterator
-        try:
-            hop = next(self._session_iterator)
-        except StopIteration:
-            raise RuntimeError("The request has no next hop to follow: it has walked its session to the end.")
+    def enter_tunnel_on_the_way(self, session: SessionImpl) -> bool:
+        """
+        A gateway puts the request, which is passing through it, into a tunnel starting at the gateway. A request routed
+        so far follows the tunnel's path; a request whose path is decided (by its session, or by another tunnel it
+        entered here) keeps it, and the tunnel spans the hops to its end along it.
+
+        :return: Whether the request entered the tunnel: not if its decided path doesn't pass the tunnel's end.
+        """
+        tunnel_hops = list(session.forward_iterator)
+        planned = self._planned_hops()
+        if planned:
+            ends = [i for i, hop in enumerate(planned) if hop.dst.id == session.endpoint.id]
+            if not ends:
+                return False
+            span, path = ends[0] + 1, None
+        else:
+            span, path = len(tunnel_hops), tunnel_hops
+        self.enter_tunnel(Layer(Addressing(tunnel_hops[0].src.ip, session.src_service, session.endpoint.ip,
+                                           session.dst_service), session, span, span, path))
+        self._entered_tunnel_here = True
+        return True
+
+    @property
+    def entered_tunnel_here(self) -> bool:
+        """Whether a gateway put the request into a tunnel at the node it is at."""
+        return self._entered_tunnel_here
+
+    def _planned_hops(self) -> List[Hop]:
+        """
+        The hops the request is yet to follow: of the topmost tunnel with a path of its own (one a gateway put the
+        request into), or of its session. Empty if the request is routed.
+        """
+        for layer in reversed(self._layers):
+            if layer.path is not None:
+                return layer.path
+        return self._session_hops[self._session_followed:]
+
+    def _follow_plan(self) -> None:
+        for layer in reversed(self._layers):
+            if layer.path is not None:
+                if not layer.path:
+                    raise RuntimeError("The request has no next hop to follow: it has followed its tunnel to the end.")
+                hop = layer.path.pop(0)
+                break
+        else:
+            if self._session_followed == len(self._session_hops):
+                raise RuntimeError("The request has no next hop to follow: it has no session, or has walked it to "
+                                   "the end.")
+            hop = self._session_hops[self._session_followed]
+            self._session_followed += 1
 
         self._next_hop = hop.dst
         # The first hop of a request starts from the interface of the session's start

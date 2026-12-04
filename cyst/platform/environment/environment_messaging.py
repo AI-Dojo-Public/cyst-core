@@ -368,11 +368,17 @@ async def _resolve_request(self: CYSTPlatform, node: NodeImpl, message: MessageI
         _deliver(self, node, message, visits.delay)
         return
 
-    delay = visits.delay + (ROUTER_TIME if node.type == "Router" else 0)
+    router_time = ROUTER_TIME if node.type == "Router" else 0
     # A request a node may route on: out of a tunnel here, or sent away from the node by its processors
     routable = left_tunnel or visits.rewritten or visits.incoming
     chosen, failure = _choose_next_hop(self, node, message, routable)
+    delay = visits.delay + router_time
     if chosen:
+        # A gateway's processors put the request into a tunnel here: it leaves the node in the tunnel
+        if transit.entered_tunnel_here:
+            if not await visits.run(TrafficPoint.OUTGOING):
+                return
+            delay = visits.delay + router_time
         _schedule_departure(self, message, delay)
     elif failure:
         _reply_from_network(self, message, failure, delay)

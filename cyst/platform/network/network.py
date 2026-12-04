@@ -8,7 +8,7 @@ from itertools import product
 from cyst.api.environment.configuration import GeneralConfiguration
 from cyst.api.network.node import Node
 
-from cyst.platform.network.elements import Connection, ConnectionImpl, Hop, Endpoint, Resolver, InterfaceImpl
+from cyst.platform.network.elements import Connection, ConnectionImpl, Hop, Endpoint, Resolver, InterfaceImpl, PortImpl
 from cyst.platform.network.router import Router
 from cyst.platform.network.node import NodeImpl
 from cyst.platform.network.session import Session, SessionImpl, SessionKind
@@ -20,6 +20,11 @@ class Network(Resolver):
     def __init__(self, conf: GeneralConfiguration):
         self._graph = nx.Graph()
         self._conf = conf
+        # Sessions created by waypoints, by their ID
+        self._sessions: Dict[str, SessionImpl] = {}
+
+    def get_session(self, id: str) -> Optional[SessionImpl]:
+        return self._sessions.get(id)
 
     def add_node(self, node: NodeImpl) -> None:
         # Ignore already present nodes
@@ -130,8 +135,8 @@ class Network(Resolver):
                 node1 = get_node_from_waypoint(self, i + 1)
 
                 routers = []
-                # N-R*-N
-                if node1.type == "Router":
+                # N-R*-N. A segment starting at a router (e.g., a tunnel between gateways) goes to its neighbour, as N-N.
+                if node1.type == "Router" and node0.type != "Router":
                     router = Router.cast_from(node1)
 
                     routers.append(router)
@@ -180,11 +185,11 @@ class Network(Resolver):
                         break
                         # raise RuntimeError("Could not find connection between {} and {} to establish a session".format(NodeImpl.cast_from(node0).id, NodeImpl.cast_from(node2).id))
                 else:
-                    # N-N
+                    # N-N, or a router to its neighbour: a router's ports aren't interfaces, and may be unconnected
                     for iface in node0.interfaces:
-                        node0_iface = InterfaceImpl.cast_from(iface)
+                        node0_iface = PortImpl.cast_from(iface)
 
-                        if node0_iface.endpoint.id == NodeImpl.cast_from(node1).id:
+                        if node0_iface.endpoint and node0_iface.endpoint.id == NodeImpl.cast_from(node1).id:
                             path.append(Hop(Endpoint(NodeImpl.cast_from(node0).id, node0_iface.index, node0_iface.ip),
                                             node0_iface.endpoint))
                             break
@@ -207,4 +212,6 @@ class Network(Resolver):
             for i in range(0, len(path)):
                 path[i] = path[i].swap()
 
-        return SessionImpl(owner, parent, path, src_service, dst_service, self, id, kind)  # MYPY: Services can be None, they are optional
+        session = SessionImpl(owner, parent, path, src_service, dst_service, self, id, kind)
+        self._sessions[session.id] = session
+        return session  # MYPY: Services can be None, they are optional

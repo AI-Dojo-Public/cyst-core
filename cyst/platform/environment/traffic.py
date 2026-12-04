@@ -25,11 +25,14 @@ DROP_TIMEOUT = secs(1).to_float()
 
 class TrafficControlImpl(TrafficControl):
 
-    def __init__(self, message: MessageImpl, point: TrafficPoint, processor: TrafficProcessor, tracking: Tracking):
+    def __init__(self, platform: CYSTPlatform, node: NodeImpl, message: MessageImpl, point: TrafficPoint,
+                 processor: TrafficProcessor):
+        self._platform = platform
+        self._node = node
         self._message = message
         self._point = point
         self._processor = processor
-        self._tracking = tracking
+        self._tracking = platform._infrastructure.tracking
         self._valid = True
         self.rewritten = False
 
@@ -58,6 +61,23 @@ class TrafficControlImpl(TrafficControl):
     def set_metadata(self, extension: Union[str, Type[T]], value: Optional[T]) -> None:
         self._check(TrafficOperation.METADATA, "set_metadata")
         PlatformMetadata.cast_from(self._message.metadata).set_observable(extension, value)
+
+    def enter_tunnel(self, session_id: str) -> bool:
+        self._check(TrafficOperation.TUNNEL, "enter_tunnel")
+        processor = type(self._processor).__name__
+
+        session = self._platform._network.get_session(session_id)
+        if not session:
+            raise RuntimeError(f"The traffic processor {processor} tried to put a message into the tunnel "
+                               f"'{session_id}', which doesn't exist.")
+        if session.startpoint.id != self._node.id:
+            raise RuntimeError(f"The traffic processor {processor} tried to put a message into the tunnel "
+                               f"'{session_id}', which doesn't start at its node {self._node.id}.")
+        if self._point != TrafficPoint.FORWARDED:
+            raise RuntimeError(f"The traffic processor {processor} tried to put a message that isn't passing through "
+                               f"its node into the tunnel '{session_id}'.")
+
+        return self._message.transit.enter_tunnel_on_the_way(session)
 
     def track(self, category: str, entry: Any, metadata: Optional[List[str]] = None) -> None:
         self._check()
@@ -95,7 +115,7 @@ async def process_traffic(platform: CYSTPlatform, node: NodeImpl, message: Messa
 
     for processor in node.traffic_processors:
         if isinstance(processor, TrafficProcessor):
-            control = TrafficControlImpl(message, point, processor, platform._infrastructure.tracking)
+            control = TrafficControlImpl(platform, node, message, point, processor)
             # Watching for replies, so that a dropped message without one gets the drop response
             transit = message.transit
             transit.processing, transit.replied = True, False
