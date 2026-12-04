@@ -1,5 +1,5 @@
 """
-Data, volumes and mounts (docs/notes/data_model.md).
+Data, volumes and mounts.
 
 - a volume is a store of data objects, defined independently of nodes and shareable,
 - a mount attaches a volume at a mount point, on a node (visible to all its services) or on a service (visible only

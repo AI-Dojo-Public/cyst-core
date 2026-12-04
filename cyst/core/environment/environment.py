@@ -3,9 +3,11 @@ import asyncio
 import atexit
 import functools
 import logging
+import math
 import os
 import signal
 import sys
+import threading
 import traceback
 
 if sys.version_info < (3, 10):
@@ -15,7 +17,7 @@ else:
 
 from heapq import heappush, heappop
 from time import localtime
-from typing import Tuple, List, Union, Optional, Any, Dict, Set
+from typing import Tuple, List, Union, Optional, Any, Dict, Set, Callable
 from threading import Condition
 
 from cyst.api.environment.environment import Environment
@@ -50,6 +52,7 @@ from cyst.core.environment.environment_messaging import EnvironmentMessagingImpl
 from cyst.core.environment.environment_resources import EnvironmentResourcesImpl
 from cyst.core.environment.infrastructure import EnvironmentInfrastructureImpl
 from cyst.core.environment.stats import StatisticsImpl
+from cyst.core.environment.run_loop import Stop, StopKind, Tasks
 
 from cyst.core.environment.stores import ServiceStoreImpl
 from cyst.core.environment.external_resources import ExternalResourcesImpl
@@ -67,17 +70,22 @@ class _Environment(Environment, PlatformInterface):
         self._start_time = localtime()
         self._message_queue: List[Tuple[int, int, Message]] = []
         self._executables: List[Tuple[float, int, Message, Optional[Service], Optional[Node]]] = []
-        self._executed: Set[asyncio.Task] = set()
-        self._pause = False
-        self._terminate = False
-        self._terminate_reason = ""
         self._initialized = False
-        self._finish = False
-        self._finish_reason = ""
         self._state = EnvironmentState.CREATED
+
+        # The run loop: the requested stop, the run's first fault, and the services' run()
+        self._stop: Optional[Stop] = None
+        self._fault: Optional[Stop] = None
+        self._ending = False
+        self._loop_thread: Optional[int] = None
+        self._clock_origin = 0.0
+        self._returned_services: Set[int] = set()
+        # Deliveries to services whose run() hasn't returned, by id(active service)
+        self._held: Dict[int, List[Tuple[float, int, Message, Optional[Service], Optional[Node]]]] = {}
 
         self._loop = asyncio.new_event_loop()
         self._loop.set_exception_handler(self.loop_exception_handler)
+        self._tasks = Tasks(self._loop)
 
         self._run_id = run_id
 
@@ -183,9 +191,11 @@ class _Environment(Environment, PlatformInterface):
                                                                        self._action_configuration, self._exploit_configuration,
                                                                        self._physical_configuration)
 
-        self._cam = CompositeActionManagerImpl(self._loop, self._behavioral_models, self._environment_messaging,
+        self._cam = CompositeActionManagerImpl(self._tasks, self._spawn, self._behavioral_models,
+                                               self._environment_messaging,
                                                self._environment_resources, self._general_configuration,
                                                self._data_store, self._active_actions)
+        ExternalResourcesImpl.cast_from(self._environment_resources.external).attach(self._tasks, self._spawn)
 
         # Services and actions depend on platform being initialized
         self._register_services()
@@ -203,31 +213,62 @@ class _Environment(Environment, PlatformInterface):
         self._loop.close()
 
     def _signal_handler(self, *args):
-        self._terminate = True
-        self._terminate_reason = "Received a SIGINT signal to terminate."
+        self.request_stop(Stop(StopKind.TERMINATE, "Received a SIGINT signal to terminate."))
 
     def loop_exception_handler(self, loop: asyncio.AbstractEventLoop, context: Dict[str, Any]) -> None:
-        exception_text = str(context['exception']) + "\nCall stack: \n"
+        exception = context.get("exception")
+        if exception is None:
+            exception = RuntimeError(context.get("message", "Unknown error in the event loop"))
+
+        exception_text = str(exception) + "\nCall stack: \n"
         if "future" in context:
             for frame in context["future"].get_stack():
                 exception_text += f"{frame.f_code.co_filename}:{frame.f_lineno} :: {frame.f_code.co_qualname}\n"
         else:
-            trace = traceback.StackSummary.extract(traceback.walk_tb(context["exception"].__traceback__))
+            trace = traceback.StackSummary.extract(traceback.walk_tb(exception.__traceback__))
             for frame in trace:
                 exception_text += f"{frame.filename}:{frame.line} :: {frame.name}\n"
 
         error = f"Unhandled exception in event loop. Exception: {exception_text}."
         print(error)
-        self._terminate = True
-        self._terminate_reason = error
+        self._record_stop(Stop(StopKind.FAULT, error, exception))
+
+    # ------------------------------------------------------------------------------------------------------------------
+    # Stops
+    def request_stop(self, stop: Stop) -> None:
+        """Requests a stop from anywhere. It is recorded in the event loop's thread."""
+        if self._loop.is_running() and self._loop_thread is not None and threading.get_ident() != self._loop_thread:
+            self._loop.call_soon_threadsafe(self._record_stop, stop)
+        else:
+            self._record_stop(stop)
+
+    def _record_stop(self, stop: Stop) -> None:
+        """
+        Records a stop in the event loop's thread. The pump sees it at its next check; nothing is interrupted here.
+        """
+        if self._ending or self._state in (EnvironmentState.FINISHED, EnvironmentState.TERMINATED):
+            # After the run's outcome is decided, a fault changes nothing; it is only logged.
+            if stop.kind == StopKind.FAULT:
+                self._system_log.error(f"A fault after the run's end, not changing its outcome: {stop.reason}")
+            return
+
+        # The first fault decides the outcome; later ones are only logged.
+        if stop.kind == StopKind.FAULT:
+            if self._fault is None:
+                self._fault = stop
+            else:
+                self._system_log.error(f"A further fault in the run: {stop.reason}")
+
+        # Terminal stops are first-wins and override a pause.
+        if self._stop is None or (not self._stop.terminal and stop.terminal):
+            self._stop = stop
+        self._tasks.activity()
 
     def __getstate__(self) -> dict:
         return {
             # Simple values
             "_time": self._time,
             "_start_time": self._start_time,
-            "_pause": self._pause,
-            "_terminate": self._terminate,
             "_initialized": self._initialized,
             "_state": self._state,
             "_run_id": self._run_id,
@@ -255,8 +296,6 @@ class _Environment(Environment, PlatformInterface):
     def __setstate__(self, state: dict) -> None:
         self._time = state["_time"]
         self._start_time = state["_start_time"]
-        self._pause = state["_pause"]
-        self._terminate = state["_terminate"]
         self._initialized = state["_initialized"]
         self._state = state["_state"]
         self._run_id = state["_run_id"]
@@ -279,8 +318,6 @@ class _Environment(Environment, PlatformInterface):
     def _replace(self, env: "_Environment"):
         self._time = env._time
         self._start_time = env._start_time
-        self._pause = env._pause
-        self._terminate = env._terminate
         self._initialized = env._initialized
         self._state = env._state
         self._run_id = env._run_id
@@ -475,6 +512,7 @@ class _Environment(Environment, PlatformInterface):
     # An interface between the environment and a platform
     def execute_task(self, task: Message, service: Optional[Service] = None, node: Optional[Node] = None, delay: float = 0.0) -> Tuple[bool, int]:
         heappush(self._executables, (self._platform.clock.current_time() + delay, Counter().get("msg"), task, service, node))
+        self._tasks.activity()
 
         return True, 0
 
@@ -487,30 +525,40 @@ class _Environment(Environment, PlatformInterface):
         return self._metadata_extensions.create(parent, message_type)
 
     # ------------------------------------------------------------------------------------------------------------------
-    # Internal functions
-    # TODO: Bloody names!
-    def _process_finalized_task(self, task: asyncio.Task) -> None:
-        try:
-            delay, response = task.result()
-        except Exception:  # Too broad... yeah, whatever
-            call_stack = ""
-            for frame in task.get_stack():
-                call_stack += f"{frame.f_code.co_filename}:{frame.f_lineno} :: {frame.f_code.co_qualname}\n"
-            self._system_log.log(logging.ERROR, f"There was an exception when running a task: {repr(task.exception())}.\nCall stack:\n{call_stack}")
-            self._terminate = True
-            self._terminate_reason = f"There was an exception when running a task: {repr(task.exception())}."
-            return
+    # Internal functions: the run loop
+    def _spawn(self, coro, on_done: Optional[Callable[[asyncio.Task], None]] = None) -> asyncio.Task:
+        """Spawns an environment task. Without a done callback, an exception it ends with is a fault."""
+        return self._tasks.spawn(coro, on_done or self._retrieve_fault)
 
+    def _retrieve_fault(self, task: asyncio.Task) -> Optional[BaseException]:
+        """Retrieves the exception of a finished environment task, and records it as a fault."""
+        if task.cancelled():
+            return None
+        exception = task.exception()
+        if exception is not None:
+            self._record_stop(Stop(StopKind.FAULT, f"There was an exception when running a task: {repr(exception)}.",
+                                   exception))
+        return exception
+
+    def _log_end_fault(self, task: asyncio.Task) -> None:
+        """A reaction to the end signal that raised: logged, the run's outcome is already decided."""
+        if not task.cancelled() and task.exception() is not None:
+            self._system_log.error(f"An exception in a reaction to the end of the run: {repr(task.exception())}.")
+
+    def _process_finalized_task(self, task: asyncio.Task) -> None:
+        # A behavioral model's action_effect
+        if task.cancelled() or self._retrieve_fault(task):
+            return
+        delay, response = task.result()
         # TODO: Leaving this here, until Duration is everywhere
         if isinstance(delay, Duration):
             delay = delay.to_float()
         self.process_response(response, delay)
-        self._executed.remove(task)
 
     def _finalize_process_message(self, message: Message, caller_id: str, task: asyncio.Task) -> None:
-        #  TODO: Do we need to process the result?
-        # success, delay = task.result()
-        self._executed.remove(task)
+        # The return value of process_message() has no meaning for a receiving service.
+        if task.cancelled() or self._retrieve_fault(task):
+            return
 
         if message.type == MessageType.RESPONSE:
             if message.id in self._active_actions:
@@ -520,127 +568,148 @@ class _Environment(Environment, PlatformInterface):
                 del self._active_actions[message.id]
 
             if caller_id in self._pause_on_response:
-                self._pause = True
+                self._record_stop(Stop(StopKind.PAUSE, f"Paused on a response for {caller_id}."))
 
-    async def _process_async(self) -> None:
-        # Message sending tasks are delegated to platforms
-        # Execution of behavioral models, composite actions and external resources are handled by the environment
-        current_time = self._platform.clock.current_time()
-        time_jump = 0
+    def _start_services(self) -> None:
+        """Spawns run() of every active service that hasn't been started yet, including ones created mid-run."""
+        for service in self._service_store.take_unstarted():
+            self._spawn(service.run(), functools.partial(self._service_run_done, id(service)))
 
-        # Set the flag to finish if we exceed the max running time.
-        if self._runtime_configuration.max_running_time > 0.0 and not self._finish:
-            if current_time > self._runtime_configuration.max_running_time:
-                self._finish = True
-                self._finish_reason = f"Exceeded the time limit of {self._runtime_configuration.max_running_time} virtual seconds "
-                self._system_log.info(f"Terminating run because we ran over the time limit of {self._runtime_configuration.max_running_time} virtual seconds.")
-                return
+    def _service_run_done(self, key: int, task: asyncio.Task) -> None:
+        """A service's run() returned: from now on, the service gets its messages, including those held so far."""
+        if task.cancelled() or self._retrieve_fault(task):
+            # A run() that raised holds its service's messages for good.
+            return
+        self._returned_services.add(key)
+        # Messages held until run() returned are due now.
+        now = self._platform.clock.current_time()
+        for held in self._held.pop(key, []):
+            heappush(self._executables, (now, held[1], held[2], held[3], held[4]))
+        self._tasks.activity()
 
-        # Set the flag to finish if we exceed the max action count from one source.
-        if self._runtime_configuration.max_action_count > 0 and not self._finish:
-            if self._highest_action_count > self._runtime_configuration.max_action_count:
-                self._finish = True
-                self._finish_reason = f"The actor '{self._highest_action_actor}' crossed the action limit of {self._runtime_configuration.max_action_count}."
-                self._system_log.info(f"Terminating run because the actor '{self._highest_action_actor}' crossed the action limit of {self._runtime_configuration.max_action_count}.")
-                return
+    def _deliver_due(self) -> bool:
+        """Delivers the environment's own work that is due: executables and external resource results."""
+        now = self._platform.clock.current_time()
+        delivered = False
 
-        have_something_to_do = bool(self._executables) or bool(self._executed)
+        while self._executables and self._executables[0][0] <= now:
+            entry = heappop(self._executables)
+            _, _, message, service, node = entry
 
-        # --------------------------------------------------------------------------------------------------------------
-        # Process the resources if there are any
-        ext = ExternalResourcesImpl.cast_from(self._environment_resources.external)
-        if self._platform_spec.type == PlatformType.SIMULATED_TIME:
-            ext.collect_at(current_time)
-            # Suggest a time jump if there are resources waiting to be processed. Otherwise, it would just be set to 0.
-            time_jump = ext.pending()[1]
-        else:
-            # No time jump is suggested, because time runs its own course
-            ext.collect_immediately()
+            # Messages for a service are held until its run() has returned. A response to a
+            # composite action's step goes to the composite flow, not to the service, so it isn't held.
+            if service and service.active_service and not (self._cam.is_composite(message.id) and
+                                                           message.type == MessageType.RESPONSE):
+                key = id(service.active_service)
+                if key not in self._returned_services:
+                    self._held.setdefault(key, []).append(entry)
+                    continue
 
-        # --------------------------------------------------------------------------------------------------------------
-        # We let the composite action manager start all the tasks
-        # This is almost no-op if no requests are in a queue for it. And if there are, they will just be processed and
-        # converted to normal messages down the line.
-        # Note on that |= ... process returns bool if there is some processing being done
-        cam_queues_left, composite_actions_resolving, composite_actions_processing = await self._cam.process()
-        have_something_to_do |= cam_queues_left
-
-        # --------------------------------------------------------------------------------------------------------------
-        # Get the required time delta
-        if self._executables:
-            next_time = self._executables[0][0]
-            delta = next_time - current_time
-            if time_jump == 0 or delta < time_jump:
-                time_jump = delta
-
-        # --------------------------------------------------------------------------------------------------------------
-        # If there are still some resources that are being worked on (i.e., process after collection) than we forbid
-        # the time jump
-        if ext.collecting() or composite_actions_resolving:
-            time_jump = 0
-            have_something_to_do = True
-
-        # --------------------------------------------------------------------------------------------------------------
-        # If there is a time to jump, instruct the platform to do so
-        platform_has_something_to_do = False
-        if not have_something_to_do or time_jump > 0:
-            platform_has_something_to_do = await self._platform.process(time_jump)
-            # Return to have the process started anew
-            if platform_has_something_to_do:
-                return
-
-        # Nothing pending in queues
-        if not (have_something_to_do or platform_has_something_to_do or composite_actions_resolving or composite_actions_processing or ext.active()):
-            # This is here to make it explicit - we do not want to finish if we are still in INIT, as this means we are
-            # still executing run() methods of active services.
-            if self._state != EnvironmentState.INIT:
-                self._finish = True
-                self._finish_reason = "No activity pending in the run."
-                return
-
-        # --------------------------------------------------------------------------------------------------------------
-        # Task gathering
-        tasks_to_execute = []
-
-        # Tasks scheduled for execution
-        if self._executables:
-            next_time = self._executables[0][0]
-            while next_time <= current_time:
-                task = heappop(self._executables)
-                tasks_to_execute.append((task[2], task[3], task[4]))
-                if self._executables:
-                    next_time = self._executables[0][0]
-                else:
-                    break
-
-        for task in tasks_to_execute:
-            message = task[0]
-            service = task[1]
-            node = task[2]
-
-            # If the task is a part of composite processing, then pass it to cam
+            delivered = True
             if self._cam.is_composite(message.id) and message.type == MessageType.RESPONSE:
                 self._cam.incoming_message(message)
-
-            # If an active service is provided, we are calling its process_message method. Otherwise, behavioral model
-            # is invoked.
             elif service and service.active_service:
-                # Extract and clear platform-specific information
                 caller_id = ""
                 if message.type == MessageType.RESPONSE:
                     caller_id = message.platform_specific["caller_id"] if "caller_id" in message.platform_specific else ""
                     message.platform_specific.clear()
-
-                # service.active_service.process_message(message)
-                t = self._loop.create_task(service.active_service.process_message(message))
-                self._executed.add(t)
-                t.add_done_callback(functools.partial(self._finalize_process_message, message, caller_id))
+                self._spawn(service.active_service.process_message(message),
+                            functools.partial(self._finalize_process_message, message, caller_id))
             else:
                 request = message.cast_to(Request)
-                namespace = request.action.namespace
-                t = self._loop.create_task(self._behavioral_models[namespace].action_effect(request, node))
-                self._executed.add(t)
-                t.add_done_callback(self._process_finalized_task)
+                self._spawn(self._behavioral_models[request.action.namespace].action_effect(request, node),
+                            self._process_finalized_task)
+
+        if ExternalResourcesImpl.cast_from(self._environment_resources.external).collect_at(now):
+            delivered = True
+
+        return delivered
+
+    def _next_event(self) -> Optional[float]:
+        """The time of the environment's own next event: an executable, or an external operation's deadline."""
+        times = []
+        if self._executables:
+            times.append(self._executables[0][0])
+        deadline = ExternalResourcesImpl.cast_from(self._environment_resources.external).next_deadline()
+        if deadline is not None:
+            times.append(deadline)
+        return min(times) if times else None
+
+    def _check_action_limit(self) -> None:
+        if 0 < self._runtime_configuration.max_action_count < self._highest_action_count:
+            self._record_stop(Stop(StopKind.LIMIT, f"The actor '{self._highest_action_actor}' crossed the action limit "
+                                                   f"of {self._runtime_configuration.max_action_count}."))
+
+    async def _pump(self) -> None:
+        """
+        Runs until a stop. One pass at a time: the environment delivers its due work, then lets the platform process
+        and, if nothing is in progress, advance time up to the environment's next event.
+        """
+        simulated = self._platform_spec.type == PlatformType.SIMULATED_TIME
+        external = ExternalResourcesImpl.cast_from(self._environment_resources.external)
+        limit = self._runtime_configuration.max_running_time
+        clock = self._platform.clock
+
+        while True:
+            if self._stop:
+                return
+
+            # Whatever happens from here on is activity a wait at the end of this pass won't miss.
+            since = self._tasks.generation
+
+            self._start_services()
+            delivered = self._deliver_due()
+            await self._cam.process()
+            self._check_action_limit()
+            if self._stop:
+                return
+            # Deliveries spawned tasks; let them start before deciding anything about time, then look again.
+            if delivered:
+                await asyncio.sleep(0)
+                continue
+
+            now = clock.current_time()
+            in_progress = self._tasks.in_progress()
+
+            # The clock doesn't move past the time limit. At the limit, the platform still processes what is due at
+            # this instant, and the run stops once nothing is in progress.
+            if limit > 0 and now - self._clock_origin >= limit:
+                await self._platform.process(0)
+                if not self._tasks.in_progress() and not self._cam.has_work():
+                    self._record_stop(Stop(StopKind.LIMIT, f"Exceeded the time limit of {limit} virtual seconds."))
+                else:
+                    await self._tasks.wait_for_activity(since)
+                continue
+
+            # How far the platform may advance time: not at all while something is in progress (in simulated time),
+            # otherwise up to the environment's next event, capped by the time limit.
+            next_event = self._next_event()
+            if self._cam.has_work() or (simulated and (in_progress or external.in_flight_deadline_reached(now))):
+                max_advance = 0.0
+            else:
+                max_advance = next_event - now if next_event is not None else math.inf
+                if limit > 0:
+                    max_advance = min(max_advance, limit - (now - self._clock_origin))
+
+            platform_pending = await self._platform.process(max_advance)
+            if self._stop:
+                return
+            # Time moved: the environment may have work due at the new time.
+            if clock.current_time() != now and simulated:
+                continue
+
+            # Nothing in progress, nothing scheduled anywhere: the run is complete.
+            if not (platform_pending or self._tasks.in_progress() or next_event is not None or external.active() or
+                    self._cam.has_work()):
+                self._record_stop(Stop(StopKind.FINISH, "No activity pending in the run."))
+                return
+
+            # Time couldn't move because something is in progress: wait until something happens. In real time, the
+            # platform already waited in process(); just let the other tasks run.
+            if simulated:
+                await self._tasks.wait_for_activity(since)
+            else:
+                await asyncio.sleep(0)
 
     def _register_services(self) -> None:
 

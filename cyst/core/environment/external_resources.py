@@ -172,14 +172,23 @@ class ExternalResourcesImpl(ExternalResources):
         self._loop = loop
         self._clock = clock
 
+        # Operations in flight, by the name of their task, with their deadline
         self._tasks: Dict[str, Tuple[Union[asyncio.Future, ActiveService], asyncio.Task, Resource, float]] = {}
+        # Finished operations waiting for their deadline
         self._finished: List[Tuple[float, int, Union[asyncio.Future, ActiveService], asyncio.Task, Resource]] = []
+        # The deadlines of all operations not yet delivered
         self._pending: List[float] = []
-        self._collecting = 0
-        self._async_ops_running = 0
+
+        # Set by the environment: owned futures, and spawning of environment tasks
+        self._environment_tasks = None
+        self._spawn = None
 
         self._resources: dict[str, Union[Type, ResourceImpl]] = {}
         self.register_resource("file", FileResource)
+
+    def attach(self, tasks, spawn) -> None:
+        self._environment_tasks = tasks
+        self._spawn = spawn
 
     @staticmethod
     def cast_from(o: ExternalResources) -> 'ExternalResourcesImpl':
@@ -234,9 +243,7 @@ class ExternalResourcesImpl(ExternalResources):
         if r.persistence == ResourcePersistence.TRANSIENT:
             r.open()
 
-        self._async_ops_running += 1
         result = await self._schedule_task(r, ResourceOp.SEND, data, params, timeout)
-        self._async_ops_running -= 1
 
         if r.persistence == ResourcePersistence.TRANSIENT:
             r.close()
@@ -272,9 +279,7 @@ class ExternalResourcesImpl(ExternalResources):
         if r.persistence == ResourcePersistence.TRANSIENT:
             r.open()
 
-        self._async_ops_running += 1
         result = await self._schedule_task(r, ResourceOp.FETCH, "", params, timeout)
-        self._async_ops_running -= 1
 
         if r.persistence == ResourcePersistence.TRANSIENT:
             r.close()
@@ -298,110 +303,78 @@ class ExternalResourcesImpl(ExternalResources):
         heappush(self._pending, self._clock.current_time() + timeout)
 
     async def _schedule_task(self, resource: ResourceImpl, resource_op: ResourceOp, data: str, params: Optional[dict[str, str]], timeout: float = 0.0) -> None | str | int:
-        future = self._loop.create_future()
+        # A future the environment owns: the awaiting task is blocked, and time may advance up to the deadline.
+        future = self._environment_tasks.future() if self._environment_tasks else self._loop.create_future()
 
         if resource_op == ResourceOp.SEND:
             task = self._loop.create_task(resource.send(data, params))
         else:
             task = self._loop.create_task(resource.receive(params))
 
-        real_timeout = self._clock.current_time() + timeout
-        self._tasks[task.get_name()] = (future, task, resource, real_timeout)
+        deadline = self._clock.current_time() + timeout
+        self._tasks[task.get_name()] = (future, task, resource, deadline)
         task.add_done_callback(self._process_finished_tasks)
-        heappush(self._pending, real_timeout)
+        heappush(self._pending, deadline)
 
-        # Tasks that fail timeout are cancelled and end here anyway
         await future
-        # TODO: Exception not handled here!
         return future.result()
 
     def _process_finished_tasks(self, task: asyncio.Task):
         # Move task to finished
-        future_or_service, _, resource, timeout = self._tasks[task.get_name()]
-        heappush(self._finished, (timeout, Counter().get("resource"), future_or_service, task, resource))
+        future_or_service, _, resource, deadline = self._tasks[task.get_name()]
+        heappush(self._finished, (deadline, Counter().get("resource"), future_or_service, task, resource))
         del self._tasks[task.get_name()]
 
         if resource.persistence == ResourcePersistence.TRANSIENT:
             if isinstance(resource, ResourceImpl):
                 resource.close()
 
-    def pending(self) -> Tuple[bool, float]:
-        if not self._pending:
-            return False, 0.0
-        else:
-            return True, self._pending[0] - self._clock.current_time()
+        if self._environment_tasks:
+            self._environment_tasks.activity()
 
-    def collecting(self) -> bool:
-        return self._collecting != 0
+    # The run loop's view: an operation's timeout is its minimum duration. Its result
+    # is delivered no earlier than its deadline and no earlier than its completion; time doesn't move past the deadline
+    # while it is in flight.
+    def next_deadline(self) -> Optional[float]:
+        """The earliest deadline of an operation not yet delivered."""
+        return self._pending[0] if self._pending else None
+
+    def in_flight_deadline_reached(self, current_time: float) -> bool:
+        """Whether an operation still in flight has reached its deadline."""
+        return any(deadline <= current_time for _, _, _, deadline in self._tasks.values())
 
     def active(self) -> bool:
-        return self.pending()[0] or self.collecting() or self._async_ops_running != 0
+        """Whether an operation is in flight or waits for delivery."""
+        return bool(self._pending)
 
-    def finish_collecting(self, task: asyncio.Task) -> None:
-        self._collecting -= 1
+    def collect_at(self, current_time: float) -> int:
+        """Delivers the finished operations whose deadline has come."""
+        task_count = 0
 
-    # Set futures on all finished tasks
-    def collect_immediately(self) -> int:
-        if not self._finished:
-            return 0
+        while self._finished and self._finished[0][0] <= current_time:
+            deadline, _, future_or_service, task, resource = heappop(self._finished)
+            self._pending.remove(deadline)
+            task_count += 1
 
-        for timeout, _, future_or_service, task, resource in self._finished:
-            self._pending.remove(timeout)
             if isinstance(future_or_service, asyncio.Future):
                 if task.exception():
                     future_or_service.set_exception(task.exception())
                 else:
                     future_or_service.set_result(task.result())
-            else:
-                # This is handling the case when a service callback is not specified, because we don't care (SEND case)
-                if future_or_service:
-                    if not task.exception():
-                        status = Status(StatusOrigin.SYSTEM, StatusValue.SUCCESS)
-                        t: asyncio.Task = self._loop.create_task(future_or_service.process_message(ResourceMessage(resource.path, status, task.result())))
-                    else:
-                        status = Status(StatusOrigin.SYSTEM, StatusValue.ERROR)
-                        t: asyncio.Task = self._loop.create_task(future_or_service.process_message(ResourceMessage(resource.path, status, str(task.exception()))))
-                    t.add_done_callback(self.finish_collecting)
-                    self._collecting += 1
+            # A service to call back; without one (a send nobody cares about), the result is dropped.
+            elif future_or_service:
+                if not task.exception():
+                    status = Status(StatusOrigin.SYSTEM, StatusValue.SUCCESS)
+                    message = ResourceMessage(resource.path, status, task.result())
+                else:
+                    status = Status(StatusOrigin.SYSTEM, StatusValue.ERROR)
+                    message = ResourceMessage(resource.path, status, str(task.exception()))
+                if self._spawn:
+                    self._spawn(future_or_service.process_message(message))
+                else:
+                    self._loop.create_task(future_or_service.process_message(message))
 
-        # Reconstruct pending queue after reckless deletions
-        heapq.heapify(self._pending)
-
-        task_count = len(self._finished)
-        self._finished.clear()
-        return task_count
-
-    # Set futures on tasks that past timeout
-    def collect_at(self, current_time: float, ) -> int:
-        if not self._finished:
-            return 0
-
-        task_count = 0
-
-        timeout, _, _, _, _ = self._finished[0]
-        while current_time <= timeout:
-            self._pending.remove(timeout)
-            _, _, future_or_service, task, resource = heappop(self._finished)
-            task_count += 1
-            if isinstance(future_or_service, asyncio.Future):
-                future_or_service.set_result(task.result())
-            else:
-                if future_or_service:
-                    if not task.exception():
-                        status = Status(StatusOrigin.SYSTEM, StatusValue.SUCCESS)
-                        t: asyncio.Task = self._loop.create_task(future_or_service.process_message(ResourceMessage(resource.path, status, task.result())))
-                    else:
-                        status = Status(StatusOrigin.SYSTEM, StatusValue.ERROR)
-                        t: asyncio.Task = self._loop.create_task(future_or_service.process_message(ResourceMessage(resource.path, status, str(task.exception()))))
-                    t.add_done_callback(self.finish_collecting)
-                    self._collecting += 1
-
-            if not self._finished:
-                break
-
-            timeout, _, _, _, _ = self._finished[0]
-
-        # Reconstruct pending queue after reckless deletions
-        heapq.heapify(self._pending)
+        if task_count:
+            heapq.heapify(self._pending)
 
         return task_count

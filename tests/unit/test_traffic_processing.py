@@ -1,5 +1,5 @@
 """
-Traffic processors: active services that act on messages passing through their node (docs/notes/traffic_processors.md).
+Traffic processors: active services that act on messages passing through their node.
 
 - a `TrafficProcessor` gets every message it sees as a processor in `process_traffic`, with a `TrafficControl` valid for
   that call only: leaving its node, arriving at it (including messages addressed to the node), and forwarded through

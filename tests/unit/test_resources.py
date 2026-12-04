@@ -7,6 +7,7 @@ from typing import Tuple, Union, List
 from cyst.api.configuration import NodeConfig, ActiveServiceConfig, AccessLevel
 
 from cyst.api.environment.configuration import EnvironmentConfiguration
+from cyst.api.environment.control import EnvironmentState
 from cyst.api.environment.environment import Environment
 from cyst.api.environment.message import Message, MessageType, Resource, Request, Response, Status, StatusOrigin, StatusValue
 from cyst.api.environment.messaging import EnvironmentMessaging
@@ -133,6 +134,10 @@ class ResourceTests(unittest.TestCase):
 
         self.assertEqual(self._test_count, 5, "All synchronous test ran successfully")
 
+    def test_0001_resources_in_a_composite_action(self) -> None:
+        # A run of its own: run() after a finished run is refused. The flow fetches the file with a timeout of 3.
+        self._test_file.write_text("hello")
         self._attacker_control.execute_action("192.168.0.1", "", self._env.resources.action_store.get("dummy:action_1"))
-        self._env.control.run()
-        self.assertGreaterEqual(self._env.resources.clock.current_time(), 5.0, "Timeout for asynchronous operation was correctly applied.")
+        _, state = self._env.control.run()
+        self.assertEqual(state, EnvironmentState.FINISHED)
+        self.assertGreaterEqual(self._env.resources.clock.current_time(), 3.0, "Timeout for asynchronous operation was correctly applied.")

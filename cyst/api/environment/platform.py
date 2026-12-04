@@ -102,15 +102,26 @@ class Platform(ABC):
     @abstractmethod
     async def process(self, time_advance: float) -> bool:
         """
-        The main processing loop of the platform. Within this loop, the platform should process all messages that were
-        enqueued through the :class:`cyst.api.environment.messaging.EnvironmentMessaging` interface.
+        The main processing loop of the platform. The platform owns the time; the core calls this function repeatedly
+        and bounds how far the time may move.
 
-        :param time_advance: A hint to advance the time by the specified amount of time units. The platform is free to
-            ignore the parameter in real-time based systems. In simulated systems, where the time is under the control
-            of the platform the time should be advanced to prevent a deadlock.
+        In each call, the platform first starts processing everything of its own that is due at the current time: the
+        messages enqueued through the :class:`cyst.api.environment.messaging.EnvironmentMessaging` interface, and
+        timeouts.
+
+        Then, if none of its message processing is in progress, the platform may advance the time. The new time is the
+        earlier of two: the platform's own next event, and the current time plus `time_advance`. A finite
+        `time_advance` means that the core needs the time to stop there, e.g., because it has an event of its own then.
+        After advancing, the platform starts processing whatever is due at the new time.
+
+        A simulated-time platform jumps to the new time. A real-time platform waits for it instead, without blocking the
+        event loop.
+
+        :param time_advance: How far the time may advance: 0 means not at all (something in the core is in progress),
+            `math.inf` means as far as the platform's own next event (the core has none).
         :type time_advance: float
 
-        :return: True if there was a message to process, False otherwise.
+        :return: True if the platform has anything scheduled or in progress, False otherwise.
         """
 
     @property

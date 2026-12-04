@@ -1,5 +1,5 @@
 """
-Tests for extensible message metadata, docs/notes/metadata_extensions.md.
+Tests for extensible message metadata.
 
 Step 1:
 - the agent-facing view (`Metadata`): hidden extensions are write-only,
@@ -17,7 +17,7 @@ Step 3:
 - they write through the agent-level view, restricted to the declared extensions,
 - values written to an extension that already has one are combined by the extension's `merge`.
 
-Sealing (docs/notes/traffic_processors.md):
+Sealing:
 - metadata are sealed once a message is sent: after the providers, `Metadata.set` fails for requests and responses
   alike, wherever they were created, so that nobody on the path can change values, hidden ones included,
 - the platform and the core keep writing through `PlatformMetadata`; traffic processors write observable values through
