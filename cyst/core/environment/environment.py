@@ -16,7 +16,6 @@ else:
     from importlib.metadata import entry_points
 
 from heapq import heappush, heappop
-from time import localtime
 from typing import Tuple, List, Union, Optional, Any, Dict, Set, Callable
 from threading import Condition
 
@@ -66,9 +65,6 @@ from cyst.core.logic.metadata import MetadataExtensionRegistry, RegisteredMetada
 class _Environment(Environment, PlatformInterface):
 
     def __init__(self, platform: Optional[Union[str, PlatformSpecification]] = None, run_id: str = "") -> None:
-        self._time = 0
-        self._start_time = localtime()
-        self._message_queue: List[Tuple[int, int, Message]] = []
         self._executables: List[Tuple[float, int, Message, Optional[Service], Optional[Node]]] = []
         self._initialized = False
         self._state = EnvironmentState.CREATED
@@ -263,74 +259,6 @@ class _Environment(Environment, PlatformInterface):
         if self._stop is None or (not self._stop.terminal and stop.terminal):
             self._stop = stop
         self._tasks.activity()
-
-    def __getstate__(self) -> dict:
-        return {
-            # Simple values
-            "_time": self._time,
-            "_start_time": self._start_time,
-            "_initialized": self._initialized,
-            "_state": self._state,
-            "_run_id": self._run_id,
-
-            # Arrays
-            "_pause_on_response": self._pause_on_response,
-            "_pause_on_request": self._pause_on_request,
-
-            # Simple objects
-            "_runtime_configuration": self._runtime_configuration,
-
-            # Complex beasts
-            "_service_store": self._service_store,
-            "_environment_resources": self._environment_resources,
-            "_metadata_providers": self._metadata_providers,
-            "_general_configuration": self._general_configuration
-
-            # Ignored members
-            # Policy - is reinitialized, no need to serialize
-            # DataStore - stays the same across serializations
-            # Log - stays the same across serializations
-            # All interface implementations excluding the general configuration and environment resources
-        }
-
-    def __setstate__(self, state: dict) -> None:
-        self._time = state["_time"]
-        self._start_time = state["_start_time"]
-        self._initialized = state["_initialized"]
-        self._state = state["_state"]
-        self._run_id = state["_run_id"]
-
-        self._pause_on_response = state["_pause_on_response"]
-        self._pause_on_request = state["_pause_on_request"]
-
-        self._runtime_configuration = state["_runtime_configuration"]
-
-        self._service_store = state["_service_store"]
-        self._environment_resources = state["_environment_resources"]
-        self._metadata_providers = state["_metadata_providers"]
-        self._general_configuration = state["_general_configuration"]
-
-        self._environment_control = EnvironmentControlImpl(self)
-        self._environment_messaging = EnvironmentMessagingImpl(self)
-
-    # Replace the environment with the state of another environment. This is used for deserialization. It is explicit to
-    # avoid replacing of ephemeral stuff, such as data store connections or whatnot
-    def _replace(self, env: "_Environment"):
-        self._time = env._time
-        self._start_time = env._start_time
-        self._initialized = env._initialized
-        self._state = env._state
-        self._run_id = env._run_id
-
-        self._pause_on_response = env._pause_on_response
-        self._pause_on_request = env._pause_on_request
-
-        self._runtime_configuration = env._runtime_configuration
-
-        self._service_store = env._service_store
-        self._environment_resources = env._environment_resources
-        self._metadata_providers = env._metadata_providers
-        self._general_configuration = env._general_configuration
 
     # Runtime parameters can be passed via command-line, configuration file, or through environment variables
     # In case of multiple definitions of one parameter, the order is, from the most important to least:

@@ -72,10 +72,6 @@ class Network(Resolver):
         else:
             return self._conf.get_object_by_id(id, NodeImpl)
 
-    def reset(self) -> None:
-        # self._nodes_by_id.clear()
-        self._graph.clear()
-
     def resolve_ip(self, id: str, port: int) -> IPAddress:
         node = self.get_node_by_id(id)
         if not node:

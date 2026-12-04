@@ -6,8 +6,6 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import List, Union, Optional, Dict, Any, Type, Tuple, Callable
 
-import jsonpickle
-
 from cyst.api.configuration import AuthenticationTokenConfig
 from cyst.api.environment.configuration import GeneralConfiguration, ObjectType, ConfigurationObjectType
 from cyst.api.environment.messaging import EnvironmentMessaging
@@ -64,34 +62,6 @@ class Configurator:
         self._authentication_tokens: List[AuthenticationTokenConfig] = []
         self._access_schemes: List[AccessSchemeConfig] = []
         self._authorization_domains: List[AuthorizationDomainConfig] = []
-
-    def __getstate__(self):
-        result = self.__dict__
-        return result
-
-    def __setstate__(self, state):
-        self.__dict__.update(state)
-
-    def reset(self):
-        self._refs.clear()
-        self._obj_refs.clear()
-        self._connections.clear()
-        self._sessions.clear()
-        self._nodes.clear()
-        self._routers.clear()
-        self._active_services.clear()
-        self._passive_services.clear()
-        self._firewalls.clear()
-        self._interfaces.clear()
-        self._authorizations.clear()
-        self._data.clear()
-        self._volumes.clear()
-        self._mounts.clear()
-        self._exploits.clear()
-        self._authentication_providers.clear()
-        self._authentication_tokens.clear()
-        self._access_schemes.clear()
-        self._authorization_domains.clear()
 
     def get_object_by_id(self, id: str, object_type: Type[ObjectType]) -> ObjectType:
 

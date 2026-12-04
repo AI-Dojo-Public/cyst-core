@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import threading
-import uuid
 import time
 
 from typing import Tuple, TYPE_CHECKING
@@ -14,7 +13,6 @@ from cyst.api.environment.stats import Statistics
 from cyst.api.host.service import ServiceState
 
 from cyst.core.environment.run_loop import Stop, StopKind
-from cyst.core.environment.serialization import Serializer
 from cyst.core.environment.stats import StatisticsImpl
 
 if TYPE_CHECKING:
@@ -34,9 +32,6 @@ class EnvironmentControlImpl(EnvironmentControl):
 
     def commit(self) -> None:
         return _commit(self._env)
-
-    def reset(self, run_id: str = str(uuid.uuid4())) -> Tuple[bool, EnvironmentState]:
-        return _reset(self._env, run_id)
 
     def run(self) -> Tuple[bool, EnvironmentState]:
         return _run(self._env)
@@ -58,21 +53,6 @@ class EnvironmentControlImpl(EnvironmentControl):
 
     def remove_pause_on_response(self, id: str) -> None:
         return _remove_pause_on_response(self._env, id)
-
-    def snapshot_save(self) -> str:
-        return _snapshot_save(self._env)
-
-    def snapshot_load(self, state: str) -> None:
-        return _snapshot_load(self._env, state)
-
-    def transaction_start(self) -> Tuple[int, int, str]:
-        return _transaction_start(self._env)
-
-    def transaction_commit(self, transaction_id: int) -> Tuple[bool, str]:
-        return _transaction_commit(self._env, transaction_id)
-
-    def transaction_rollback(self, transaction_id: int) -> Tuple[bool, str]:
-        return _transaction_rollback(self._env, transaction_id)
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -107,21 +87,6 @@ def _init(self: _Environment) -> Tuple[bool, EnvironmentState]:
 
     return True, self._state
 
-
-def _reset(self: _Environment, run_id: str = str(uuid.uuid4())) -> Tuple[bool, EnvironmentState]:
-    if self._state != EnvironmentState.FINISHED and self._state != EnvironmentState.TERMINATED:
-        return False, self._state
-
-    self._network.reset()
-    self._time = 0
-    self._start_time = time.localtime()
-    self._message_queue.clear()
-    self._stop = None
-    self._fault = None
-    self._run_id = run_id
-    self._state = EnvironmentState.INIT
-
-    return True, self._state
 
 def _run(self: _Environment) -> Tuple[bool, EnvironmentState]:
     # Only from INIT, or from PAUSED to resume.
@@ -247,23 +212,3 @@ def _add_pause_on_response(self: _Environment, id: str) -> None:
 
 def _remove_pause_on_response(self: _Environment, id: str) -> None:
     self._pause_on_response = [x for x in self._pause_on_response if x != id]
-
-
-def _snapshot_save(self: _Environment) -> str:
-    return Serializer.serialize(self)
-
-
-def _snapshot_load(self: _Environment, state: str) -> None:
-    self._replace(Serializer.deserialize(state))
-
-
-def _transaction_start(self: _Environment) -> Tuple[int, int, str]:
-    return (0, 0, "")
-
-
-def _transaction_commit(self: _Environment, transaction_id: int) -> Tuple[bool, str]:
-    return (True, "")
-
-
-def _transaction_rollback(self: _Environment, transaction_id: int) -> Tuple[bool, str]:
-    return (True, "")

@@ -1,4 +1,3 @@
-import asyncio
 from typing import List, Optional, Tuple, Any, Dict
 
 from cyst.api.logic.action import Action, ActionDescription, ActionParameter,ActionParameterDomain, ActionParameterDomainType, ActionType
@@ -118,27 +117,6 @@ class ActionImpl(Action):
             self._parameters[p.name] = p
         self._components: List[Action] = []
 
-    def __getstate__(self) -> dict:
-        return {
-            "_type": self._type,
-            "_id": self._id,
-            "_description": self._description,
-            "_exploit": self._exploit,
-            "_parameters": self._parameters,
-            "_components": self._components
-        }
-
-    def __setstate__(self, state) -> None:
-        self._type = state["_type"]
-        self._id = state["_id"]
-        fragments = self._id.split(":")
-        self._namespace = fragments[0]
-        self._fragments = fragments[1:]
-        self._description = state["_description"]
-        self._exploit = state["_exploit"]
-        self._parameters = state["_parameters"]
-        self._components = state["_components"]
-
     @property
     def id(self) -> str:
         return self._id
@@ -197,44 +175,3 @@ class ActionImpl(Action):
 
     def copy(self):
         return ActionImpl(ActionDescription(self.id, self.type, self._description, list(self._parameters.values())))
-
-
-class CompositeAction:
-    def __init__(self):
-        self._future = None
-
-    def id(self):
-        return 1
-
-    def __await__(self):
-        return self.execute().__await__()
-
-    async def call_action(self, action_id: str):
-        pass
-
-    async def execute(self):
-        print("Doing some action")
-        await self._future
-        print("Action done")
-
-
-class ScanTheNet(CompositeAction):
-    async def execute(self):
-        result_set = []
-        for i in range(3):
-            result_set.append(await self.call_action("scan:the:machine"))
-        return result_set
-
-
-class CompositeActionManager:
-    def __init__(self):
-        self._loop = asyncio.new_event_loop()
-
-    def process_request(self, composite_action: CompositeAction):
-        future = self._loop.create_future()
-        composite_action.set_loop(self._loop)
-        composite_action.execute(future)
-
-
-    def process_response(self):
-        pass
