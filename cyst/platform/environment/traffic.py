@@ -80,13 +80,12 @@ def is_local(node: NodeImpl, ip: IPAddress) -> bool:
     return ip == IPAddress("127.0.0.1") or ip in node.ips
 
 
-async def process_traffic(platform: CYSTPlatform, node: NodeImpl, message: MessageImpl, point: Optional[TrafficPoint],
-                          traffic: bool = True, legacy: bool = True) -> Tuple[bool, float, bool]:
+async def process_traffic(platform: CYSTPlatform, node: NodeImpl, message: MessageImpl, point: TrafficPoint,
+                          legacy: bool = True) -> Tuple[bool, float, bool]:
     """
     Runs the traffic processors of a node on a message, in the order of their configuration.
 
     :param point: Where the message is, for TrafficProcessors.
-    :param traffic: Whether to call TrafficProcessors.
     :param legacy: Whether to call processors that aren't TrafficProcessors, through their process_message.
 
     :return: Whether the message continues, the processing delay, and whether a processor rewrote the message.
@@ -96,9 +95,6 @@ async def process_traffic(platform: CYSTPlatform, node: NodeImpl, message: Messa
 
     for processor in node.traffic_processors:
         if isinstance(processor, TrafficProcessor):
-            if not traffic:
-                continue
-
             control = TrafficControlImpl(message, point, processor, platform._infrastructure.tracking)
             # Watching for replies, so that a dropped message without one gets the drop response
             transit = message.transit

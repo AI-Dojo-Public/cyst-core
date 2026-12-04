@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import uuid
 
-from functools import partial
 from typing import TYPE_CHECKING, List, Union
 
 from netaddr import IPAddress, IPNetwork
@@ -14,7 +13,6 @@ from cyst.api.network.elements import Route, Interface, Port
 from cyst.api.network.firewall import FirewallPolicy, FirewallRule
 from cyst.api.network.node import Node
 
-from cyst.platform.environment.traffic import process_traffic
 from cyst.platform.host.service import ServiceImpl
 from cyst.platform.network.elements import InterfaceImpl, PortImpl
 from cyst.platform.network.node import NodeImpl
@@ -115,7 +113,7 @@ def _create_node(self: CYSTPlatform, id: str, ip: Union[str, IPAddress] = "", ma
 
 
 def _create_router(self: CYSTPlatform, id: str, messaging: EnvironmentMessaging) -> Node:
-    r = Router(id, messaging, partial(process_traffic, self))
+    r = Router(id)
     self._general_configuration.add_object(id, r)
     return r
 

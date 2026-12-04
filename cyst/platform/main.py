@@ -56,8 +56,10 @@ class CYSTPlatform(Platform, EnvironmentConfiguration, Clock):
         self._time = 0.0
         self._init_time = 0.0
 
+        # Messages departing from a node, and timeouts
         self._message_queue: List[Tuple[int, int, Message]] = []
-        self._execute_queue: List[Tuple[int, int, Message]] = []
+        # Messages arriving at a node (or leaving the node they were sent from)
+        self._arrival_queue: List[Tuple[int, int, Message]] = []
 
         self._messages_processing = 0
         self._message_storage = True
@@ -211,7 +213,7 @@ class CYSTPlatform(Platform, EnvironmentConfiguration, Clock):
         self._process_due()
 
         if time_advance > 0 and self._messages_processing == 0:
-            next_events = [queue[0][0] for queue in (self._message_queue, self._execute_queue) if queue]
+            next_events = [queue[0][0] for queue in (self._message_queue, self._arrival_queue) if queue]
             target = self._time + time_advance
             if next_events:
                 target = min(target, min(next_events))
@@ -232,7 +234,7 @@ class CYSTPlatform(Platform, EnvironmentConfiguration, Clock):
         if self._messages_processing > 0:
             await asyncio.sleep(0)
 
-        return bool(self._message_queue) or bool(self._execute_queue) or self._messages_processing > 0
+        return bool(self._message_queue) or bool(self._arrival_queue) or self._messages_processing > 0
 
     def _process_due(self) -> None:
         """Starts processing of every message and execution due at the current time."""
@@ -246,16 +248,16 @@ class CYSTPlatform(Platform, EnvironmentConfiguration, Clock):
                 timeout = TimeoutImpl.cast_from(message.cast_to(Timeout))  # type:ignore #MYPY: Probably an issue with mypy, requires creation of helper class
                 timeout.callback(message)
             else:
-                t: asyncio.Task = asyncio.get_running_loop().create_task(self._environment_messaging.message_hop(message))
+                t: asyncio.Task = asyncio.get_running_loop().create_task(self._environment_messaging.message_depart(message))
                 t.add_done_callback(self._finish_message_processing)
                 self._messages_processing += 1
 
-        tasks_to_execute = []
-        while self._execute_queue and self._execute_queue[0][0] <= self._time:
-            tasks_to_execute.append(heappop(self._execute_queue)[2])
+        arrivals = []
+        while self._arrival_queue and self._arrival_queue[0][0] <= self._time:
+            arrivals.append(heappop(self._arrival_queue)[2])
 
-        for task in tasks_to_execute:
-            t: asyncio.Task = asyncio.get_running_loop().create_task(self._environment_messaging.message_process(task))
+        for message in arrivals:
+            t: asyncio.Task = asyncio.get_running_loop().create_task(self._environment_messaging.message_arrive(message))
             t.add_done_callback(self._finish_message_processing)
             self._messages_processing += 1
 
