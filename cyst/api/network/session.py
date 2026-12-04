@@ -1,12 +1,30 @@
 from abc import abstractmethod, ABC
+from enum import Enum, auto
 from netaddr import IPAddress
 from typing import List, Optional, Tuple
 
 
+class SessionKind(Enum):
+    """
+    What kind of tunnel a session is. The kind decides what a message in the session looks like where the session ends:
+
+    :PROXY: The session's end terminates the tunnel and makes the connection onwards itself, as an SSH server
+        forwarding a port, a SOCKS proxy, or a shell running a command does. A message leaves the end from the end's
+        address and service; the destination sees the end, not the session's start.
+    :ROUTED: At the session's end, the message leaves the tunnel and is routed on, as a VPN gateway does. It keeps
+        the source it has inside the tunnel, unless something at the end changes it (e.g., a VPN gateway's traffic
+        processor giving it the peer's tunnel address).
+    """
+    PROXY = auto()
+    ROUTED = auto()
+
+
 class Session(ABC):
     """
-    A session represents a virtual connection between two nodes in the infrastructure. The session ignores the routing
-    limitations imposed by router configuration.
+    A session represents a virtual connection between two nodes in the infrastructure, i.e., a tunnel. The session
+    ignores the routing limitations imposed by router configuration. On its path, a message in the session carries the
+    session's addressing, from its start to its end; only at the end is the message's own addressing visible again.
+    Only a service on the session's start node can send messages through it.
     """
     @property
     @abstractmethod
@@ -75,4 +93,13 @@ class Session(ABC):
         Returns whether the session is enabled. Messages can't be send in disabled sessions.
 
         :rtype: bool
+        """
+
+    @property
+    @abstractmethod
+    def kind(self) -> SessionKind:
+        """
+        Returns the kind of the session: what a message in it looks like where the session ends.
+
+        :return: The kind of the session.
         """

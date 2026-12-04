@@ -6,7 +6,7 @@ from cyst.api.environment.configuration import NetworkConfiguration
 from cyst.api.environment.message import Message, MessageType
 from cyst.api.network.elements import Connection
 from cyst.api.network.node import Node
-from cyst.api.network.session import Session
+from cyst.api.network.session import Session, SessionKind
 
 from cyst.platform.environment.message import MessageImpl
 from cyst.platform.host.service import ServiceImpl
@@ -35,11 +35,14 @@ class NetworkConfigurationImpl(NetworkConfiguration):
 
     def create_session(self, owner: str, waypoints: List[Union[str, Node]], src_service: Optional[str] = None,
                        dst_service: Optional[str] = None, parent: Optional[Session] = None,
-                       defer: bool = False, reverse: bool = False, id: Optional[str] = None) -> Optional[Session]:
-        return _create_session(self._platform, owner, waypoints, src_service, dst_service, parent, defer, reverse, id)
+                       defer: bool = False, reverse: bool = False, id: Optional[str] = None,
+                       kind: SessionKind = SessionKind.PROXY) -> Optional[Session]:
+        return _create_session(self._platform, owner, waypoints, src_service, dst_service, parent, defer, reverse, id,
+                               kind)
 
-    def create_session_from_message(self, message: Message, reverse_direction: bool = False) -> Session:
-        return _create_session_from_message(self._platform, message, reverse_direction)
+    def create_session_from_message(self, message: Message, reverse_direction: bool = False,
+                                    kind: SessionKind = SessionKind.PROXY) -> Session:
+        return _create_session_from_message(self._platform, message, reverse_direction, kind)
 
     def append_session(self, original_session: Session, appended_session: Session) -> Session:
         return _append_session(self._platform, original_session, appended_session)
@@ -61,13 +64,14 @@ def _add_connection(self: CYSTPlatform, source: Node, target: Node, source_port_
 #       to service interface
 def _create_session(self: CYSTPlatform, owner: str, waypoints: List[Union[str, Node]], src_service: Optional[str] = None,
                     dst_service: Optional[str] = None, parent: Optional[Session] = None, defer: bool = False,
-                    reverse: bool = False, id: Optional[str] = None) -> Optional[Session]:
+                    reverse: bool = False, id: Optional[str] = None,
+                    kind: SessionKind = SessionKind.PROXY) -> Optional[Session]:
 
     if defer:
-        self._sessions_to_add.append((owner, waypoints, src_service, dst_service, parent, reverse, id))
+        self._sessions_to_add.append((owner, waypoints, src_service, dst_service, parent, reverse, id, kind))
         return None
     else:
-        session = self._network.create_session(owner, waypoints, src_service, dst_service, parent, reverse, id)
+        session = self._network.create_session(owner, waypoints, src_service, dst_service, parent, reverse, id, kind)
         if src_service or dst_service:
             if not src_service and dst_service:
                 raise RuntimeError("Both or neither services must be specified during session creation.")
@@ -97,14 +101,15 @@ def _append_session(self: CYSTPlatform, original_session: Session, appended_sess
     dst_service = appended._dst_service
 
     node = self._network.get_node_by_id(original.startpoint.id)
-    session = SessionImpl(original.owner, original, appended.path_id, src_service, dst_service)
+    session = SessionImpl(original.owner, original, appended.path_id, src_service, dst_service, kind=appended.kind)
 
     ServiceImpl.cast_from(node.services[src_service]).add_session(session)
 
     return session
 
 
-def _create_session_from_message(self: CYSTPlatform, message: Message, reverse_direction: bool = False) -> Session:
+def _create_session_from_message(self: CYSTPlatform, message: Message, reverse_direction: bool = False,
+                                  kind: SessionKind = SessionKind.PROXY) -> Session:
     message = MessageImpl.cast_from(message)
 
     if message.auth:
@@ -121,19 +126,21 @@ def _create_session_from_message(self: CYSTPlatform, message: Message, reverse_d
     if not path:
         return parent
 
-    # Source and destination services are taken from message and the session reference is inserted to both
+    # Source and destination services are taken from message and the session reference is inserted to both: the
+    # service that sent it, not the one it carries on the way (e.g., a proxy's), and the service where it arrived, after
+    # any rewrites on the way (e.g., a load balancer's).
     if message.type == MessageType.REQUEST:
-        src_service = message.src_service
+        src_service = message.intent.src_service
         dst_service = message.dst_service
     else:
         src_service = message.dst_service
-        dst_service = message.src_service
+        dst_service = message.intent.src_service
 
     if reverse_direction:
         path = [hop.swap() for hop in reversed(path)]
         src_service, dst_service = dst_service, src_service
 
-    session = SessionImpl(owner, parent, path, src_service, dst_service, self._network)
+    session = SessionImpl(owner, parent, path, src_service, dst_service, self._network, kind=kind)
 
     if parent:
         p = SessionImpl.cast_from(parent)

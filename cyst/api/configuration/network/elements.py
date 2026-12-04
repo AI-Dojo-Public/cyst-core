@@ -7,6 +7,7 @@ from serde import serialize, coerce
 from serde.compat import typename
 
 from cyst.api.configuration.configuration import ConfigItem
+from cyst.api.network.session import SessionKind
 
 
 @serialize(type_check=coerce)
@@ -161,12 +162,17 @@ class SessionConfig(ConfigItem):
         the reverse shell can be the only one that can be established. But, for example, the CYST simulation engine
         tries to construct the session in both ways to see if anything works, so this parameter may be inconsequential.
     :type reverse: bool
+
+    :param kind: What kind of tunnel the session is: whether its end forwards messages as itself (a proxy, the default),
+        or routes them on (a VPN).
+    :type kind: SessionKind
     """
     src_service: str
     dst_service: str
     # TODO: Session configuration does not enable chaining through parent-child relation. This may be wanted in some cases.
     waypoints: List[str]
     reverse: bool = False
+    kind: SessionKind = SessionKind.PROXY
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__session"
     id: str = ""

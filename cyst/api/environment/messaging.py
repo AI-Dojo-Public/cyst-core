@@ -6,7 +6,7 @@ from typing import Any, Optional, Union, Dict
 from cyst.api.environment.message import Message, Request, Response, Status, Signal, ComponentState
 from cyst.api.logic.action import Action
 from cyst.api.logic.access import Authorization, AuthenticationTarget, AuthenticationToken
-from cyst.api.network.session import Session
+from cyst.api.network.session import Session, SessionKind
 
 
 class EnvironmentMessaging(ABC):
@@ -132,7 +132,8 @@ class EnvironmentMessaging(ABC):
         """
 
     @abstractmethod
-    def open_session(self, request: Request, reverse_direction: bool = False) -> Session:
+    def open_session(self, request: Request, reverse_direction: bool = False,
+                     kind: SessionKind = SessionKind.PROXY) -> Session:
         """
         Opens a session to the source of the request. If the request already contains a session, it will append the
         session, unless the current node is an endpoint of that session. In that case, the same session is returned.
@@ -141,6 +142,9 @@ class EnvironmentMessaging(ABC):
         :type request: Request
         :param reverse_direction: Whether the direction of the shell is reversed or not.
         :type reverse_direction: bool
+        :param kind: What kind of tunnel the session is: whether its end forwards messages as itself (a proxy), or
+            routes them on (a VPN).
+        :type kind: SessionKind
 
         :return: A session to the request source.
         """

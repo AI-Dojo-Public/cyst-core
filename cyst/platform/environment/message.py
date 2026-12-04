@@ -236,9 +236,10 @@ class ResponseImpl(MessageImpl, Response):
                  auth: Optional[Union[Authorization, AuthenticationToken, AuthenticationTarget]] = None,
                  original_response: Optional[Response] = None, *, metadata: Metadata) -> None:
 
-        # A response goes from where its request is addressed to where it came from, as the request's addressing is at
-        # the point it has reached.
-        super(ResponseImpl, self).__init__(MessageType.RESPONSE, request.dst_ip, request.src_ip,
+        # A response goes from where its request is addressed to where it came from, by the request's own addressing
+        # at the point it has reached, under any layers of sessions.
+        answered = request.transit.inner if request.transit else request.intent
+        super(ResponseImpl, self).__init__(MessageType.RESPONSE, answered.dst_ip, answered.src_ip,
                                            session=session, auth=auth, force_id=request.id, metadata=metadata)
 
         self._status = status
@@ -248,13 +249,13 @@ class ResponseImpl(MessageImpl, Response):
         else:
             raise RuntimeError("Attempting to create a response from non-request Message")
         # Response switches the source and destination services
-        self._intent.src_service = request.dst_service
-        self._intent.dst_service = request.src_service
+        self._intent.src_service = answered.dst_service
+        self._intent.dst_service = answered.src_service
 
         # The response travels from where its request is. A request that never traveled, e.g., a composite action
         # resolved by the composite action manager, gives its response no travel either.
         if request.transit:
-            self._transit = Transit.for_response(self._intent, session, request.transit, request.intent)
+            self._transit = Transit.for_response(self._intent, request.transit, request.intent)
 
         # Its own copy of the platform-specific information, not the request's
         self._platform_specific = dict(request.platform_specific)

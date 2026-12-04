@@ -16,7 +16,7 @@ from cyst.api.environment.platform_interface import PlatformMetadata
 from cyst.api.logic.access import Authorization, AuthenticationTarget, AuthenticationToken
 from cyst.api.logic.action import Action, ActionType
 from cyst.api.network.node import Node
-from cyst.api.network.session import Session
+from cyst.api.network.session import Session, SessionKind
 from cyst.api.host.service import ActiveService
 
 from cyst.core.environment.run_loop import Stop, StopKind
@@ -52,8 +52,9 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
         return self._env.platform.messaging.create_signal(signal_origin, state, effect_origin, effect_message,
                                                           effect_description, effect_parameters)
 
-    def open_session(self, request: Request, reverse_direction: bool = False) -> Session:
-        return self._env.platform.messaging.open_session(request, reverse_direction)
+    def open_session(self, request: Request, reverse_direction: bool = False,
+                     kind: SessionKind = SessionKind.PROXY) -> Session:
+        return self._env.platform.messaging.open_session(request, reverse_direction, kind)
 
 
 # ----------------------------------------------------------------------------------------------------------------------

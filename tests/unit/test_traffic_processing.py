@@ -37,6 +37,7 @@ from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import ActiveService, ActiveServiceDescription, Service
 from cyst.api.logic.metadata import MetadataExtensionDescription, Visibility, FlowMetadata
+from cyst.api.network.session import SessionKind
 from cyst.api.network.traffic import TrafficProcessor, TrafficControl, TrafficPoint, TrafficOperation
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
@@ -697,11 +698,13 @@ class SessionTest(TrafficTestCase):
 
     def setUp(self) -> None:
         self.configure({"router": [probe("router")], "gw": [probe("gw")]})
+        # A VPN: the gateway routes what comes out of the tunnel on
         self._session = self._env.configuration.network.create_session("attacker", ["client", "router", "gw"],
-                                                                       src_service="attacker", dst_service="vpn")
+                                                                       src_service="attacker", dst_service="vpn",
+                                                                       kind=SessionKind.ROUTED)
 
     def test_0000_traffic_in_a_session_passes_the_processors(self):
-        # The session ends at the gateway, which isn't the destination and forwards the request to the backend.
+        # The session ends at the gateway, which isn't the destination and routes the request on to the backend.
         request = self.send(BACKEND_IP, "web", session=self._session)
 
         self.assertEqual(self.response().status.value, StatusValue.SUCCESS)

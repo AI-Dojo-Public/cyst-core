@@ -246,12 +246,10 @@ class Router(NodeImpl):
         port = self._local_ips.get(message.dst_ip, -1)
         # The target is linked to a router port
         if port != -1:
-            # It is in the same network, or the firewall allows crossing. The firewall evaluates the source of the
-            # message as it is on the wire now, i.e., including rewrites on the way and forwarding at the end of a
-            # session.
-            wire_src_ip = message.transit.wire_src_ip
-            if wire_src_ip in self._ports[port].net or \
-                    self._fw.evaluate(wire_src_ip, message.dst_ip, message.dst_service)[0]:
+            # It is in the same network, or the firewall allows crossing. The firewall evaluates the message as it is
+            # on the wire here: including rewrites on the way, and the addressing of a session it travels in.
+            if message.src_ip in self._ports[port].net or \
+                    self._fw.evaluate(message.src_ip, message.dst_ip, message.dst_service)[0]:
                 return self._passed(message, port), ""
             # It is, but in another network
             return None, "Host unreachable"

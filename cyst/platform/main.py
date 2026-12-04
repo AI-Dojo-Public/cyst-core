@@ -87,8 +87,9 @@ class CYSTPlatform(Platform, EnvironmentConfiguration, Clock):
             parent = session[4]
             reverse = session[5]
             id = session[6]
+            kind = session[7]
 
-            s: SessionImpl = SessionImpl.cast_from(self._network.create_session(owner, waypoints, src_service, dst_service, parent, reverse, id))
+            s: SessionImpl = SessionImpl.cast_from(self._network.create_session(owner, waypoints, src_service, dst_service, parent, reverse, id, kind))
 
             # Add sessions to services
             # If there is a dot in the service name, we assume it is a fully qualified name

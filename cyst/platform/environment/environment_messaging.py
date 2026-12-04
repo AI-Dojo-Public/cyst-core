@@ -12,7 +12,7 @@ from cyst.api.host.service import ServiceState
 from cyst.api.logic.access import Authorization, AuthenticationTarget, AuthenticationToken
 from cyst.api.logic.action import Action, ActionType
 from cyst.api.network.firewall import Firewall
-from cyst.api.network.session import Session
+from cyst.api.network.session import Session, SessionKind
 from cyst.api.network.traffic import TrafficPoint
 from cyst.api.utils.counter import Counter
 from cyst.api.utils.duration import msecs
@@ -70,8 +70,9 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
         return SignalImpl(signal_origin, state, effect_origin, effect_message, effect_description, effect_parameters,
                           metadata=metadata)
 
-    def open_session(self, request: Request, reverse_direction: bool = False) -> Session:
-        return _open_session(self._platform, request, reverse_direction)
+    def open_session(self, request: Request, reverse_direction: bool = False,
+                     kind: SessionKind = SessionKind.PROXY) -> Session:
+        return _open_session(self._platform, request, reverse_direction, kind)
 
     async def message_depart(self, message: Message) -> None:
         await _message_depart(self._platform, message)
@@ -82,8 +83,8 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
 # ----------------------------------------------------------------------------------------------------------------------
 # Free function implementations of the above class. It is being done this way to shut up the type checking and to
 # overcome python's limitation on having a class implemented in multiple files.
-def _open_session(self: CYSTPlatform, message: Message, reverse_direction: bool) -> Session:
-    return self._network_configuration.create_session_from_message(message, reverse_direction)
+def _open_session(self: CYSTPlatform, message: Message, reverse_direction: bool, kind: SessionKind) -> Session:
+    return self._network_configuration.create_session_from_message(message, reverse_direction, kind)
 
 
 def extract_metadata_action(action: Action, action_list: List[Action]):
@@ -110,9 +111,15 @@ def _send_message(self: CYSTPlatform, message: MessageImpl, delay: float = 0.0) 
             request_transit.replied = True
 
     if message.type == MessageType.REQUEST:
-        # The request travels from its sender's node, as the core recorded the sender
         requester = Requester.parse(message.platform_specific["caller_id"])
         message.src_service = requester.service_id
+
+        # Only a service on a session's start node can send through the session
+        if message.session and SessionImpl.cast_from(message.session).startpoint.id != requester.node_id:
+            _refuse(self, message, requester, "The session does not start at the sender's node", delay)
+            return
+
+        # The request travels from its sender's node, as the core recorded the sender
         message.set_transit(Transit.for_request(message.intent, Endpoint(requester.node_id, -1), message.session,
                                                 requester))
 
@@ -125,15 +132,14 @@ def _send_message(self: CYSTPlatform, message: MessageImpl, delay: float = 0.0) 
     source = self._network.get_node_by_id(transit.origin.id)
     # Find a next hop for messages without one
     if source and not transit.next_hop:
-        # New request with session should follow the session first
-        # Response should either follow newly established session, or route to session endpoint
+        # A request in a session follows the session; a response retraces its request's way
         if message.type == MessageType.REQUEST and message.session:
             transit.follow()
             message.fill_src_ip(transit.path[0].src.ip)
         elif message.type == MessageType.RESPONSE:
-            if message.session and transit.current == SessionImpl.cast_from(message.session).endpoint:
-                transit.enter_session()
-            transit.follow()
+            # A response to a request that never left its node has nothing to retrace
+            if transit.can_follow():
+                transit.follow()
         # Others go to a gateway
         else:
             target = message.dst_ip
@@ -160,10 +166,25 @@ def _send_message(self: CYSTPlatform, message: MessageImpl, delay: float = 0.0) 
     # The message starts at its node, leaving it
     _schedule_arrival(self, message, delay)
 
+
+def _refuse(self: CYSTPlatform, request: MessageImpl, requester: Requester, reason: str, delay: float) -> None:
+    """Answers a request that can't be sent, directly to its sender, without traffic."""
+    node = self._network.get_node_by_id(requester.node_id)
+    response = self._environment_messaging.create_response(request, Status(StatusOrigin.NETWORK, StatusValue.FAILURE),
+                                                           reason, session=request.session)
+    self._platform_interface.execute_task(response, node.services.get(requester.service_id), node, delay)
+
+
 # ----------------------------------------------------------------------------------------------------------------------
-# A message's travel is a series of visits to nodes. At each visit, the message arrives at the node (or is leaving the
-# node it was sent from), passes the node's traffic processors once, and is then delivered there, forwarded, or
-# dropped. Forwarding schedules its departure; departing takes it over the link to the next node, where it arrives.
+# A message's travel is a series of visits to nodes. At each visit, the node's traffic processors see the message as it
+# is on the node's network stack, once per point; then the message is delivered there, forwarded, or dropped.
+# Forwarding schedules its departure; departing takes it over the link to the next node, where it arrives.
+#
+# Sessions are tunnels. A request in a session enters one tunnel per session when it leaves its sender, and leaves
+# each at its session's end: the node's processors see the tunnel arriving, then, by the kind of the session, either
+# the request forwarded on (a routed tunnel, e.g., a VPN), or the request made anew from the node (a proxy, e.g., an
+# SSH server forwarding a port), unless it is for the node itself. A response walks its request's path back, and
+# enters the tunnels again where its request left them.
 #
 # Timing, as the platform's placeholder constants: a link costs at least LINK_TIME; a router forwarding a message
 # adds ROUTER_TIME; every node adds the delays of its traffic processors.
@@ -209,6 +230,37 @@ async def _message_depart(self: CYSTPlatform, message: Message) -> None:
     _schedule_arrival(self, message, max(LINK_TIME, delay))
 
 
+class _Visits:
+    """The visits of a message to one node: runs the node's traffic processors, and adds up their delays."""
+
+    def __init__(self, platform: CYSTPlatform, node: NodeImpl, message: MessageImpl) -> None:
+        self._platform = platform
+        self._node = node
+        self._message = message
+        self.delay = 0.0
+        # Whether the processors changed the message's addressing, or saw it addressed to the node
+        self.rewritten = False
+        self.incoming = False
+
+    def point(self) -> TrafficPoint:
+        """Where the message is, by the addressing it carries here."""
+        return TrafficPoint.INCOMING if is_local(self._node, self._message.dst_ip) else TrafficPoint.FORWARDED
+
+    async def run(self, point: TrafficPoint) -> bool:
+        """:return: Whether the message continues."""
+        message = self._message
+        # Old-style processors (process_message) see requests at every point, and responses except where they start.
+        # Until the firewall becomes a TrafficProcessor.
+        legacy = message.type == MessageType.REQUEST or point != TrafficPoint.OUTGOING
+        self._platform._message_log.debug(f"A {message.type.name.lower()} at a node {self._node.id} "
+                                          f"({point.name.lower()}). {message}")
+        result, delay, rewritten = await process_traffic(self._platform, self._node, message, point, legacy=legacy)
+        self.delay += delay
+        self.rewritten |= rewritten
+        self.incoming |= point == TrafficPoint.INCOMING
+        return result
+
+
 async def _message_arrive(self: CYSTPlatform, message: Message) -> None:
     """
     The message is at a node: arriving there, or leaving the node it was sent from. It passes the node's traffic
@@ -217,98 +269,159 @@ async def _message_arrive(self: CYSTPlatform, message: Message) -> None:
     message = MessageImpl.cast_from(message)
     transit = message.transit
     node: NodeImpl = self._network.get_node_by_id(transit.current.id)
-    is_router = node.type == "Router"
-    message_type = str(message.type.name).lower()
+    visits = _Visits(self, node, message)
 
-    # 1. Where the message is for this node
-    session_end = _session_end(node, message)
     if not transit.sent:
-        point = TrafficPoint.OUTGOING
-    elif transit.in_session:
-        # In its session, a message passes, even through the node it is addressed to: the session decides its path.
-        point = TrafficPoint.FORWARDED
-    elif is_local(node, message.dst_ip):
-        point = TrafficPoint.INCOMING
-    else:
-        point = TrafficPoint.FORWARDED
-    # Forwarded because its session decides its path: in the session, or leaving it at its end
-    session_forwarded = point == TrafficPoint.FORWARDED and (transit.in_session or session_end)
+        if not await _leave(self, node, message, visits):
+            return
+        transit.mark_sent()
+        if not transit.next_hop:
+            # A response to a request that never left the node: it is where it goes
+            await _resolve_response(self, node, message, visits)
+            return
+        self._message_log.debug(f"Sending a message: {str(message)}")
+        _schedule_departure(self, message, visits.delay)
+        return
 
-    self._message_log.debug(f"A {message_type} at a node {node.id} ({point.name.lower()}). {message}")
+    point = visits.point()
 
     # A router decreases the TTL of a message it forwards, before anything else
-    if is_router and point == TrafficPoint.FORWARDED and transit.decrease_ttl() == 0:
+    if node.type == "Router" and point == TrafficPoint.FORWARDED and transit.decrease_ttl() == 0:
         _reply_from_network(self, message, "TTL expired", ROUTER_TIME)
         return
 
-    # On the wire, a request forwarded at the end of its session leaves from the node's own address, as from a pivot.
-    # The receiver still sees the session's originator as the source.
-    if message.type == MessageType.REQUEST and point == TrafficPoint.FORWARDED and session_end and \
-            not transit.in_session:
-        _, port = node.gateway(message.dst_ip)
-        transit.set_wire_src_ip(node.interfaces[port].ip)
-
-    # 2. The node's traffic processors. Old-style ones (process_message) see requests at every node, and responses
-    #    except where they start and where their session decides their path through an ordinary node, as before the
-    #    processors were unified. Until the firewall becomes a TrafficProcessor.
-    if point == TrafficPoint.OUTGOING:
-        legacy = message.type == MessageType.REQUEST
-    else:
-        legacy = message.type == MessageType.REQUEST or is_router or not session_forwarded
-    result, delay, rewritten = await process_traffic(self, node, message, point, legacy=legacy)
-    if not result:
+    if not await visits.run(point):
         return
 
-    # 3. Resolution, by where the message goes after the processors: they may have changed it, e.g., a load balancer
-    #    rewriting the destination of a request addressed to it.
-    if point == TrafficPoint.OUTGOING:
-        # The first hop was chosen when the message was sent
-        self._message_log.debug(f"Sending a message: {str(message)}")
-        transit.mark_sent()
-        _schedule_departure(self, message, delay)
-    elif not transit.in_session and is_local(node, message.dst_ip):
-        _deliver(self, node, message, delay)
+    # The message leaves the tunnels ending here
+    left_tunnel = False
+    while transit.tunnel_ends_here():
+        layer = transit.leave_tunnel()
+        left_tunnel = True
+        if layer.kind == SessionKind.ROUTED:
+            # Out of a routed tunnel, the message is on the node's network stack, and is routed from there
+            if not await visits.run(visits.point()):
+                return
+        elif message.type == MessageType.REQUEST and (transit.in_tunnel or not is_local(node, message.dst_ip)):
+            # The end of a proxy makes the request anew, from itself
+            if not await _proxy(self, node, message, layer.session, visits):
+                return
+            _schedule_departure(self, message, visits.delay)
+            return
+
+    if message.type == MessageType.REQUEST:
+        await _resolve_request(self, node, message, visits, left_tunnel)
     else:
-        if is_router:
-            delay += ROUTER_TIME
-        # A message the processors sent away from the node is forwarded, as one they rewrote
-        rewritten = rewritten or point == TrafficPoint.INCOMING
-        chosen, failure = _choose_next_hop(self, node, message, session_end, rewritten)
-        if chosen:
-            _schedule_departure(self, message, delay)
-        elif failure:
-            _reply_from_network(self, message, failure, delay)
-        else:
-            self._message_log.debug(f"Dropping an unresolved {message_type} on a node {node.id}. {message}")
-            send_drop_response(self, message, delay)
+        await _resolve_response(self, node, message, visits)
 
 
-def _session_end(node: NodeImpl, message: MessageImpl) -> bool:
-    """Whether the node is an end of the message's session."""
-    if not message.session:
-        return False
-    session = SessionImpl.cast_from(message.session)
-    return node.id in (session.endpoint.id, session.startpoint.id)
-
-
-def _choose_next_hop(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, session_end: bool,
-                     rewritten: bool) -> Tuple[bool, Optional[str]]:
+async def _leave(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, visits: _Visits) -> bool:
     """
-    Chooses the next hop of a message forwarded by the node:
+    The message leaves the node it was sent from. A request in a session enters the session's tunnels; before it
+    enters a routed tunnel, it passes the node's network stack. A response created where its request left tunnels (at
+    a session's end) enters them again, undoing the exits in the reverse order.
 
-    - a message in its session follows the session; a response follows its request's way back,
+    :return: Whether the message continues.
+    """
+    transit = message.transit
+    if message.type == MessageType.REQUEST:
+        for layer in transit.session_tunnels():
+            if layer.kind == SessionKind.ROUTED and not await visits.run(TrafficPoint.OUTGOING):
+                return False
+            transit.enter_tunnel(layer)
+        return await visits.run(TrafficPoint.OUTGOING)
+
+    tunnel_exits = transit.tunnel_exits_to_undo()
+    if not tunnel_exits:
+        return await visits.run(TrafficPoint.OUTGOING)
+    # The application's answer at the end of a proxy enters the tunnel right away; at a routed tunnel's end, it passes
+    # the node's network stack first
+    if tunnel_exits[0].layer.kind == SessionKind.ROUTED and not await visits.run(TrafficPoint.OUTGOING):
+        return False
+    for tunnel_exit in tunnel_exits:
+        transit.undo_tunnel_exit(tunnel_exit)
+    return await visits.run(TrafficPoint.OUTGOING)
+
+
+async def _proxy(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, session: SessionImpl,
+                 visits: _Visits) -> bool:
+    """
+    The end of a proxy session makes the request that left the tunnel anew: from the node's address and the session's
+    service at the end, through the node's interface towards the next hop.
+
+    :return: Whether the message continues.
+    """
+    transit = message.transit
+    if transit.in_tunnel:
+        transit.follow()
+    else:
+        _route_by_gateway(self, node, message)
+    transit.forward_as(transit.path[-1].src.ip, session.dst_service)
+    return await visits.run(TrafficPoint.OUTGOING)
+
+
+async def _resolve_request(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, visits: _Visits,
+                           left_tunnel: bool) -> None:
+    """Delivers a request addressed to the node, or forwards it, by where it goes after the processors."""
+    transit = message.transit
+    if not transit.in_tunnel and is_local(node, message.dst_ip):
+        _deliver(self, node, message, visits.delay)
+        return
+
+    delay = visits.delay + (ROUTER_TIME if node.type == "Router" else 0)
+    # A request a node may route on: out of a tunnel here, or sent away from the node by its processors
+    routable = left_tunnel or visits.rewritten or visits.incoming
+    chosen, failure = _choose_next_hop(self, node, message, routable)
+    if chosen:
+        _schedule_departure(self, message, delay)
+    elif failure:
+        _reply_from_network(self, message, failure, delay)
+    else:
+        self._message_log.debug(f"Dropping an unresolved request on a node {node.id}. {message}")
+        send_drop_response(self, message, delay)
+
+
+async def _resolve_response(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, visits: _Visits) -> None:
+    """
+    Delivers a response that has walked its request's path back, or sends it on along that path, entering the tunnels
+    again where its request left them.
+    """
+    transit = message.transit
+    if not transit.can_follow():
+        if is_local(node, message.dst_ip):
+            _deliver(self, node, message, visits.delay)
+        else:
+            self._message_log.debug(f"Dropping an unresolved response on a node {node.id}. {message}")
+            send_drop_response(self, message, visits.delay)
+        return
+
+    tunnel_exits = transit.tunnel_exits_to_undo()
+    if tunnel_exits:
+        for tunnel_exit in tunnel_exits:
+            transit.undo_tunnel_exit(tunnel_exit)
+        if not await visits.run(TrafficPoint.OUTGOING):
+            return
+
+    transit.follow()
+    _schedule_departure(self, message, visits.delay + (ROUTER_TIME if node.type == "Router" else 0))
+
+
+def _choose_next_hop(self: CYSTPlatform, node: NodeImpl, message: MessageImpl,
+                     routable: bool) -> Tuple[bool, Optional[str]]:
+    """
+    Chooses the next hop of a request forwarded by the node:
+
+    - a request in a tunnel follows its session,
     - a router routes a request by its routing table,
-    - another node routes a request by its gateway, when the request leaves its session here, or when the node's traffic
-      processors changed where it goes. Otherwise, the request isn't the node's to forward.
+    - another node routes a request by its gateway, when the request left a tunnel here, or when the node's traffic
+      processors sent it away from the node. Otherwise, the request isn't the node's to forward.
 
     :return: Whether the next hop is chosen, and if not, the failure to reply with. No failure means that nobody
-        resolves the message.
+        resolves the request.
     """
     transit = message.transit
 
-    if transit.in_session or message.type == MessageType.RESPONSE:
-        if not transit.can_follow():
-            return False, None
+    if transit.in_tunnel:
         transit.follow()
         return True, None
 
@@ -320,7 +433,7 @@ def _choose_next_hop(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, s
         transit.route(Endpoint(router.id, port, router.interfaces[port].ip), router.interfaces[port].endpoint)
         return True, None
 
-    if session_end or rewritten:
+    if routable:
         _route_by_gateway(self, node, message)
         return True, None
 

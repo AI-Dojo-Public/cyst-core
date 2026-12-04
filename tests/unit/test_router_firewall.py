@@ -4,9 +4,8 @@ The router's firewall and the source address of messages.
 - the router's firewall evaluates the source address of the message as it is on the wire, i.e., `message.src_ip`,
   including a rewrite by a traffic processor, not the address of the message's first hop,
 - traffic within one subnet passes the router without the firewall; between subnets, the firewall decides,
-- on the wire, a message forwarded at the end of a session leaves from the address of the session end's outgoing
-  interface, as from a pivot, and the router's firewall evaluates that address. The receiver still sees the session's
-  originator as the source; changing that is part of the message-handling cleanup.
+- a message forwarded at the end of a (proxy) session leaves from the address of the session end's outgoing interface,
+  as from a pivot: the router's firewall evaluates that address, and the receiver sees it as the source.
 """
 import unittest
 from typing import Any, Dict, List, Optional, Tuple
@@ -230,6 +229,7 @@ class SessionEndTest(RouterFirewallTestCase):
         self.assertPassed(response)
         self.assertEqual((response.src_ip, response.src_service), (SERVER_IP, "web"))
         self.assertEqual(response.dst_ip, CLIENT_IP)
+        self.assertEqual(self.server_saw(), [PIVOT_IP])
 
     def test_0001_rule_for_the_session_start_does_not_apply(self):
         self.configure([allow("10.0.0.2/32", "10.0.2.0/24")])

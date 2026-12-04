@@ -524,4 +524,5 @@ class Configurator:
                                                                 parent=None,
                                                                 defer=True,
                                                                 reverse=session_cfg.reverse,
-                                                                id=session_cfg.id)
+                                                                id=session_cfg.id,
+                                                                kind=session_cfg.kind)

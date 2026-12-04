@@ -11,7 +11,7 @@ from cyst.api.network.node import Node
 from cyst.platform.network.elements import Connection, ConnectionImpl, Hop, Endpoint, Resolver, InterfaceImpl
 from cyst.platform.network.router import Router
 from cyst.platform.network.node import NodeImpl
-from cyst.platform.network.session import Session, SessionImpl
+from cyst.platform.network.session import Session, SessionImpl, SessionKind
 
 
 # TODO: The network is largely useless after moving the object store into configuration. I should probably think about
@@ -87,7 +87,8 @@ class Network(Resolver):
     # TODO: If one direction fails, session should try constructing itself in reverse order and then restructure hops
     #       so that the origin is always at the first waypoint.
     def create_session(self, owner: str, waypoints: List[Union[str, Node]], src_service: Optional[str],
-                        dst_service: Optional[str], parent: Optional[Session], reverse: bool, id: Optional[str]) -> Session:
+                        dst_service: Optional[str], parent: Optional[Session], reverse: bool, id: Optional[str],
+                       kind: SessionKind = SessionKind.PROXY) -> Session:
         path: List[Hop] = []
         source: NodeImpl
         session_reversed = False
@@ -206,4 +207,4 @@ class Network(Resolver):
             for i in range(0, len(path)):
                 path[i] = path[i].swap()
 
-        return SessionImpl(owner, parent, path, src_service, dst_service, self, id)  # MYPY: Services can be None, they are optional
+        return SessionImpl(owner, parent, path, src_service, dst_service, self, id, kind)  # MYPY: Services can be None, they are optional
