@@ -103,7 +103,7 @@ def extract_metadata_action(action: Action, action_list: List[Action]):
 def _send_message(self: CYSTPlatform, message: MessageImpl, delay: float = 0.0) -> None:
     # Shortcut for timeout
     if message.type == MessageType.TIMEOUT:
-        heappush(self._message_queue, (self._time + delay, Counter().get("msg"), message))
+        heappush(self._message_queue, (self._clock.current_time() + delay, Counter().get("msg"), message))
         return
 
     # Messages the platform creates and sends itself, e.g., error responses, don't pass the core's sending.
@@ -196,11 +196,11 @@ ROUTER_TIME = msecs(20).to_float()
 
 
 def _schedule_departure(self: CYSTPlatform, message: MessageImpl, delay: float) -> None:
-    heappush(self._message_queue, (self._time + delay, Counter().get("msg"), message))
+    heappush(self._message_queue, (self._clock.current_time() + delay, Counter().get("msg"), message))
 
 
 def _schedule_arrival(self: CYSTPlatform, message: MessageImpl, delay: float) -> None:
-    heappush(self._arrival_queue, (self._time + delay, Counter().get("msg"), message))
+    heappush(self._arrival_queue, (self._clock.current_time() + delay, Counter().get("msg"), message))
 
 
 async def _message_depart(self: CYSTPlatform, message: Message) -> None:

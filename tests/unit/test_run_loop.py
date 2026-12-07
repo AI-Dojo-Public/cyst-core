@@ -320,6 +320,17 @@ class TimeTest(RunLoopTestCase):
         self.assertEqual(response.content, [StatusValue.SUCCESS, StatusValue.SUCCESS])
         self.assertGreaterEqual(self.flow_model.completed_at, 3.0)
 
+    def test_0004_a_fractional_timeout_fires_at_its_time(self):
+        fired: List[float] = []
+
+        async def run(s: Scripted):
+            s.res.clock.timeout(lambda m: (fired.append(s.now()), (True, 0))[1], 0.5)
+
+        self.configure(agent={"run": run})
+        self._env.control.run()
+
+        self.assertEqual(fired, [0.5])
+
 
 class ExternalResourceTimeTest(RunLoopTestCase):
 

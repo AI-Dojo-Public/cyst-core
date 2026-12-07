@@ -1,11 +1,8 @@
 import logging
 import asyncio
-import math
-import time
 
-from datetime import datetime
 from heapq import heappop
-from typing import List, Tuple, Union, Optional, Any, Callable, Dict
+from typing import List, Tuple, Union, Optional, Dict
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.environment.clock import Clock
@@ -24,6 +21,7 @@ from cyst.api.network.node import Node
 from cyst.api.network.session import Session
 
 from cyst.platform.host.service import Service, ServiceImpl
+from cyst.platform.environment.clock import PlatformClock
 from cyst.platform.environment.configuration_access import AccessConfigurationImpl
 from cyst.platform.environment.configuration_data import DataConfigurationImpl
 from cyst.platform.environment.configuration_general import GeneralConfigurationImpl
@@ -37,7 +35,7 @@ from cyst.platform.network.network import Network
 from cyst.platform.network.session import SessionImpl
 
 
-class CYSTPlatform(Platform, EnvironmentConfiguration, Clock):
+class CYSTPlatform(Platform, EnvironmentConfiguration):
     def __init__(self, platform_interface: PlatformInterface, general_configuration: GeneralConfiguration,
                  resources: EnvironmentResources, action_configuration: ActionConfiguration,
                  exploit_configuration: ExploitConfiguration, infrastructure: EnvironmentInfrastructure,
@@ -49,12 +47,10 @@ class CYSTPlatform(Platform, EnvironmentConfiguration, Clock):
         self._physical_configuration = physical_configuration
         self._infrastructure = infrastructure
         self._platform_type = platform_type
-        self._real_time_wait_factor = 0.1
 
         self._message_log = logging.getLogger("messaging")
 
-        self._time = 0.0
-        self._init_time = 0.0
+        self._clock = PlatformClock(self, platform_type)
 
         # Messages departing from a node, and timeouts
         self._message_queue: List[Tuple[int, int, Message]] = []
@@ -112,7 +108,7 @@ class CYSTPlatform(Platform, EnvironmentConfiguration, Clock):
             src_service.sessions[s.id] = s
             dst_service.sessions[s.id] = s
 
-        self._init_time = time.time()
+        self._clock.start()
         return True
 
     def terminate(self) -> bool:
@@ -172,27 +168,7 @@ class CYSTPlatform(Platform, EnvironmentConfiguration, Clock):
 
     @property
     def clock(self) -> Clock:
-        return self
-
-    # ------------------------------------------------------------------------------------------------------------------
-    # Clock interface
-    def current_time(self) -> float:
-        if self._platform_type == PlatformType.REAL_TIME:
-            self._time = time.time()
-
-        return self._time
-
-    def real_time(self) -> datetime:
-        if self._platform_type == PlatformType.REAL_TIME:
-            self._time = time.time()
-            return datetime.fromtimestamp(self._time)
-        else:
-            return datetime.fromtimestamp(self._init_time + self._time)
-
-    def timeout(self, callback: Union[ActiveService, Callable[[Timeout], None]], delay: float, parameter: Any = None) -> None:
-        timeout = TimeoutImpl(callback, self.current_time(), delay, parameter,
-                              metadata=self._platform_interface.create_metadata())
-        self._environment_messaging.send_message(timeout, int(delay))
+        return self._clock
 
     # ------------------------------------------------------------------------------------------------------------------
     def _finish_message_processing(self, task: asyncio.Task):
@@ -211,28 +187,16 @@ class CYSTPlatform(Platform, EnvironmentConfiguration, Clock):
     async def process(self, time_advance: float) -> bool:
         # Everything due now is processed; then, if none of its message processing is in progress, the platform may
         # advance time by at most time_advance (0: not at all) to its next event.
-        if self._platform_type == PlatformType.REAL_TIME:
-            self._time = time.time()
-
         self._process_due()
 
         if time_advance > 0 and self._messages_processing == 0:
             next_events = [queue[0][0] for queue in (self._message_queue, self._arrival_queue) if queue]
-            target = self._time + time_advance
+            target = self._clock.current_time() + time_advance
             if next_events:
                 target = min(target, min(next_events))
 
-            if self._platform_type == PlatformType.SIMULATED_TIME:
-                if target != math.inf and target > self._time:
-                    self._time = target
-                    self._process_due()
-            else:
-                # Real time runs by itself: wait, without blocking the event loop, at most the wait factor.
-                wait = min(target - self._time, self._real_time_wait_factor)
-                if wait > 0:
-                    await asyncio.sleep(wait)
-                self._time = time.time()
-                self._process_due()
+            await self._clock.advance(target)
+            self._process_due()
 
         # Yield processing to the event loop if there are messages being processed
         if self._messages_processing > 0:
@@ -242,8 +206,9 @@ class CYSTPlatform(Platform, EnvironmentConfiguration, Clock):
 
     def _process_due(self) -> None:
         """Starts processing of every message and execution due at the current time."""
+        now = self._clock.current_time()
         messages_to_process = []
-        while self._message_queue and self._message_queue[0][0] <= self._time:
+        while self._message_queue and self._message_queue[0][0] <= now:
             messages_to_process.append(heappop(self._message_queue)[2])
 
         for message in messages_to_process:
@@ -261,7 +226,7 @@ class CYSTPlatform(Platform, EnvironmentConfiguration, Clock):
                 self._messages_processing += 1
 
         arrivals = []
-        while self._arrival_queue and self._arrival_queue[0][0] <= self._time:
+        while self._arrival_queue and self._arrival_queue[0][0] <= now:
             arrivals.append(heappop(self._arrival_queue)[2])
 
         for message in arrivals:
