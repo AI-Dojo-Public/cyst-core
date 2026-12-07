@@ -3,7 +3,7 @@ from typing import List, Union, Optional, Tuple, Dict
 
 from cyst.api.host.service import Service, ActiveService
 from cyst.api.network.node import Node
-from cyst.api.network.elements import Interface
+from cyst.api.network.elements import Interface, Route
 
 from cyst.platform.network.elements import InterfaceImpl
 from cyst.platform.host.service import ServiceImpl
@@ -20,6 +20,8 @@ class NodeImpl(Node):
             self._interfaces.append(InterfaceImpl(ip, mask))
         self._shell = shell
         self._traffic_processors: List[ActiveService] = []
+        # Static routes, in the order they are tried: by metric, then the longest prefix
+        self._routes: List[Route] = []
         self.mounts: List = []
 
     @property
@@ -105,6 +107,13 @@ class NodeImpl(Node):
 
     def add_traffic_processor(self, value: ActiveService) -> None:
         self._traffic_processors.append(value)
+
+    def add_route(self, route: Route) -> None:
+        self._routes.append(route)
+        self._routes.sort()
+
+    def list_routes(self) -> List[Route]:
+        return self._routes
 
     @property
     def traffic_processors(self) -> List[ActiveService]:

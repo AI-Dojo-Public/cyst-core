@@ -23,7 +23,7 @@ from cyst.platform.environment.transit import Requester, Transit
 from cyst.platform.environment.traffic import process_traffic, is_local
 from cyst.platform.host.service import ServiceImpl
 # from cyst.platform.logic.action import ActionImpl
-from cyst.platform.network.elements import Endpoint, InterfaceImpl
+from cyst.platform.network.elements import Endpoint
 from cyst.platform.network.node import NodeImpl
 from cyst.platform.network.router import Router
 from cyst.platform.network.session import SessionImpl
@@ -151,7 +151,7 @@ def _send_message(self: CYSTPlatform, message: MessageImpl, delay: Duration = se
             # A response to a request that never left its node has nothing to retrace
             if transit.can_follow():
                 transit.follow()
-        # Others go to a gateway
+        # Others are routed by the sender's node
         else:
             target = message.dst_ip
             localhost = IPAddress("127.0.0.1")
@@ -162,17 +162,16 @@ def _send_message(self: CYSTPlatform, message: MessageImpl, delay: Duration = se
                 transit.route(Endpoint(transit.origin.id, 0, localhost), Endpoint(transit.origin.id, 0, localhost))
 
             else:
-                gateway, port = source.gateway(target)
-                if not gateway:
-                    raise Exception("Could not send a message, no gateway to route it through.")
+                hop, failure = self._network.next_hop(source, target)
+                if not hop:
+                    fail_at_sender(self, message, Status(StatusOrigin.NETWORK, StatusValue.FAILURE), failure, delay)
+                    return
 
-                iface = InterfaceImpl.cast_from(source.interfaces[port])
-                message.fill_src_ip(iface.ip)
-
-                transit.set_origin(Endpoint(source.id, port, iface.ip))
+                message.fill_src_ip(hop.src.ip)
+                transit.set_origin(hop.src)
 
                 # First sending is specific, because the current value is set to origin
-                transit.route(transit.origin, iface.endpoint)
+                transit.route(hop.src, hop.dst)
 
     # The message starts at its node, leaving it
     _schedule_arrival(self, message, delay)
@@ -367,7 +366,10 @@ async def _proxy(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, sessi
     if transit.in_tunnel:
         transit.follow()
     else:
-        _route_by_gateway(self, node, message)
+        failure = _route(self, node, message)
+        if failure:
+            reply(self, message, Status(StatusOrigin.NETWORK, StatusValue.FAILURE), failure, visits.delay)
+            return False
     transit.forward_as(transit.path[-1].src.ip, session.dst_service)
     return await visits.run(TrafficPoint.OUTGOING)
 
@@ -431,9 +433,9 @@ def _choose_next_hop(self: CYSTPlatform, node: NodeImpl, message: MessageImpl,
     Chooses the next hop of a request forwarded by the node:
 
     - a request in a tunnel follows its session,
-    - a router routes a request by its routing table,
-    - another node routes a request by its gateway, when the request left a tunnel here, or when the node's traffic
-      processors sent it away from the node. Otherwise, the request isn't the node's to forward.
+    - a router routes a request (Router.route),
+    - another node routes a request (Network.next_hop), when the request left a tunnel here, or when the node's
+      traffic processors sent it away from the node. Otherwise, the request isn't the node's to forward.
 
     :return: Whether the next hop is chosen, and if not, the failure to reply with. No failure means that nobody
         resolves the request.
@@ -445,27 +447,29 @@ def _choose_next_hop(self: CYSTPlatform, node: NodeImpl, message: MessageImpl,
         return True, None
 
     if node.type == "Router":
-        router = Router.cast_from(node)
-        port, failure = router.route(message)
-        if failure:
+        hop, failure = Router.cast_from(node).route(message, self._network)
+        if not hop:
             return False, failure
-        transit.route(Endpoint(router.id, port, router.interfaces[port].ip), router.interfaces[port].endpoint)
+        transit.route(hop.src, hop.dst)
         return True, None
 
     if routable:
-        _route_by_gateway(self, node, message)
-        return True, None
+        failure = _route(self, node, message)
+        return not failure, failure or None
 
     return False, None
 
 
-def _route_by_gateway(self: CYSTPlatform, node: NodeImpl, message: MessageImpl) -> None:
-    gateway, port = node.gateway(message.dst_ip)
-    dest_node_endpoint = node.interfaces[port].endpoint
-    dest_node = self._network.get_node_by_id(dest_node_endpoint.id)
-    dest_node_ip = dest_node.interfaces[dest_node_endpoint.port].ip
-    message.transit.route(Endpoint(node.id, port, node.interfaces[port].ip),
-                          Endpoint(dest_node_endpoint.id, dest_node_endpoint.port, dest_node_ip))
+def _route(self: CYSTPlatform, node: NodeImpl, message: MessageImpl) -> str:
+    """
+    Routes the message from the node (Network.next_hop).
+
+    :return: An empty string, or why the message can't be routed.
+    """
+    hop, failure = self._network.next_hop(node, message.dst_ip)
+    if hop:
+        message.transit.route(hop.src, hop.dst)
+    return failure
 
 
 def _deliver(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, delay: Duration) -> None:

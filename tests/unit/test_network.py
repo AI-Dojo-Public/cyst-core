@@ -2,7 +2,7 @@ import unittest
 import uuid
 
 from netaddr import IPAddress, IPNetwork
-from typing import Tuple
+from typing import List, Tuple
 
 from cyst.api.configuration import AuthenticationProviderConfig, PassiveServiceConfig, AccessSchemeConfig, \
     AuthorizationDomainConfig, AuthorizationDomainType, AuthorizationConfig, NodeConfig, InterfaceConfig, \
@@ -21,6 +21,9 @@ from cyst.api.network.elements import Route
 from cyst.api.network.firewall import FirewallRule, FirewallPolicy
 from cyst.api.network.node import Node
 from cyst.api.utils.duration import Duration, secs
+
+from cyst.platform.network.network import Network
+from cyst.platform.network.session import SessionImpl
 
 # from cyst.core.logic.access import AuthenticationTokenImpl
 
@@ -86,6 +89,50 @@ class TestInterface(unittest.TestCase):
         self.assertIsNotNone(port, "Port created through configuration interface")
 
         env.control.commit()
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Two routers: a client and another host on the first, a target on the second, the routers linked by a /30 with a route
+# on each. For routing and the sessions constructed by it.
+ROUTING_CLIENT_IP = IPAddress("10.0.0.2")
+ROUTING_OTHER_IP = IPAddress("10.0.0.3")
+ROUTING_TARGET_IP = IPAddress("10.0.1.2")
+ROUTING_R2_LINK_IP = IPAddress("10.9.0.2")
+
+
+def routing_environment() -> Environment:
+    def node(id: str, ip: IPAddress, net: str) -> NodeConfig:
+        return NodeConfig(active_services=[], passive_services=[], shell="", traffic_processors=[],
+                          interfaces=[InterfaceConfig(ip, IPNetwork(net))], id=id)
+
+    client = node("client", ROUTING_CLIENT_IP, "10.0.0.0/24")
+    other = node("other", ROUTING_OTHER_IP, "10.0.0.0/24")
+    target = node("target", ROUTING_TARGET_IP, "10.0.1.0/24")
+
+    r1 = RouterConfig(
+        interfaces=[InterfaceConfig(IPAddress("10.0.0.1"), IPNetwork("10.0.0.0/24"), index=0),
+                    InterfaceConfig(IPAddress("10.0.0.1"), IPNetwork("10.0.0.0/24"), index=1),
+                    InterfaceConfig(IPAddress("10.9.0.1"), IPNetwork("10.9.0.0/30"), index=2)],
+        traffic_processors=[],
+        routing_table=[RouteConfig(network=IPNetwork("10.0.1.0/24"), port=2)],
+        id="r1",
+    )
+    r2 = RouterConfig(
+        interfaces=[InterfaceConfig(ROUTING_R2_LINK_IP, IPNetwork("10.9.0.0/30"), index=0),
+                    InterfaceConfig(IPAddress("10.0.1.1"), IPNetwork("10.0.1.0/24"), index=1)],
+        traffic_processors=[],
+        routing_table=[RouteConfig(network=IPNetwork("10.0.0.0/24"), port=0)],
+        id="r2",
+    )
+
+    env = Environment.create()
+    env.configure(client, other, target, r1, r2,
+                  ConnectionConfig(client, 0, r1, 0),
+                  ConnectionConfig(other, 0, r1, 1),
+                  ConnectionConfig(r1, 2, r2, 0),
+                  ConnectionConfig(target, 0, r2, 1))
+    env.control.init()
+    return env
 
 
 class TestSessions(unittest.TestCase):
@@ -855,6 +902,35 @@ class TestSessions(unittest.TestCase):
 
         env.control.commit()
 
+    # Sessions constructed by routing: the path between consecutive waypoints is their link, or the hops the nodes'
+    # routing takes from one to the other, so waypoints don't have to list the routers
+    @staticmethod
+    def routed_path(env: Environment, waypoints: List[str]) -> List[str]:
+        session = env.configuration.network.create_session("client", waypoints)
+        hops = SessionImpl.cast_from(session).path_id
+        return [hops[0].src.id] + [hop.dst.id for hop in hops]
+
+    def test_0005_through_the_routers_by_their_routing(self):
+        env = routing_environment()
+        self.assertEqual(self.routed_path(env, ["client", "target"]), ["client", "r1", "r2", "target"])
+        env.control.commit()
+
+    def test_0006_through_a_host_waypoint(self):
+        # A session hopping over another host of the client's network, e.g., a pivot
+        env = routing_environment()
+        self.assertEqual(self.routed_path(env, ["client", "other", "target"]),
+                         ["client", "r1", "other", "r1", "r2", "target"])
+        env.control.commit()
+
+    def test_0007_to_a_node_nothing_routes_to(self):
+        env = routing_environment()
+        island = env.configuration.node.create_node("island")
+        env.configuration.network.add_node(island)
+
+        with self.assertRaises(RuntimeError):
+            self.routed_path(env, ["client", "island"])
+        env.control.commit()
+
 
 class TestRouting(unittest.TestCase):
 
@@ -1000,6 +1076,48 @@ class TestRouting(unittest.TestCase):
 
         self.assertEqual(response.status, Status(StatusOrigin.NETWORK, StatusValue.FAILURE), "Network failure occurred")
         self.assertEqual(response.content, "TTL expired")
+
+
+class TestNextHop(unittest.TestCase):
+    """
+    Where a message for an address leaves a node, by what the node's ports reach: the neighbour on a port, if it is the
+    destination; the network of a port, through the port if the neighbour forwards; the node's static routes; the first
+    interface of a node that doesn't forward (its default gateway).
+    """
+
+    def setUp(self) -> None:
+        self._env = routing_environment()
+        self._network: Network = self._env._platform._network
+
+    def tearDown(self) -> None:
+        self._env.control.commit()
+
+    def next_hop(self, node: str, dst: IPAddress):
+        hop, failure = self._network.next_hop(self._network.get_node_by_id(node), dst)
+        return (hop.src.id, hop.src.port, hop.dst.id) if hop else None, failure
+
+    def test_0000_a_host_leaves_by_its_interface_to_the_router(self):
+        self.assertEqual(self.next_hop("client", ROUTING_TARGET_IP), (("client", 0, "r1"), ""))
+
+    def test_0001_a_router_to_a_host_on_its_port(self):
+        self.assertEqual(self.next_hop("r1", ROUTING_OTHER_IP), (("r1", 1, "other"), ""))
+
+    def test_0002_a_router_to_a_neighbouring_router(self):
+        # The link between the routers doesn't record the neighbour's address
+        self.assertEqual(self.next_hop("r1", ROUTING_R2_LINK_IP), (("r1", 2, "r2"), ""))
+
+    def test_0003_a_router_by_its_route(self):
+        self.assertEqual(self.next_hop("r1", ROUTING_TARGET_IP), (("r1", 2, "r2"), ""))
+
+    def test_0004_a_router_to_a_missing_host_of_its_network(self):
+        self.assertEqual(self.next_hop("r1", IPAddress("10.0.0.99")), (None, "Host unreachable"))
+
+    def test_0005_a_router_without_a_route(self):
+        self.assertEqual(self.next_hop("r1", IPAddress("172.16.0.1")),
+                         (None, "Network address 172.16.0.1 not routable"))
+
+    def test_0006_a_host_by_its_default_gateway(self):
+        self.assertEqual(self.next_hop("client", IPAddress("172.16.0.1")), (("client", 0, "r1"), ""))
 
 
 class TestService(unittest.TestCase):

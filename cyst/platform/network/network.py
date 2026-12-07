@@ -2,8 +2,7 @@ import networkx as nx
 
 from abc import ABC, abstractmethod
 from netaddr import IPAddress
-from typing import Optional, List, Dict, Union
-from itertools import product
+from typing import Optional, List, Dict, Tuple, Union
 
 from cyst.api.environment.configuration import GeneralConfiguration
 from cyst.api.network.node import Node
@@ -90,124 +89,110 @@ class Network(Resolver):
 
         return node.interfaces[port].ip
 
-    # When creating sessions from nodes, there are two options - either nodes are connected directly, or they
-    # go through a router. So correct hops are evaluated either in N-R*-N form or N-N
-    # TODO: If one direction fails, session should try constructing itself in reverse order and then restructure hops
-    #       so that the origin is always at the first waypoint.
-    def create_session(self, owner: str, waypoints: List[Union[str, Node]], src_service: Optional[str],
-                        dst_service: Optional[str], parent: Optional[Session], reverse: bool, id: Optional[str],
-                       kind: SessionKind = SessionKind.PROXY) -> Session:
-        path: List[Hop] = []
-        source: NodeImpl
-        session_reversed = False
+    # ------------------------------------------------------------------------------------------------------------------
+    # Routing
+    def forwards(self, node: NodeImpl) -> bool:
+        """Whether the node forwards traffic that passes it. For now, routers do."""
+        return node.type == "Router"
 
+    def next_hop(self, node: NodeImpl, dst: IPAddress) -> Tuple[Optional[Hop], str]:
+        """
+        The hop a message for the destination leaves the node by, by what the node's ports reach:
+
+        1. the neighbour on a port, if it is the destination,
+        2. the network of a port (the most specific one): through the port if the neighbour forwards; otherwise, the
+           destination is in a network the node is on, but isn't there,
+        3. the node's static routes, in their order,
+        4. the first interface of a node that doesn't forward (its default gateway).
+
+        :return: The hop, or None and why the destination can't be reached.
+        """
+        ports = [PortImpl.cast_from(p) for p in node.interfaces]
+        linked = [p for p in ports if p.endpoint]
+
+        for port in linked:
+            if self._neighbour_ip(port) == dst:
+                return self._hop(node, port), ""
+
+        on_network = [p for p in ports if p.net and dst in p.net]
+        if on_network:
+            on_network.sort(key=lambda p: p.net.prefixlen, reverse=True)
+            for port in on_network:
+                if port.endpoint and self.forwards(self.get_node_by_id(port.endpoint.id)):
+                    return self._hop(node, port), ""
+            return None, "Host unreachable"
+
+        for route in node.list_routes():
+            if dst in route.net and route.port < len(ports) and ports[route.port].endpoint:
+                return self._hop(node, ports[route.port]), ""
+
+        if not self.forwards(node) and ports and ports[0].endpoint:
+            return self._hop(node, ports[0]), ""
+
+        return None, "Network address {} not routable".format(dst)
+
+    @staticmethod
+    def _hop(node: NodeImpl, port: PortImpl) -> Hop:
+        return Hop(Endpoint(node.id, port.index, port.ip), port.endpoint)
+
+    def _neighbour_ip(self, port: PortImpl) -> Optional[IPAddress]:
+        # A link between routers doesn't record the neighbour's address; its port has it
+        if port.endpoint.ip is not None:
+            return port.endpoint.ip
+        neighbour = self.get_node_by_id(port.endpoint.id)
+        return neighbour.interfaces[port.endpoint.port].ip if neighbour else None
+
+    def _path_between(self, src: NodeImpl, dst: NodeImpl) -> Optional[List[Hop]]:
+        """The hops from one node to another: the link between them, or the hops the nodes' routing takes."""
+        for port in (PortImpl.cast_from(p) for p in src.interfaces):
+            if port.endpoint and port.endpoint.id == dst.id:
+                return [self._hop(src, port)]
+
+        for ip in dst.ips:
+            path: List[Hop] = []
+            node = src
+            visited = {src.id}
+            while node.id != dst.id:
+                hop, _ = self.next_hop(node, ip)
+                if not hop or hop.dst.id in visited:
+                    break
+                path.append(hop)
+                visited.add(hop.dst.id)
+                node = self.get_node_by_id(hop.dst.id)
+            if node.id == dst.id:
+                return path
+
+        return None
+
+    # ------------------------------------------------------------------------------------------------------------------
+    # Sessions
+    # The path between consecutive waypoints is the link between them, or the hops the nodes' routing takes from one to
+    # the other. If the path can't be constructed in the waypoints' order, it is tried in reverse and turned around.
+    def create_session(self, owner: str, waypoints: List[Union[str, Node]], src_service: Optional[str],
+                       dst_service: Optional[str], parent: Optional[Session], reverse: bool, id: Optional[str],
+                       kind: SessionKind = SessionKind.PROXY) -> Session:
         if len(waypoints) < 2:
             raise ValueError("The session path needs at least two ids")
 
-        session_constructed = True
-        for direction in ("forward", "reverse"):
+        nodes = [self.get_node_by_id(w) if isinstance(w, str) else NodeImpl.cast_from(w) for w in waypoints]
 
-            if direction == "reverse":
-                if not session_constructed:
-                    path.clear()
-                    waypoints.reverse()
-                    session_reversed = True
-                    session_constructed = True
-                else:
+        path: List[Hop] = []
+        session_reversed = False
+        session_constructed = False
+        for order in (nodes, list(reversed(nodes))):
+            path = []
+            for src, dst in zip(order, order[1:]):
+                segment = self._path_between(src, dst)
+                if segment is None:
                     break
-
-            i = 0
-            while i < len(waypoints) - 1:
-                # There was an error in partial session construction
-                if not session_constructed:
-                    break
-
-                node0 = None
-                node1 = None
-                node2 = None
-
-                def get_node_from_waypoint(self, i: int) -> Node:
-                    if isinstance(waypoints[i], str):
-                        node = self.get_node_by_id(waypoints[i])
-                    else:
-                        node = waypoints[i]
-                    return node
-
-                # Get the nodes
-                node0 = get_node_from_waypoint(self, i)
-                node1 = get_node_from_waypoint(self, i + 1)
-
-                routers = []
-                # N-R*-N. A segment starting at a router (e.g., a tunnel between gateways) goes to its neighbour, as N-N.
-                if node1.type == "Router" and node0.type != "Router":
-                    router = Router.cast_from(node1)
-
-                    routers.append(router)
-                    node2 = get_node_from_waypoint(self, i + len(routers) + 1)
-
-                    while node2.type == "Router":
-                        routers.append(Router.cast_from(node2))
-                        node2 = get_node_from_waypoint(self, i + len(routers) + 1)
-
-                    path_candidate: List[Hop] = []
-                    for elements in product(node0.interfaces, node2.interfaces):
-                        node0_iface = InterfaceImpl.cast_from(elements[0])
-                        node2_iface = InterfaceImpl.cast_from(elements[1])
-
-                        path_candidate.clear()
-
-                        # Check if the next router is connected to the first node
-                        if node0_iface.endpoint.id != routers[0].id:
-                            continue
-
-                        # It is, so it's a first hop
-                        path_candidate.append(
-                            Hop(Endpoint(NodeImpl.cast_from(node0).id, node0_iface.index, node0_iface.ip),
-                                node0_iface.endpoint))
-
-                        # Check for every router if it routes the source and destination
-                        for j, r in enumerate(routers):
-                            # Find if there is a forward port
-                            # Ports are returned in order of priority: local IPs, remote IPs sorted by specificity (CIDR)
-                            port = r.routes(node0_iface.ip, node2_iface.ip, "*")
-
-                            # No suitable port found, try again
-                            if not port:
-                                break
-
-                            path_candidate.append(Hop(Endpoint(r.id, port.index, port.ip), port.endpoint))
-
-                        if len(path_candidate) == len(routers) + 1:
-                            path.extend(path_candidate)
-                            break
-
-                    i += len(routers) + 1
-
-                    if len(path) < i:
-                        session_constructed = False
-                        break
-                        # raise RuntimeError("Could not find connection between {} and {} to establish a session".format(NodeImpl.cast_from(node0).id, NodeImpl.cast_from(node2).id))
-                else:
-                    # N-N, or a router to its neighbour: a router's ports aren't interfaces, and may be unconnected
-                    for iface in node0.interfaces:
-                        node0_iface = PortImpl.cast_from(iface)
-
-                        if node0_iface.endpoint and node0_iface.endpoint.id == NodeImpl.cast_from(node1).id:
-                            path.append(Hop(Endpoint(NodeImpl.cast_from(node0).id, node0_iface.index, node0_iface.ip),
-                                            node0_iface.endpoint))
-                            break
-
-                    i += 1
-                    if len(path) < i:
-                        session_constructed = False
-                        break
-                        # raise RuntimeError("Could not find connection between {} and {} to establish a session".format(NodeImpl.cast_from(node0).id, NodeImpl.cast_from(node1).id))
+                path.extend(segment)
+            else:
+                session_constructed = True
+                break
+            session_reversed = True
 
         if not session_constructed:
-            # Sessions are always tried to be constructed in both directions, so we need to reverse the waypoints again
-            waypoints.reverse()
-            raise RuntimeError(
-                "Could not find connection between the following waypoints to establish a session".format(waypoints))  # MYPY: Missing the parameter in string
+            raise RuntimeError(f"Could not find connection between the waypoints {waypoints} to establish a session")
 
         # If the session was constructed from the end to front, we need to reverse the path
         if session_reversed:

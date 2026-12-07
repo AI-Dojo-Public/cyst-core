@@ -1,23 +1,26 @@
 from cachetools import LRUCache
 from enum import Enum
-from typing import List, Union, Optional, Tuple, Dict, NamedTuple, Set
+from typing import TYPE_CHECKING, List, Union, Optional, Tuple
 from netaddr import IPAddress, IPNetwork
 
 from cyst.api.environment.message import StatusValue, StatusOrigin, MessageType, Status
 from cyst.api.host.service import ActiveService
-from cyst.api.network.elements import Connection, Route
+from cyst.api.network.elements import Connection
 from cyst.api.network.node import Node
 from cyst.api.network.firewall import FirewallPolicy, FirewallRule, FirewallChainType
 
 from cyst.platform.environment.message import MessageImpl, RequestImpl
 from cyst.platform.network.node import NodeImpl
-from cyst.platform.network.elements import PortImpl, InterfaceImpl, Endpoint, Resolver
+from cyst.platform.network.elements import PortImpl, InterfaceImpl, Endpoint, Hop, Resolver
 from cyst.platform.network.firewall import FirewallImpl
 
 # TODO: The following is needed to automatically create a passive service representing the router itself for the purpose
 #       of exploitation. This ought to be changed in the near future by transforming the router into traffic processor.
 from cyst.api.logic.access import AccessLevel
 from cyst.platform.host.service import PassiveServiceImpl, ActiveService
+
+if TYPE_CHECKING:
+    from cyst.platform.network.network import Network
 
 
 class Router(NodeImpl):
@@ -27,10 +30,6 @@ class Router(NodeImpl):
         super(Router, self).__init__(id, "Router")
 
         self._ports: List[PortImpl] = []
-        self._local_ips: Dict[IPAddress, int] = {}
-        self._local_nets: List[IPNetwork] = []
-        self._routes: List[Route] = []
-        self._router_ips: Set[IPAddress] = set()
         # Requests that passed the router, to detect cycles. Keyed by the destination too, because a request rewritten
         # by a traffic processor (e.g., a load balancer) can legitimately pass the router again.
         self._passed_requests: LRUCache = LRUCache(64)
@@ -47,8 +46,9 @@ class Router(NodeImpl):
     def add_traffic_processor(self, value: ActiveService) -> None:
         self._traffic_processors.append(value)
         if isinstance(value, FirewallImpl):
-            for ip in self._router_ips:
-                value.add_local_ip(ip)
+            for port in self._ports:
+                if port.ip is not None:
+                    value.add_local_ip(port.ip)
             self._fw = value
 
     # MYPY: Inheritance issue, parent has Interface, this one PortImpl, both inherit from Port.
@@ -73,27 +73,12 @@ class Router(NodeImpl):
             ip = IPAddress(ip)
 
         self._ports.append(PortImpl(ip, mask, new_index))
-        self._router_ips.add(ip)
         if self._fw:
             self._fw.add_local_ip(ip)
         return new_index
 
     def port_net(self, index: int) -> Optional[IPNetwork]:
         return self._ports[index].net
-
-    def add_route(self, route: Route) -> None:
-        self._routes.append(route)
-        self._routes.sort()
-
-    def list_routes(self) -> List[Route]:
-        return self._routes
-
-    # Check if IP belongs to local net
-    def _is_local_ip(self, ip: IPAddress) -> bool:
-        for net in self._local_nets:
-            if ip in net:
-                return True
-        return False
 
     def _connect_node(self, node: NodeImpl, connection: Connection, router_index: int = -1, node_index: int = 0, net: str = "") -> Tuple[bool, Union[str, Tuple[int, int]]]:
         # If both a specific router index and network designation si provided, bail out
@@ -128,8 +113,9 @@ class Router(NodeImpl):
                 return False, "Trying to connect a node to a router port that does not support automatic address assignment"
 
             # Find a suitable host from router's network
+            taken = {port.endpoint.ip for port in self._ports if port.endpoint}
             for h in router_port.net.iter_hosts():
-                if h != router_port.ip and h not in self._local_ips:
+                if h != router_port.ip and h not in taken:
                     assigned_ip = h
                     break
 
@@ -145,7 +131,6 @@ class Router(NodeImpl):
                 router_port.set_ip(node_interface.gateway)
                 router_port.set_net(node_interface.net)
 
-                self._router_ips.add(node_interface.gateway)
                 if self._fw:
                     self._fw.add_local_ip(node_interface.gateway)
 
@@ -154,11 +139,6 @@ class Router(NodeImpl):
                 return False, "The connected node expects gateway to have an IP {}, but it has an IP {}".format(str(node_interface.gateway), str(router_port.ip))
 
             assigned_ip = node_interface.ip
-
-        # Add the host ip to the list of local ips and the port net to the list of local networks
-        self._local_ips[assigned_ip] = router_port.index
-        if router_port.net not in self._local_nets:
-            self._local_nets.append(router_port.net)
 
         # Set endpoints on both ends
         router_port.connect_endpoint(Endpoint(node.id, new_node_index, node_interface.ip), connection)
@@ -201,74 +181,34 @@ class Router(NodeImpl):
     def get_default_routing_policy(self) -> FirewallPolicy:
         return self._fw.get_default_policy(FirewallChainType.FORWARD)
 
-    def routes(self, src: IPAddress, dst: IPAddress, service: str) -> Optional[PortImpl]:
-        # I lost the code, so this may or may not be enough here
-        # It is a butchered version of process message
-        # Used to construct sessions, which ignore the firewall (see SessionConfig).
-        port = self._local_ips.get(dst, -1)
-        if port != -1:
-            return self._ports[port]
-
-        # TODO: i do not understand this check
-        elif self._is_local_ip(dst):
-            return None
-
-        else:
-            for route in self._routes:
-                if dst in route.net:
-                    return self._ports[route.port]
-
-        return None
-
-    def route(self, message: MessageImpl) -> Tuple[Optional[int], str]:
+    def route(self, message: MessageImpl, network: 'Network') -> Tuple[Optional[Hop], str]:
         """
-        Routes a request the router forwards, by its local addresses and routing table, with the firewall deciding
-        between its networks.
+        Routes a request the router forwards, by its ports and routes (see Network.next_hop). Traffic to a host on its
+        ports from another of its networks crosses only if the firewall allows it.
 
-        :return: The port to forward the request through and an empty string, or None and why the request can't be
-            forwarded.
+        :return: The hop to forward the request by and an empty string, or None and why the request can't be forwarded.
         """
         # Check for messages running around in circles
         if self._passed_requests.get((message.id, message.dst_ip), -1) != -1:
             return None, "Message stuck in a cycle"
 
-        # TODO evaluate permeability between networks!
-        # When looking at the current target, the router must also check, if the target is within the same network as
-        # is the net of the arriving port
-        # The same goes for router's constituency
+        hop, failure = network.next_hop(self, message.dst_ip)
+        if not hop:
+            return None, failure
 
-        # The rule of thumb is - you can cross from local networks to remote networks, but you can't cross between
-        # local networks and you can't go from remote network to local networks
-        # Port forwarding is in the current state impossible and is ignored to reduce scope
-        # Addendum (until more robust solution is found) - the aforementioned holds, but in addition, the FW is
-        # consulted to check for explicitly allowed paths for crossing between local networks
+        port = self._ports[hop.src.port]
+        # A host on one of the router's ports. The firewall evaluates the message as it is on the wire here: including
+        # rewrites on the way, and the addressing of a session it travels in.
+        if hop.dst.ip == message.dst_ip and not network.forwards(network.get_node_by_id(hop.dst.id)):
+            if message.src_ip not in port.net and                     not self._fw.evaluate(message.src_ip, message.dst_ip, message.dst_service)[0]:
+                return None, "Host unreachable"
 
-        port = self._local_ips.get(message.dst_ip, -1)
-        # The target is linked to a router port
-        if port != -1:
-            # It is in the same network, or the firewall allows crossing. The firewall evaluates the message as it is
-            # on the wire here: including rewrites on the way, and the addressing of a session it travels in.
-            if message.src_ip in self._ports[port].net or \
-                    self._fw.evaluate(message.src_ip, message.dst_ip, message.dst_service)[0]:
-                return self._passed(message, port), ""
-            # It is, but in another network
-            return None, "Host unreachable"
+        self._passed(message, port.index)
+        return hop, ""
 
-        # It is not, but belongs to router's constituency
-        if self._is_local_ip(message.dst_ip):
-            return None, "Host unreachable"
-
-        # Try to send it somewhere
-        for route in self._routes:
-            if message.dst_ip in route.net:
-                return self._passed(message, route.port), ""
-
-        return None, "Network address {} not routable".format(message.dst_ip)
-
-    def _passed(self, message: MessageImpl, port: int) -> int:
+    def _passed(self, message: MessageImpl, port: int) -> None:
         # Remember the request, to detect it running in circles
         self._passed_requests[(message.id, message.dst_ip)] = message.transit.current.port
-        return port
 
     @staticmethod
     def cast_from(o: Node) -> 'Router':
