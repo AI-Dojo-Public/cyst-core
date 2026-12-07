@@ -324,11 +324,14 @@ class TimeoutImpl(MessageImpl, Timeout):
         return self._parameter
 
     @property
-    def callback(self) -> Callable[[Message], Tuple[bool, int]]:
-        if isinstance(self._callback, ActiveService):
-            return self._callback.process_message
-        else:
-            return self._callback
+    def service(self) -> Optional[ActiveService]:
+        """The active service the timeout is for, if it isn't for a callable."""
+        return self._callback if isinstance(self._callback, ActiveService) else None
+
+    @property
+    def callback(self) -> Optional[Callable[[Message], Tuple[bool, int]]]:
+        """The callable the timeout is for, if it isn't for an active service."""
+        return None if isinstance(self._callback, ActiveService) else self._callback
 
 
     def __str__(self) -> str:

@@ -62,6 +62,9 @@ class CYSTPlatform(Platform, EnvironmentConfiguration, Clock):
         self._arrival_queue: List[Tuple[int, int, Message]] = []
 
         self._messages_processing = 0
+        # The Service object of each active service the platform created: what execute_task needs to deliver a timeout
+        # to it
+        self._service_object_of: Dict[ActiveService, Service] = {}
         self._message_storage = True
         if "platform_disable_message_storage" in self._infrastructure.runtime_configuration.other_params:
             self._message_storage = False
@@ -247,7 +250,11 @@ class CYSTPlatform(Platform, EnvironmentConfiguration, Clock):
             if message.type == MessageType.TIMEOUT:
                 # Yay!
                 timeout = TimeoutImpl.cast_from(message.cast_to(Timeout))  # type:ignore #MYPY: Probably an issue with mypy, requires creation of helper class
-                timeout.callback(message)
+                if timeout.service:
+                    # An active service gets its timeout as any other message, through the environment's delivery
+                    self._platform_interface.execute_task(timeout, self._service_object_of[timeout.service])
+                else:
+                    timeout.callback(timeout)
             else:
                 t: asyncio.Task = asyncio.get_running_loop().create_task(self._environment_messaging.message_depart(message))
                 t.add_done_callback(self._finish_message_processing)

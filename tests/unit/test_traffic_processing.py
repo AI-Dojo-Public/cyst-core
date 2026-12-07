@@ -37,6 +37,7 @@ from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import ActiveService, ActiveServiceDescription, Service
 from cyst.api.logic.metadata import MetadataExtensionDescription, Visibility, FlowMetadata
+from cyst.api.network.node import Node
 from cyst.api.network.session import SessionKind
 from cyst.api.network.traffic import TrafficProcessor, TrafficControl, TrafficPoint, TrafficOperation
 
@@ -535,6 +536,24 @@ class DroppedBehindLoadBalancerTest(TrafficTestCase):
         response = self.response()
         self.assertEqual(response.status, DROPPED)
         self.assertEqual((response.src_ip, response.src_service), (FRONTEND_IP, "https"))
+
+
+class BlockedConnectionTest(TrafficTestCase):
+
+    def setUp(self) -> None:
+        self.configure({"backend": [probe("backend")], "router": [probe("router")]})
+        backend = self._env.configuration.general.get_object_by_id("backend", Node)
+        [connection] = self._env.configuration.network.get_connections(backend)
+        connection.set_params(blocked=True)
+
+    def test_0000_the_request_is_lost_on_it(self):
+        request = self.send(BACKEND_IP, "web")
+
+        response = self.response()
+        self.assertEqual(response.status, DROPPED)
+        self.assertEqual(response.id, request.id)
+        self.assertEqual(self.seen("backend.probe"), [])
+        self.assertEqual(self.seen("router.probe", MessageType.RESPONSE), [])
 
 
 class DroppedResponseTest(TrafficTestCase):

@@ -18,8 +18,9 @@ from cyst.api.utils.counter import Counter
 from cyst.api.utils.duration import msecs
 
 from cyst.platform.environment.message import RequestImpl, ResponseImpl, MessageImpl, MessageType, SignalImpl
+from cyst.platform.environment.replies import reply, fail_at_sender, drop
 from cyst.platform.environment.transit import Requester, Transit
-from cyst.platform.environment.traffic import process_traffic, send_drop_response, is_local
+from cyst.platform.environment.traffic import process_traffic, is_local
 from cyst.platform.host.service import ServiceImpl
 # from cyst.platform.logic.action import ActionImpl
 from cyst.platform.network.elements import Endpoint, InterfaceImpl
@@ -118,17 +119,20 @@ def _send_message(self: CYSTPlatform, message: MessageImpl, delay: float = 0.0) 
         requester = Requester.parse(message.platform_specific["caller_id"])
         message.src_service = requester.service_id
 
-        # Only a service on a session's start node can send through the session, and only while it is open
-        if message.session and SessionImpl.cast_from(message.session).startpoint.id != requester.node_id:
-            _refuse(self, message, requester, "The session does not start at the sender's node", delay)
-            return
-        if message.session and message.session.closed:
-            _refuse(self, message, requester, "The session is closed", delay, StatusDetail.SESSION_CLOSED)
-            return
-
         # The request travels from its sender's node, as the core recorded the sender
         message.set_transit(Transit.for_request(message.intent, Endpoint(requester.node_id, -1), message.session,
                                                 requester))
+
+        # Only a service on a session's start node can send through the session, and only while it is open
+        if message.session and SessionImpl.cast_from(message.session).startpoint.id != requester.node_id:
+            fail_at_sender(self, message, Status(StatusOrigin.NETWORK, StatusValue.FAILURE),
+                           "The session does not start at the sender's node", delay)
+            return
+        if message.session and message.session.closed:
+            fail_at_sender(self, message,
+                           Status(StatusOrigin.NETWORK, StatusValue.FAILURE, StatusDetail.SESSION_CLOSED),
+                           "The session is closed", delay)
+            return
 
     transit = message.transit
     if not transit:
@@ -174,16 +178,6 @@ def _send_message(self: CYSTPlatform, message: MessageImpl, delay: float = 0.0) 
     _schedule_arrival(self, message, delay)
 
 
-def _refuse(self: CYSTPlatform, request: MessageImpl, requester: Requester, reason: str, delay: float,
-            detail: StatusDetail = StatusDetail.UNKNOWN) -> None:
-    """Answers a request that can't be sent, directly to its sender, without traffic."""
-    node = self._network.get_node_by_id(requester.node_id)
-    response = self._environment_messaging.create_response(request,
-                                                           Status(StatusOrigin.NETWORK, StatusValue.FAILURE, detail),
-                                                           reason, session=request.session)
-    self._platform_interface.execute_task(response, node.services.get(requester.service_id), node, delay)
-
-
 # ----------------------------------------------------------------------------------------------------------------------
 # A message's travel is a series of visits to nodes. At each visit, the node's traffic processors see the message as it
 # is on the node's network stack, once per point; then the message is delivered there, forwarded, or dropped.
@@ -224,6 +218,7 @@ async def _message_depart(self: CYSTPlatform, message: Message) -> None:
     if self._message_storage:
         self._infrastructure.data_store.add_message(message)
 
+    departing: NodeImpl = self._network.get_node_by_id(transit.current.id)
     transit.hop()
     node: NodeImpl = self._network.get_node_by_id(transit.current.id)
 
@@ -233,8 +228,9 @@ async def _message_depart(self: CYSTPlatform, message: Message) -> None:
         connection = self.configuration.network.get_connections(node, transit.current.port)[0]
         delay, result = connection.evaluate(message)
         if delay < 0:
-            # TODO: message dropped, what to do? Maybe send early without processing
-            pass
+            # A blocked connection: the message is lost on it, with no traffic beyond
+            drop(self, departing, message, "on a blocked connection", 0)
+            return
 
     _schedule_arrival(self, message, max(LINK_TIME, delay))
 
@@ -296,7 +292,7 @@ async def _message_arrive(self: CYSTPlatform, message: Message) -> None:
 
     # A router decreases the TTL of a message it forwards, before anything else
     if node.type == "Router" and point == TrafficPoint.FORWARDED and transit.decrease_ttl() == 0:
-        _reply_from_network(self, message, "TTL expired", ROUTER_TIME)
+        reply(self, message, Status(StatusOrigin.NETWORK, StatusValue.FAILURE), "TTL expired", ROUTER_TIME)
         return
 
     if not await visits.run(point):
@@ -309,7 +305,7 @@ async def _message_arrive(self: CYSTPlatform, message: Message) -> None:
         left_tunnel = True
         if layer.session.closed:
             # The tunnel's end has no state for a closed session: the message is lost here
-            _lost_in_closed_tunnel(self, node, message, visits)
+            drop(self, node, message, "leaving a closed session", visits.delay, StatusDetail.SESSION_CLOSED)
             return
         if layer.kind == SessionKind.ROUTED:
             # Out of a routed tunnel, the message is on the node's network stack, and is routed from there
@@ -348,7 +344,7 @@ async def _leave(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, visit
     if not tunnel_exits:
         return await visits.run(TrafficPoint.OUTGOING)
     if any(tunnel_exit.layer.session.closed for tunnel_exit in tunnel_exits):
-        _lost_in_closed_tunnel(self, node, message, visits)
+        drop(self, node, message, "entering a closed session", visits.delay, StatusDetail.SESSION_CLOSED)
         return False
     # The application's answer at the end of a proxy enters the tunnel right away; at a routed tunnel's end, it passes
     # the node's network stack first
@@ -397,10 +393,9 @@ async def _resolve_request(self: CYSTPlatform, node: NodeImpl, message: MessageI
             delay = visits.delay + router_time
         _schedule_departure(self, message, delay)
     elif failure:
-        _reply_from_network(self, message, failure, delay)
+        reply(self, message, Status(StatusOrigin.NETWORK, StatusValue.FAILURE), failure, delay)
     else:
-        self._message_log.debug(f"Dropping an unresolved request on a node {node.id}. {message}")
-        send_drop_response(self, message, delay)
+        drop(self, node, message, "unresolved", delay)
 
 
 async def _resolve_response(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, visits: _Visits) -> None:
@@ -413,13 +408,12 @@ async def _resolve_response(self: CYSTPlatform, node: NodeImpl, message: Message
         if is_local(node, message.dst_ip):
             _deliver(self, node, message, visits.delay)
         else:
-            self._message_log.debug(f"Dropping an unresolved response on a node {node.id}. {message}")
-            send_drop_response(self, message, visits.delay)
+            drop(self, node, message, "unresolved", visits.delay)
         return
 
     tunnel_exits = transit.tunnel_exits_to_undo()
     if any(tunnel_exit.layer.session.closed for tunnel_exit in tunnel_exits):
-        _lost_in_closed_tunnel(self, node, message, visits)
+        drop(self, node, message, "entering a closed session", visits.delay, StatusDetail.SESSION_CLOSED)
         return
     if tunnel_exits:
         for tunnel_exit in tunnel_exits:
@@ -429,15 +423,6 @@ async def _resolve_response(self: CYSTPlatform, node: NodeImpl, message: Message
 
     transit.follow()
     _schedule_departure(self, message, visits.delay + (ROUTER_TIME if node.type == "Router" else 0))
-
-
-def _lost_in_closed_tunnel(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, visits: _Visits) -> None:
-    """
-    A message is lost at the end of a closed session's tunnel: leaving it, or entering it again. Its requester learns
-    that the session was closed.
-    """
-    self._message_log.debug(f"Dropping a {message.type.name.lower()} in a closed session on a node {node.id}. {message}")
-    send_drop_response(self, message, visits.delay, StatusDetail.SESSION_CLOSED)
 
 
 def _choose_next_hop(self: CYSTPlatform, node: NodeImpl, message: MessageImpl,
@@ -483,14 +468,6 @@ def _route_by_gateway(self: CYSTPlatform, node: NodeImpl, message: MessageImpl) 
                           Endpoint(dest_node_endpoint.id, dest_node_endpoint.port, dest_node_ip))
 
 
-def _reply_from_network(self: CYSTPlatform, message: MessageImpl, content: str, delay: float) -> None:
-    """A NETWORK/FAILURE response from where the message is, back the way it came."""
-    response = MessageImpl.cast_from(self._environment_messaging.create_response(
-        message, Status(StatusOrigin.NETWORK, StatusValue.FAILURE), content, session=message.session))
-    response.transit.follow()
-    self._environment_messaging.send_message(response, delay)
-
-
 def _deliver(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, delay: float) -> None:
     """Delivers a message addressed to the node: to a service, or to the node itself."""
     message_type = str(message.type.name).lower()
@@ -514,19 +491,15 @@ def _deliver(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, delay: fl
 
     if not service:
         # TODO: Parametrization of platform
-        _reply_from_service(self, message, f"Nonexistent service {message.dst_service} at node {message.dst_ip}",
-                            delay + msecs(20).to_float())
+        reply(self, message, Status(StatusOrigin.NODE, StatusValue.ERROR),
+              f"Nonexistent service {message.dst_service} at node {message.dst_ip}", delay + msecs(20).to_float(),
+              auth=message.auth)
         return
 
     if ServiceImpl.cast_from(service).passive and service.passive_service.state != ServiceState.RUNNING:
-        _reply_from_service(self, message, f"Service {message.dst_service} at node {message.dst_ip} is not running",
-                            delay)
+        reply(self, message, Status(StatusOrigin.NODE, StatusValue.ERROR),
+              f"Service {message.dst_service} at node {message.dst_ip} is not running", delay, auth=message.auth)
         return
 
     self._platform_interface.execute_task(message, service, node, delay)
 
-
-def _reply_from_service(self: CYSTPlatform, message: MessageImpl, content: str, delay: float) -> None:
-    response = self._environment_messaging.create_response(message, Status(StatusOrigin.NODE, StatusValue.ERROR),
-                                                           content, session=message.session, auth=message.auth)
-    self._environment_messaging.send_message(response, delay)

@@ -106,6 +106,7 @@ def _create_active_service(self: CYSTPlatform, type: str, owner: str, name: str,
 
     if s:
         self._general_configuration.add_object(id, s)
+        self._service_object_of[srv] = s
 
     return s
 

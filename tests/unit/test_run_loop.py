@@ -16,7 +16,9 @@ The run loop.
 - at the end, every active service gets the end signal once, what it sends in reaction isn't delivered, and whatever is
   left is cancelled,
 - run() sets RUNNING at once; each service's run() is started once, also for services created mid-run; messages for a
-  service are held until its run() has returned.
+  service are held until its run() has returned,
+- a timeout for an active service is a message for it like any other: delivered to its process_message, awaited, held
+  until its run() has returned, and a fault in it is a fault.
 
 The current lifecycle API is used (FINISHED, TERMINATED, terminate()). Most tests use a scripted service whose run() and
 process_message() are given as coroutines in its configuration.
@@ -35,7 +37,7 @@ from cyst.api.environment.control import EnvironmentState
 from cyst.api.environment.environment import Environment
 from cyst.api.environment.external import ResourceImpl, ResourcePersistence
 from cyst.api.environment.message import Message, MessageType, Request, Response, Signal, Status, StatusOrigin, \
-    StatusValue, ComponentState
+    StatusValue, ComponentState, Timeout
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.platform_specification import PlatformSpecification, PlatformType
 from cyst.api.environment.resources import EnvironmentResources
@@ -92,7 +94,6 @@ class Scripted(ActiveService):
         return self.res.clock.current_time()
 
     def send(self, request: Request) -> Request:
-        # Sent from a method: cyst-core finds the sender by walking the stack for `self`.
         self.msg.send_message(request)
         return request
 
@@ -715,6 +716,49 @@ class RealTimeTest(RunLoopTestCase):
         self._env.control.run()
 
         self.assertEqual(events, ["thinking", "timeout", "thought"])
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Timeouts for active services
+# ----------------------------------------------------------------------------------------------------------------------
+class ServiceTimeoutTest(RunLoopTestCase):
+
+    def test_0000_delivered_to_process_message(self):
+        async def run(s: Scripted):
+            s.res.clock.timeout(s, 2, "a parameter")
+
+        async def message(s: Scripted, m: Message):
+            if isinstance(m, Timeout):
+                await asyncio.sleep(0.01)
+                s.trace.append(f"timeout {m.parameter} at {s.now()}")
+
+        self.configure(agent={"run": run, "message": message})
+        self._env.control.run()
+
+        self.assertIn("timeout a parameter at 2.0", self.agent.trace)
+
+    def test_0001_held_until_run_returns(self):
+        async def run(s: Scripted):
+            s.res.clock.timeout(s, 0)
+            await asyncio.sleep(0.05)
+
+        self.configure(agent={"run": run})
+        self._env.control.run()
+
+        trace = self.agent.trace
+        self.assertLess(trace.index("run returned"), trace.index("message TIMEOUT"))
+
+    def test_0002_a_fault_in_it_is_a_fault(self):
+        async def run(s: Scripted):
+            s.res.clock.timeout(s, 1)
+
+        async def message(s: Scripted, m: Message):
+            if isinstance(m, Timeout):
+                raise RuntimeError("boom in a timeout")
+
+        self.configure(agent={"run": run, "message": message})
+
+        self.assertEqual(self._env.control.run(), (True, EnvironmentState.TERMINATED))
 
 
 # ----------------------------------------------------------------------------------------------------------------------

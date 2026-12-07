@@ -4,23 +4,18 @@ from typing import TYPE_CHECKING, Any, List, Optional, Tuple, Type, Union
 
 from netaddr import IPAddress
 
-from cyst.api.environment.message import MessageType, Status, StatusOrigin, StatusValue, StatusDetail
 from cyst.api.environment.platform_interface import PlatformMetadata
 from cyst.api.environment.stores import Tracking
 from cyst.api.logic.metadata import T
 from cyst.api.network.traffic import TrafficControl, TrafficOperation, TrafficPoint, TrafficProcessor
-from cyst.api.utils.duration import secs
 
-from cyst.platform.environment.message import MessageImpl, ResponseImpl
+from cyst.platform.environment.message import MessageImpl
+from cyst.platform.environment.replies import drop
 from cyst.platform.network.firewall import FirewallImpl
 from cyst.platform.network.node import NodeImpl
 
 if TYPE_CHECKING:
     from cyst.platform.main import CYSTPlatform
-
-# How long the sender of a dropped message waits for its response. A placeholder, like the other timings of the
-# platform.
-DROP_TIMEOUT = secs(1).to_float()
 
 
 class TrafficControlImpl(TrafficControl):
@@ -133,7 +128,7 @@ async def process_traffic(platform: CYSTPlatform, node: NodeImpl, message: Messa
             delay += processor_delay
             if not result:
                 if not replied:
-                    send_drop_response(platform, message, delay)
+                    drop(platform, node, message, f"by the traffic processor {type(processor).__name__}", delay)
                 return False, delay, rewritten
         else:
             if not legacy:
@@ -148,35 +143,3 @@ async def process_traffic(platform: CYSTPlatform, node: NodeImpl, message: Messa
                 return False, delay, rewritten
 
     return True, delay, rewritten
-
-
-def send_drop_response(platform: CYSTPlatform, message: MessageImpl, delay: float,
-                       detail: StatusDetail = StatusDetail.RESPONSE_NOT_RECEIVED) -> None:
-    """
-    Answers a dropped request, or replaces a dropped response, with a NETWORK/FAILURE response, as if from the target
-    the sender addressed. It is delivered directly to the sender after a timeout: a dropped message leaves no traffic.
-
-    :param detail: Why the message was dropped: by default, it just didn't arrive.
-    """
-    requester = message.transit.requester
-    if not requester:
-        return
-
-    node = platform._network.get_node_by_id(requester.node_id)
-    service = node.services.get(requester.service_id) if node else None
-    if not service:
-        return
-
-    status = Status(StatusOrigin.NETWORK, StatusValue.FAILURE, detail)
-    if message.type == MessageType.REQUEST:
-        response = ResponseImpl.cast_from(platform.messaging.create_response(message, status))
-        request_intent = message.intent
-    else:
-        response = ResponseImpl.cast_from(message)
-        response.set_status(status)
-        request_intent = message.transit.request_intent
-
-    # As if from the target the request's sender addressed
-    response.set_addressing(request_intent.swapped())
-
-    platform._platform_interface.execute_task(response, service, node, delay + DROP_TIMEOUT)
