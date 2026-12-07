@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import sys
 
 from heapq import heappush
@@ -57,6 +56,48 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
         return self._env.platform.messaging.open_session(request, reverse_direction, kind)
 
 
+class ServiceMessaging(EnvironmentMessaging):
+    """
+    The messaging of one active service, bound to the service's ID when the service is created. A request the service
+    sends is sent as from the service, whatever it carries: also one created from another request, which can't make
+    the service act as that request's sender.
+
+    The environment's own messaging, which composite flows and behavioral models use, isn't bound to anyone: their
+    requests carry their sender from the request they were created from.
+    """
+
+    def __init__(self, messaging: EnvironmentMessagingImpl, service_id: str):
+        self._messaging = messaging
+        self._service_id = service_id
+
+    def send_message(self, message: Message, delay: int = 0) -> None:
+        if isinstance(message, Request):
+            message.platform_specific["caller_id"] = self._service_id
+        self._messaging.send_message(message, delay)
+
+    def create_request(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Optional[Action] = None,
+                       session: Optional[Session] = None,
+                       auth: Optional[Union[Authorization, AuthenticationToken]] = None,
+                       original_request: Optional[Request] = None) -> Request:
+        return self._messaging.create_request(dst_ip, dst_service, action, session, auth, original_request)
+
+    def create_response(self, request: Request, status: Status, content: Optional[Any] = None,
+                        session: Optional[Session] = None,
+                        auth: Optional[Union[Authorization, AuthenticationTarget]] = None,
+                        original_response: Optional[Response] = None):
+        return self._messaging.create_response(request, status, content, session, auth, original_response)
+
+    def create_signal(self, signal_origin: str, state: ComponentState, effect_origin: str,
+                      effect_message: Optional[int] = None, effect_description: str = "",
+                      effect_parameters: Optional[Dict[str, Any]] = None) -> Signal:
+        return self._messaging.create_signal(signal_origin, state, effect_origin, effect_message, effect_description,
+                                             effect_parameters)
+
+    def open_session(self, request: Request, reverse_direction: bool = False,
+                     kind: SessionKind = SessionKind.PROXY) -> Session:
+        return self._messaging.open_session(request, reverse_direction, kind)
+
+
 # ----------------------------------------------------------------------------------------------------------------------
 def extract_metadata_action(action: Action, action_list: List[Action]):
     if not action.components:
@@ -67,20 +108,8 @@ def extract_metadata_action(action: Action, action_list: List[Action]):
 
 
 def _send_message(self: _Environment, message: Message, delay: int = 0) -> None:
-
-    if isinstance(message, Request):
-        # This is a hack that enables getting the caller of the send_message() function.
-        # It is ugly, but better than alternatives.
-
-        # Caller frame is up two places
-        caller_frame = inspect.currentframe().f_back.f_back
-        caller = caller_frame.f_locals["self"]
-
-        if caller and isinstance(caller, ActiveService):
-            caller_id = self._service_store.get_active_service_id(id(caller))
-            message.platform_specific["caller_id"] = caller_id
-            if not caller_id in self._action_counts:
-                self._action_counts[caller_id] = 0
+    # A request carries its sender: stamped by the sending service's messaging (ServiceMessaging), or taken over from
+    # the request it was created from.
 
     if message.type == MessageType.REQUEST or message.type == MessageType.RESPONSE:
         self._data_store.add_message(message)
@@ -104,7 +133,7 @@ def _send_message(self: _Environment, message: Message, delay: int = 0) -> None:
                 self._cam.execute_request(message, delay)
                 # Top-level composite actions counts towards the action limit
                 caller_id = message.platform_specific["caller_id"]
-                action_count = self._action_counts[caller_id] + 1
+                action_count = self._action_counts.get(caller_id, 0) + 1
                 self._action_counts[caller_id] = action_count
 
                 if action_count > self._highest_action_count:
@@ -130,7 +159,7 @@ def _send_message(self: _Environment, message: Message, delay: int = 0) -> None:
             # Only non-composite-related messages count towards the action limit
             if message.type == MessageType.REQUEST and not self._cam.is_composite(message.id):
                 caller_id = message.platform_specific["caller_id"]
-                action_count = self._action_counts[caller_id] + 1
+                action_count = self._action_counts.get(caller_id, 0) + 1
                 self._action_counts[caller_id] = action_count
 
                 if action_count > self._highest_action_count:
