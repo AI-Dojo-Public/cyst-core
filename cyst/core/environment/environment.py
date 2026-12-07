@@ -190,7 +190,7 @@ class _Environment(Environment, PlatformInterface):
         self._cam = CompositeActionManagerImpl(self._tasks, self._spawn, self._behavioral_models,
                                                self._environment_messaging,
                                                self._environment_resources, self._general_configuration,
-                                               self._data_store, self._active_actions)
+                                               self.execute_task)
         ExternalResourcesImpl.cast_from(self._environment_resources.external).attach(self._tasks, self._spawn)
 
         # Services and actions depend on platform being initialized

@@ -37,7 +37,12 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
                        session: Optional[Session] = None,
                        auth: Optional[Union[Authorization, AuthenticationToken]] = None,
                        original_request: Optional[Request] = None) -> Request:
-        return self._env.platform.messaging.create_request(dst_ip, dst_service, action, session, auth, original_request)
+        request = self._env.platform.messaging.create_request(dst_ip, dst_service, action, session, auth,
+                                                              original_request)
+        if original_request:
+            # Sent as from the original request's sender; a service sending it sends it as itself (ServiceMessaging)
+            request.platform_specific["caller_id"] = original_request.platform_specific["caller_id"]
+        return request
 
     def create_response(self, request: Request, status: Status, content: Optional[Any] = None,
                         session: Optional[Session] = None,

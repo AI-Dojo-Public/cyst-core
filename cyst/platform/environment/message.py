@@ -204,7 +204,6 @@ class RequestImpl(MessageImpl, Request):
 
         if original_request:
             self.src_service = original_request.src_service
-            self.platform_specific["caller_id"] = original_request.platform_specific["caller_id"]
 
         self._action = action
 

@@ -7,6 +7,7 @@ from netaddr import IPNetwork, IPAddress
 from cyst.api.configuration import NodeConfig, PassiveServiceConfig, AccessLevel, ExploitConfig, VulnerableServiceConfig, \
     ActiveServiceConfig, RouterConfig, InterfaceConfig, ConnectionConfig, FirewallConfig, FirewallChainConfig
 from cyst.api.environment.configuration import EnvironmentConfiguration
+from cyst.api.environment.control import EnvironmentState
 from cyst.api.environment.environment import Environment
 from cyst.api.environment.message import Request, Response, Status, StatusOrigin, StatusValue, MessageType
 from cyst.api.environment.messaging import EnvironmentMessaging
@@ -409,3 +410,28 @@ class CompositeActionTest(unittest.TestCase):
         self._env.control.run()
 
         self.assertGreaterEqual(self._env.resources.clock.current_time(), 10, "Delay was applied successfully")
+
+    def test_0005_pauses_on_the_response_to_a_composite_action(self):
+        # A composite action is atomic for the agent: the run pauses on its response, as on any other
+        noop_action = self._actions["cam:composite:noop_action"]
+        delay_action = self._actions["cam:composite:delay_action"]
+        self._attacker_control.execute_action("192.168.0.2", "", noop_action)
+        self._attacker_control.execute_action("192.168.0.2", "", delay_action)
+
+        _, state = self._env.control.run()
+
+        self.assertEqual(state, EnvironmentState.PAUSED)
+        self.assertEqual(self._attacker_control.get_last_response().content, "Noop action finished")
+
+        _, state = self._env.control.run()
+
+        self.assertEqual(state, EnvironmentState.PAUSED)
+        self.assertEqual(self._attacker_control.get_last_response().content, "Delay action finished")
+
+    def test_0006_the_response_comes_after_the_flows_delay(self):
+        noop_action = self._actions["cam:composite:noop_action"]
+        self._attacker_control.execute_action("192.168.0.2", "", noop_action)
+
+        self._env.control.run()
+
+        self.assertEqual(self._env.resources.clock.current_time(), 1.0)
