@@ -6,6 +6,7 @@ from netaddr import IPNetwork, IPAddress
 from uuid import uuid4
 
 from cyst.api.environment.message import Message
+from cyst.api.utils.duration import Duration
 
 
 @dataclass
@@ -114,11 +115,11 @@ class Connection(ABC):
 
     @property
     @abstractmethod
-    def delay(self) -> int:
+    def delay(self) -> Duration:
         """
-        Returns the delay of the connection in simulated time units.
+        Returns the delay of the connection in the platform's time.
 
-        :rtype: int
+        :return: The delay of the connection.
         """
 
     @property
@@ -131,23 +132,23 @@ class Connection(ABC):
         """
 
     @abstractmethod
-    def set_params(self, delay: Optional[int] = None, blocked: Optional[bool] = None) -> None:
+    def set_params(self, delay: Optional[Duration] = None, blocked: Optional[bool] = None) -> None:
         """
         Sets the connection parameters, such as delay and blocked.
 
-        :param delay: The delay of the connection in simulated time units.
-        :type delay: int
+        :param delay: The delay of the connection in the platform's time.
+        :type delay: Duration
 
         :param blocked: Whether the connection is blocked or not.
         :type blocked: bool
         """
 
     @abstractmethod
-    def evaluate(self, message: Message) -> Tuple[int, Message]:
+    def evaluate(self, message: Message) -> Tuple[Optional[Duration], Message]:
         """
         Evaluates the message based on the connection properties. The properties are checked in this order:
 
-        1. The message is dropped: new response is formed from the message and delay is set to -1
+        1. The message is dropped: the message is returned alongside no delay (None)
         2. The message is delayed: the original message is returned alongside connections's delay
         3. The message is passed through: the original message is returned alongside 0 delay
 

@@ -2,7 +2,6 @@ from netaddr import IPAddress
 from typing import List, Union, Optional, Tuple, Dict
 
 from cyst.api.host.service import Service, ActiveService
-from cyst.api.environment.message import MessageType
 from cyst.api.network.node import Node
 from cyst.api.network.elements import Interface
 
@@ -74,13 +73,6 @@ class NodeImpl(Node):
         index = len(self._interfaces) - 1
         i.set_index(index)
         return index
-
-    async def process_message(self, message, delay: float) -> int:
-        if message.type == MessageType.ACK:
-            return 0
-
-        print("Processing message at node {}. {}".format(self.id, message))
-        return 0
 
     @property
     def shell(self) -> Optional[Service]:

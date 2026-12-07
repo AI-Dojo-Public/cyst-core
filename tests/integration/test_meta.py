@@ -15,6 +15,7 @@ from cyst.api.environment.message import StatusOrigin, StatusValue, Status
 from cyst.api.network.firewall import FirewallPolicy, FirewallChainType
 from cyst.api.network.node import Node
 from cyst.api.network.session import Session
+from cyst.api.utils.duration import secs
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
 
@@ -22,7 +23,7 @@ local_password_auth = AuthenticationProviderConfig(
     provider_type=AuthenticationProviderType.LOCAL,
     token_type=AuthenticationTokenType.PASSWORD,
     token_security=AuthenticationTokenSecurity.SEALED,
-    timeout=30
+    timeout=secs(30)
 )
 
 ssh_service = PassiveServiceConfig(

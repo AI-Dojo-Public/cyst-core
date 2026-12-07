@@ -21,6 +21,7 @@ from cyst.api.logic.access import Authorization, AuthenticationToken, Authentica
 from cyst.api.logic.metadata import Metadata
 from cyst.api.network.session import Session
 from cyst.api.utils.counter import Counter
+from cyst.api.utils.duration import Duration, secs
 
 
 class ResourcesState(Enum):
@@ -232,7 +233,7 @@ class ExternalResourcesImpl(ExternalResources):
             if isinstance(resource, ResourceImpl):
                 resource.close()
 
-    async def send_async(self, resource: Union[str, Resource], data: str, params: Optional[dict[str, str]] = None, timeout: float = 0.0) -> int:
+    async def send_async(self, resource: Union[str, Resource], data: str, params: Optional[dict[str, str]] = None, timeout: Duration = secs(0)) -> int:
         r = resource
         if isinstance(resource, str):
             r = self.create_resource(resource, params)
@@ -252,7 +253,7 @@ class ExternalResourcesImpl(ExternalResources):
 
     # Not really nice code duplication. But I still need to decide on whether jump into the rabbit hole and go full-on
     # on asyncio processing in the engine.
-    def send(self, resource: Union[str, Resource], data: str, params: Optional[dict[str, str]] = None, timeout: float = 0.0, callback_service: Optional[ActiveService] = None) -> None:
+    def send(self, resource: Union[str, Resource], data: str, params: Optional[dict[str, str]] = None, timeout: Duration = secs(0), callback_service: Optional[ActiveService] = None) -> None:
         r = resource
         if isinstance(resource, str):
             r = self.create_resource(resource, params)
@@ -264,11 +265,11 @@ class ExternalResourcesImpl(ExternalResources):
             r.open()
 
         task = self._loop.create_task(r.send(data, params))
-        self._tasks[task.get_name()] = (callback_service, task, r, self._clock.current_time() + timeout)
+        self._tasks[task.get_name()] = (callback_service, task, r, self._clock.current_time() + timeout.to_float())
         task.add_done_callback(self._process_finished_tasks)
-        heappush(self._pending, self._clock.current_time() + timeout)
+        heappush(self._pending, self._clock.current_time() + timeout.to_float())
 
-    async def fetch_async(self, resource: Union[str, Resource], params: Optional[dict[str, str]] = None, timeout: float = 0.0) -> Optional[str]:
+    async def fetch_async(self, resource: Union[str, Resource], params: Optional[dict[str, str]] = None, timeout: Duration = secs(0)) -> Optional[str]:
         r = resource
         if isinstance(resource, str):
             r = self.create_resource(resource, params)
@@ -286,7 +287,7 @@ class ExternalResourcesImpl(ExternalResources):
 
         return result
 
-    def fetch(self, resource: Union[str, Resource], params: Optional[dict[str, str]] = None, timeout: float = 0.0, callback_service: Optional[ActiveService] = None) -> None:
+    def fetch(self, resource: Union[str, Resource], params: Optional[dict[str, str]] = None, timeout: Duration = secs(0), callback_service: Optional[ActiveService] = None) -> None:
         r = resource
         if isinstance(resource, str):
             r = self.create_resource(resource, params)
@@ -298,11 +299,11 @@ class ExternalResourcesImpl(ExternalResources):
             r.open()
 
         task = self._loop.create_task(r.receive(params))
-        self._tasks[task.get_name()] = (callback_service, task, r, self._clock.current_time() + timeout)
+        self._tasks[task.get_name()] = (callback_service, task, r, self._clock.current_time() + timeout.to_float())
         task.add_done_callback(self._process_finished_tasks)
-        heappush(self._pending, self._clock.current_time() + timeout)
+        heappush(self._pending, self._clock.current_time() + timeout.to_float())
 
-    async def _schedule_task(self, resource: ResourceImpl, resource_op: ResourceOp, data: str, params: Optional[dict[str, str]], timeout: float = 0.0) -> None | str | int:
+    async def _schedule_task(self, resource: ResourceImpl, resource_op: ResourceOp, data: str, params: Optional[dict[str, str]], timeout: Duration = secs(0)) -> None | str | int:
         # A future the environment owns: the awaiting task is blocked, and time may advance up to the deadline.
         future = self._environment_tasks.future() if self._environment_tasks else self._loop.create_future()
 
@@ -311,7 +312,7 @@ class ExternalResourcesImpl(ExternalResources):
         else:
             task = self._loop.create_task(resource.receive(params))
 
-        deadline = self._clock.current_time() + timeout
+        deadline = self._clock.current_time() + timeout.to_float()
         self._tasks[task.get_name()] = (future, task, resource, deadline)
         task.add_done_callback(self._process_finished_tasks)
         heappush(self._pending, deadline)

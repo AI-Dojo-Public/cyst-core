@@ -7,6 +7,7 @@ from netaddr import IPAddress
 from cyst.api.environment.message import Message
 from cyst.api.host.service import ActiveService
 from cyst.api.logic.metadata import T
+from cyst.api.utils.duration import Duration
 
 
 class TrafficPoint(Enum):
@@ -153,7 +154,7 @@ class TrafficProcessor(ActiveService):
     operations: ClassVar[FrozenSet[TrafficOperation]] = frozenset()
 
     @abstractmethod
-    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, float]:
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         """
         Processes a message at the processor's node. Messages addressed to the processor itself still go to
         :func:`ActiveService.process_message`.

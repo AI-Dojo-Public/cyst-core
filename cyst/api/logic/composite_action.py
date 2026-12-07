@@ -1,14 +1,15 @@
 from abc import abstractmethod
 
 from cyst.api.environment.message import Request
+from cyst.api.utils.duration import Duration, secs
 
 
 class CompositeActionManager:
 
     @abstractmethod
-    async def call_action(self, request: Request, delay: float = 0.0) -> None:
+    async def call_action(self, request: Request, delay: Duration = secs(0)) -> None:
         pass
 
     @abstractmethod
-    async def delay(self, delay: float = 0.0) -> None:
+    async def delay(self, delay: Duration = secs(0)) -> None:
         pass

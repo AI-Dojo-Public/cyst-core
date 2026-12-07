@@ -8,7 +8,8 @@ from flags import Flags
 from netaddr import IPAddress
 from serde import serde
 
-from cyst.api.utils.serialization import ip_field, flags_field
+from cyst.api.utils.duration import Duration
+from cyst.api.utils.serialization import ip_field, flags_field, duration_field
 
 if TYPE_CHECKING:
     from cyst.api.environment.message import MessageType
@@ -86,8 +87,8 @@ class Flow:
     :param packet_count: A number of packets aggregated into the flow.
     :type packet_count: int
 
-    :param duration: A number of simulated time units it took for the flow to realize.
-    :type duration: int
+    :param duration: How long it took for the flow to realize, in the platform's time.
+    :type duration: Duration
 
     :param flags: A set of TCP flags.
     :type flags: TCPFlags
@@ -98,7 +99,7 @@ class Flow:
     id: str
     direction: FlowDirection
     packet_count: int
-    duration: int
+    duration: Duration = duration_field()
     flags: TCPFlags = flags_field(TCPFlags)
     protocol: Protocol
 

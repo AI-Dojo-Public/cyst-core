@@ -35,6 +35,7 @@ from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import ActiveServiceDescription, Service
 from cyst.api.network.session import Session, SessionKind
 from cyst.api.network.traffic import TrafficProcessor, TrafficControl, TrafficPoint
+from cyst.api.utils.duration import Duration, secs
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
 
@@ -78,13 +79,13 @@ class Probe(TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
-        return True, 0
+    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
+        return True, secs(0)
 
-    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, float]:
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         TRACE.append(Sighting(self._node, control.point, message.type, message.src_ip, message.src_service,
                               message.dst_ip, message.dst_service, self._clock.current_time()))
-        return True, 0
+        return True, secs(0)
 
 
 def leg(type: MessageType, nodes: List[str], src_ip: IPAddress, dst_ip: IPAddress, first: TrafficPoint = OUT,
@@ -201,12 +202,12 @@ class SessionTestCase(unittest.TestCase):
     def opens_sessions(self, id: str, reverse_direction: bool = False) -> None:
         """Makes the actor answer each request with a session opened from it."""
         def open_session_and_respond(messaging: EnvironmentMessaging, resources: EnvironmentResources,
-                                     message: Message) -> Tuple[bool, int]:
+                                     message: Message) -> Tuple[bool, Duration]:
             request = message.cast_to(Request)
             session = messaging.open_session(request, reverse_direction)
             messaging.send_message(messaging.create_response(request, Status(StatusOrigin.SERVICE,
                                                                               StatusValue.SUCCESS), session=session))
-            return True, 0
+            return True, secs(0)
 
         self.actor(id).set_request_callback(open_session_and_respond)
 

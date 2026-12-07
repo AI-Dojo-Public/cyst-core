@@ -11,6 +11,7 @@ from cyst.api.environment.clock import Clock
 from cyst.api.environment.message import Message
 from cyst.api.environment.platform_specification import PlatformType
 from cyst.api.host.service import ActiveService
+from cyst.api.utils.duration import Duration
 
 from cyst.platform.environment.message import TimeoutImpl
 
@@ -47,7 +48,7 @@ class PlatformClock(Clock):
             return datetime.fromtimestamp(self.current_time())
         return datetime.fromtimestamp(self._start + self._time)
 
-    def timeout(self, callback: Union[ActiveService, Callable[[Message], Tuple[bool, int]]], delay: float,
+    def timeout(self, callback: Union[ActiveService, Callable[[Message], Tuple[bool, Duration]]], delay: Duration,
                 parameter: Any = None) -> None:
         timeout = TimeoutImpl(callback, self.current_time(), delay, parameter,
                               metadata=self._platform._platform_interface.create_metadata())

@@ -5,6 +5,7 @@ from typing import Any, Union, Callable, Tuple
 
 from cyst.api.environment.message import Message
 from cyst.api.host.service import ActiveService
+from cyst.api.utils.duration import Duration
 
 
 class Clock(ABC):
@@ -32,11 +33,12 @@ class Clock(ABC):
 
     @versionchanged(version="0.6.0", reason="Changed delay type to float and added support for generic callbacks.")
     @abstractmethod
-    def timeout(self, callback: Union[ActiveService, Callable[[Message], Tuple[bool, int]]], delay: float, parameter: Any = None) -> None:
+    def timeout(self, callback: Union[ActiveService, Callable[[Message], Tuple[bool, Duration]]], delay: Duration,
+                parameter: Any = None) -> None:
         """ Schedule a timeout message. This acts like a time callback and enables inclusion of any kind of data.
 
         :param callback: Either a service, which should receive the timeout message, or an arbitrary callback.
-        :param delay: The duration of the timeout in simulation time.
+        :param delay: The duration of the timeout in the platform's time.
         :param parameter: The included data. They will not be modified.
         :return: None
         """

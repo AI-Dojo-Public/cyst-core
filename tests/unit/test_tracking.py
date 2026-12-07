@@ -24,6 +24,7 @@ from cyst.api.environment.message import Request
 from cyst.api.environment.stores import TrackedEntry
 from cyst.api.logic.metadata import MetadataExtensionDescription, Visibility, FlowMetadata, Flow, FlowDirection, \
     TCPFlags, Protocol
+from cyst.api.utils.duration import secs
 from cyst.api.utils.serialization import ip_field, flags_field
 
 TARGET_IP = "10.0.0.2"
@@ -295,7 +296,7 @@ class SerializationTest(unittest.TestCase):
     def test_0004_flow_metadata_round_trips(self):
         # The built-in cyst:flow follows the guidance it gives to plugins.
         flow = FlowMetadata(src_ip=IPAddress("10.200.0.17"), dst_ip=IPAddress("10.20.0.10"), dst_service="kube_api",
-                            flows=[Flow(id="1", direction=FlowDirection.REQUEST, packet_count=12, duration=3,
+                            flows=[Flow(id="1", direction=FlowDirection.REQUEST, packet_count=12, duration=secs(3),
                                         flags=TCPFlags.S | TCPFlags.A, protocol=Protocol.TCP)])
 
         self.assertEqual(from_dict(FlowMetadata, to_dict(flow)), flow)

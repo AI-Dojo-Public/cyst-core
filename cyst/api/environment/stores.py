@@ -166,7 +166,7 @@ class TrackedEntry:
     :param category: The category of the entry, namespaced, e.g., "fr:evidence".
     :type category: str
 
-    :param time: The simulation time when the entry was tracked.
+    :param time: The platform's time when the entry was tracked.
     :type time: float
 
     :param entry: The entry as it was tracked.
@@ -196,7 +196,7 @@ class Tracking(ABC):
     def track(self, category: str, entry: Any, message: Optional[Message] = None,
               metadata: Optional[List[str]] = None) -> None:
         """
-        Tracks an entry. The entry is stored as a copy, together with the current simulation time.
+        Tracks an entry. The entry is stored as a copy, together with the platform's current time.
 
         Entries are serialized only when a data store backend needs it. To be serializable, an entry should be a
         dataclass decorated with pyserde's `@serde`, with fields of other types than pyserde handles made serializable,

@@ -44,6 +44,7 @@ from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import ActiveService, ActiveServiceDescription, Service
 from cyst.api.logic.action import ActionDescription, ActionType
 from cyst.api.network.node import Node
+from cyst.api.utils.duration import Duration, secs
 
 AGENT_IP = IPAddress("10.0.0.2")
 OTHER_IP = IPAddress("10.0.0.3")
@@ -82,12 +83,12 @@ class Scripted(ActiveService):
         self.run_returned = True
         self.trace.append("run returned")
 
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
+    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
         self.received.append(message)
         self.trace.append(f"message {message.type.name}")
         if self.on_message:
             await self.on_message(self, message)
-        return True, 0
+        return True, secs(0)
 
     # Helpers for the scripts
     def now(self) -> float:
@@ -122,14 +123,14 @@ class FlowModel:
             platform=[PlatformSpecification(PlatformType.SIMULATED_TIME, "CYST")],
             description="Two echoes in parallel, then a delay", parameters=[]))
 
-    async def action_flow(self, message: Request) -> Tuple[int, Response]:
+    async def action_flow(self, message: Request) -> Tuple[Duration, Response]:
         echo = self._res.action_store.get("cyst:test:echo_success")
         first = self._msg.create_request(TARGET_IP, "web", echo, original_request=message)
         second = self._msg.create_request(TARGET_IP, "web", echo, original_request=message)
         responses = await asyncio.gather(self._cam.call_action(first), self._cam.call_action(second))
-        await self._cam.delay(3)
+        await self._cam.delay(secs(3))
         self.completed_at = self._res.clock.current_time()
-        return 0, self._msg.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
+        return secs(0), self._msg.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
                                             content=[r.status.value for r in responses])
 
     async def action_effect(self, message: Request, node: Node):
@@ -245,7 +246,7 @@ class TimeTest(RunLoopTestCase):
         fired: List[float] = []
 
         async def run(s: Scripted):
-            s.res.clock.timeout(lambda m: (fired.append(s.now()), (True, 0))[1], 1)
+            s.res.clock.timeout(lambda m: (fired.append(s.now()), (True, secs(0)))[1], secs(1))
             before = s.now()
             await asyncio.sleep(0.05)   # foreign: not the environment's
             s.trace.append(f"{before} -> {s.now()}")
@@ -263,7 +264,7 @@ class TimeTest(RunLoopTestCase):
 
         async def run(s: Scripted):
             s.send_echo()
-            s.res.clock.timeout(lambda m: (fired.append(s.now()), (True, 0))[1], 5)
+            s.res.clock.timeout(lambda m: (fired.append(s.now()), (True, secs(0)))[1], secs(5))
 
         async def message(s: Scripted, m: Message):
             if isinstance(m, Response):
@@ -288,12 +289,12 @@ class TimeTest(RunLoopTestCase):
             def at_one(m):
                 fired.append(("at one", s.now()))
                 # Scheduled for now: still before time moves on.
-                clock.timeout(lambda m: (fired.append(("zero delay", s.now())), (True, 0))[1], 0)
-                return True, 0
+                clock.timeout(lambda m: (fired.append(("zero delay", s.now())), (True, secs(0)))[1], secs(0))
+                return True, secs(0)
 
-            clock.timeout(at_one, 1)
-            clock.timeout(lambda m: (fired.append(("also at one", s.now())), (True, 0))[1], 1)
-            clock.timeout(lambda m: (fired.append(("at two", s.now())), (True, 0))[1], 2)
+            clock.timeout(at_one, secs(1))
+            clock.timeout(lambda m: (fired.append(("also at one", s.now())), (True, secs(0)))[1], secs(1))
+            clock.timeout(lambda m: (fired.append(("at two", s.now())), (True, secs(0)))[1], secs(2))
 
         self.configure(agent={"run": run})
         self._env.control.run()
@@ -324,7 +325,7 @@ class TimeTest(RunLoopTestCase):
         fired: List[float] = []
 
         async def run(s: Scripted):
-            s.res.clock.timeout(lambda m: (fired.append(s.now()), (True, 0))[1], 0.5)
+            s.res.clock.timeout(lambda m: (fired.append(s.now()), (True, secs(0)))[1], secs(0.5))
 
         self.configure(agent={"run": run})
         self._env.control.run()
@@ -342,7 +343,7 @@ class ExternalResourceTimeTest(RunLoopTestCase):
         delivered: List[float] = []
 
         async def run(s: Scripted):
-            await s.res.external.fetch_async("slow://anything", timeout=3)
+            await s.res.external.fetch_async("slow://anything", timeout=secs(3))
             delivered.append(s.now())
 
         self.configure(agent={"run": run})
@@ -357,8 +358,8 @@ class ExternalResourceTimeTest(RunLoopTestCase):
         delivered: List[float] = []
 
         async def run(s: Scripted):
-            s.res.clock.timeout(lambda m: (True, 0), 10)
-            await s.res.external.fetch_async("slow://anything", timeout=1)
+            s.res.clock.timeout(lambda m: (True, secs(0)), secs(10))
+            await s.res.external.fetch_async("slow://anything", timeout=secs(1))
             delivered.append(s.now())
 
         self.configure(agent={"run": run})
@@ -373,7 +374,7 @@ class ExternalResourceTimeTest(RunLoopTestCase):
 
         def callback_run(s: Scripted):
             async def run(s: Scripted):
-                s.res.external.fetch("slow://anything", timeout=2, callback_service=s)
+                s.res.external.fetch("slow://anything", timeout=secs(2), callback_service=s)
             return run
 
         async def message(s: Scripted, m: Message):
@@ -426,8 +427,8 @@ class StopTest(RunLoopTestCase):
         fired: List[float] = []
 
         async def run(s: Scripted):
-            s.res.clock.timeout(lambda m: (fired.append(s.now()), (True, 0))[1], 10)
-            s.res.clock.timeout(lambda m: (fired.append(s.now()), (True, 0))[1], 100)
+            s.res.clock.timeout(lambda m: (fired.append(s.now()), (True, secs(0)))[1], secs(10))
+            s.res.clock.timeout(lambda m: (fired.append(s.now()), (True, secs(0)))[1], secs(100))
 
         self.configure(agent={"run": run}, max_running_time=10)
         _, state = self._env.control.run()
@@ -614,7 +615,7 @@ class EndTest(RunLoopTestCase):
 
     def test_0004_the_virtual_duration_is_stored(self):
         async def run(s: Scripted):
-            s.res.clock.timeout(lambda m: (True, 0), 7)
+            s.res.clock.timeout(lambda m: (True, secs(0)), secs(7))
 
         self.configure(agent={"run": run})
         self._env.control.run()
@@ -677,10 +678,10 @@ class ServiceRunTest(RunLoopTestCase):
             service = configuration.service.create_active_service("test_scripted", "late", "late", node,
                                                                   configuration={"run": late_run}, id="b.late")
             configuration.node.add_service(node, service)
-            return True, 0
+            return True, secs(0)
 
         async def run(s: Scripted):
-            s.res.clock.timeout(create, 1)
+            s.res.clock.timeout(create, secs(1))
 
         self.configure(agent={"run": run})
         self._env.control.run()
@@ -719,7 +720,7 @@ class RealTimeTest(RunLoopTestCase):
         async def message(s: Scripted, m: Message):
             if isinstance(m, Response):
                 events.append("thinking")
-                s.res.clock.timeout(lambda m: (events.append("timeout"), (True, 0))[1], 0.1)
+                s.res.clock.timeout(lambda m: (events.append("timeout"), (True, secs(0)))[1], secs(0.1))
                 await asyncio.sleep(0.4)
                 events.append("thought")
 
@@ -736,7 +737,7 @@ class ServiceTimeoutTest(RunLoopTestCase):
 
     def test_0000_delivered_to_process_message(self):
         async def run(s: Scripted):
-            s.res.clock.timeout(s, 2, "a parameter")
+            s.res.clock.timeout(s, secs(2), "a parameter")
 
         async def message(s: Scripted, m: Message):
             if isinstance(m, Timeout):
@@ -750,7 +751,7 @@ class ServiceTimeoutTest(RunLoopTestCase):
 
     def test_0001_held_until_run_returns(self):
         async def run(s: Scripted):
-            s.res.clock.timeout(s, 0)
+            s.res.clock.timeout(s, secs(0))
             await asyncio.sleep(0.05)
 
         self.configure(agent={"run": run})
@@ -761,7 +762,7 @@ class ServiceTimeoutTest(RunLoopTestCase):
 
     def test_0002_a_fault_in_it_is_a_fault(self):
         async def run(s: Scripted):
-            s.res.clock.timeout(s, 1)
+            s.res.clock.timeout(s, secs(1))
 
         async def message(s: Scripted, m: Message):
             if isinstance(m, Timeout):

@@ -12,6 +12,7 @@ from cyst.api.environment.environment import Environment
 from cyst.api.environment.message import Status, StatusOrigin, StatusValue
 from cyst.api.host.service import Service
 from cyst.api.logic.access import AccessLevel
+from cyst.api.utils.duration import secs
 from cyst.api.network.firewall import FirewallPolicy, FirewallChainType
 from cyst.api.network.node import Node
 #from cyst.core.environment.message import MessageImpl
@@ -176,7 +177,7 @@ class TestReverseShell(unittest.TestCase):
         configuration = {
             "ignore_requests": False,
             "target": (IPAddress(ATTACKER), "scripted_attacker"),
-            "delay": 30,  # not useful in this synthetic test
+            "delay": secs(30),  # not useful in this synthetic test
             "origin": request
         }
 

@@ -5,6 +5,7 @@ from cyst.api.environment.message import Request, Response, Message, MessageType
 from cyst.api.host.service import Service
 from cyst.api.logic.metadata import Metadata, T
 from cyst.api.network.node import Node
+from cyst.api.utils.duration import Duration, secs
 
 
 class PlatformMetadata(Metadata):
@@ -94,7 +95,8 @@ class PlatformInterface(ABC):
     """
 
     @abstractmethod
-    def execute_task(self, task: Message, service: Optional[Service] = None, node: Optional[Node] = None, delay: float = 0.0) -> Tuple[bool, float]:
+    def execute_task(self, task: Message, service: Optional[Service] = None, node: Optional[Node] = None,
+                     delay: Duration = secs(0)) -> Tuple[bool, Duration]:
         """
         Instruct the core to execute included action with the appropriate behavioral model. The function signature
         follows the signature of :func:`cyst.api.logic.behavioral_model.action_effect`.
@@ -113,13 +115,13 @@ class PlatformInterface(ABC):
         :type node: Optional[Node]
 
         :param delay: A delay before the execution of the action.
-        :type delay: float
+        :type delay: Duration
 
         :return: A tuple indicating whether the action was successfully executed and how long the execution took.
         """
 
     @abstractmethod
-    def process_response(self, response: Response) -> Tuple[bool, int]:
+    def process_response(self, response: Response, delay: Duration = secs(0)) -> Tuple[bool, Duration]:
         pass
 
     @abstractmethod

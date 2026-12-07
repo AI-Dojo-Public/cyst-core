@@ -7,6 +7,7 @@ from cyst.api.environment.message import Message, Request, Response, Status, Sig
 from cyst.api.logic.action import Action
 from cyst.api.logic.access import Authorization, AuthenticationTarget, AuthenticationToken
 from cyst.api.network.session import Session, SessionKind
+from cyst.api.utils.duration import Duration, secs
 
 
 class EnvironmentMessaging(ABC):
@@ -15,7 +16,7 @@ class EnvironmentMessaging(ABC):
     """
 
     @abstractmethod
-    def send_message(self, message: Message, delay: float = 0.0) -> None:
+    def send_message(self, message: Message, delay: Duration = secs(0)) -> None:
         """
         Sends a message into the simulation for processing. The system will attempt to route the message to its
         destination. If there is a problem with delivery, an indication of it will be received in form of another
@@ -24,9 +25,9 @@ class EnvironmentMessaging(ABC):
         :param message: The message to be sent.
         :type message: Message
 
-        :param delay: Simulation time delay between calling of this function and the actual dispatching of the message
-            into the simulated infrastructure.
-        :type delay: float
+        :param delay: A delay, in the platform's time, between calling of this function and the actual dispatching of
+            the message into the simulated infrastructure.
+        :type delay: Duration
 
         :return: None
         """

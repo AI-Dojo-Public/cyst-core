@@ -17,6 +17,7 @@ Example:
     class Observation:
         src_ip: Optional[IPAddress] = ip_field(default=None)
         flags: TCPFlags = flags_field(TCPFlags, default=TCPFlags.S)
+        took: Duration = duration_field(default=msecs(20))
 """
 
 from dataclasses import field
@@ -24,6 +25,8 @@ from typing import Any, Optional, Type
 
 from flags import Flags
 from netaddr import IPAddress
+
+from cyst.api.utils.duration import secs
 
 
 def _ip_to_str(value: Optional[IPAddress]) -> Optional[str]:
@@ -62,4 +65,19 @@ def flags_field(flags_type: Type[Flags], **kwargs) -> Any:
     metadata = dict(kwargs.pop("metadata", {}))
     metadata["serde_serializer"] = lambda value: None if value is None else value.to_simple_str()
     metadata["serde_deserializer"] = lambda value: None if value is None else flags_type.from_simple_str(value)
+    return field(metadata=metadata, **kwargs)
+
+
+def duration_field(**kwargs) -> Any:
+    """
+    Creates a dataclass field of the type Duration (or Optional[Duration]), which pyserde serializes as a number of
+    seconds.
+
+    :param kwargs: Arguments of :func:`dataclasses.field`, such as `default`.
+
+    :return: The field.
+    """
+    metadata = dict(kwargs.pop("metadata", {}))
+    metadata["serde_serializer"] = lambda value: None if value is None else value.to_float()
+    metadata["serde_deserializer"] = lambda value: None if value is None else secs(value)
     return field(metadata=metadata, **kwargs)

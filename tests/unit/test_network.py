@@ -20,6 +20,7 @@ from cyst.api.logic.access import AccessLevel, AuthenticationProviderType, Authe
 from cyst.api.network.elements import Route
 from cyst.api.network.firewall import FirewallRule, FirewallPolicy
 from cyst.api.network.node import Node
+from cyst.api.utils.duration import Duration, secs
 
 # from cyst.core.logic.access import AuthenticationTokenImpl
 
@@ -228,7 +229,7 @@ class TestSessions(unittest.TestCase):
                 provider_type=AuthenticationProviderType.LOCAL,
                 token_type=AuthenticationTokenType.PASSWORD,
                 token_security=AuthenticationTokenSecurity.SEALED,
-                timeout=30
+                timeout=secs(30)
             )
 
         ssh_service = PassiveServiceConfig \
@@ -705,12 +706,12 @@ class TestSessions(unittest.TestCase):
             ScriptedActorControl)
 
         # A function to open a session as a reaction to an incoming request
-        def open_session_and_respond(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> Tuple[bool, int]:
+        def open_session_and_respond(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> Tuple[bool, Duration]:
             request = message.cast_to(Request)
             session = messaging.open_session(request)
             res = messaging.create_response(request, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS), session=session)
             messaging.send_message(res)
-            return True, 1
+            return True, secs(1)
 
         actor2.set_request_callback(open_session_and_respond)
 
@@ -1117,17 +1118,17 @@ class TestConnection(unittest.TestCase):
         self.assertEqual(len(connections), 1, "Got the correct number of connections")
         self.assertEqual(connections[0], self.source_node.interfaces[0].connection, "Got the correct connection")
         self.assertFalse(connections[0].blocked, "Connection is initialized as not blocked")
-        self.assertEqual(connections[0].delay, 0, "Connection's delay is initialized to 0")
+        self.assertEqual(connections[0].delay, secs(0), "Connection's delay is initialized to 0")
 
     def test_0002_set_params(self) -> None:
         connection = self.env.configuration.network.get_connections(self.destination_node)[0]
-        connection.set_params(delay=10, blocked=True)
-        self.assertEqual(connection.delay, 10, "Delay set to 10")
+        connection.set_params(delay=secs(10), blocked=True)
+        self.assertEqual(connection.delay, secs(10), "Delay set to 10")
         self.assertTrue(connection.blocked, "Connection set to blocked")
 
     def test_0003_delay(self) -> None:
         connection = self.env.configuration.network.get_connections(self.destination_node)[0]
-        connection.set_params(delay=10)
+        connection.set_params(delay=secs(10))
         action = self.env.resources.action_store.get("cyst:test:echo_success")
         assert action
 

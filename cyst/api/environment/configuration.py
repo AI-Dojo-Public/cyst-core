@@ -1099,7 +1099,8 @@ class AccessConfiguration(ABC):
     @abstractmethod
     def create_authentication_provider(self, provider_type: AuthenticationProviderType,
                                        token_type: AuthenticationTokenType, security: AuthenticationTokenSecurity,
-                                       ip: Optional[IPAddress], timeout: int, id: str = "") -> AuthenticationProvider:
+                                       ip: Optional[IPAddress], timeout: Duration,
+                                       id: str = "") -> AuthenticationProvider:
         """
         Authentication provider represents an authentication mechanism that can be employed in services via the access
         scheme mechanism.
@@ -1117,9 +1118,9 @@ class AccessConfiguration(ABC):
             address where this provider can be accessed.
         :type ip: Optional[IPAddress]
 
-        :param timeout: A number of simulated time units that can elapse from the initiation of authentication exchange
+        :param timeout: How long, in the platform's time, an authentication exchange can take from its initiation
             before the attempt is discarded as unsuccessful.
-        :type timeout: int
+        :type timeout: Duration
 
         :param id: A unique identification of the provider within the simulation. If no value is provided, the system
                    will generate a unique one.
@@ -1317,7 +1318,7 @@ class AccessConfiguration(ABC):
     @abstractmethod
     def disable_authentication_token(self, provider: AuthenticationProvider, token: AuthenticationToken, time: int) -> None:
         """
-        Disables given token until given simulation time.
+        Disables given token until given time of the platform.
 
         :param provider: An authentication provider that contains token to be disabled.
         :type provider: AuthenticationProvider
@@ -1325,7 +1326,7 @@ class AccessConfiguration(ABC):
         :param token: An authentication token to be disabled.
         :type token: AuthenticationToken
 
-        :param time: Simulation time
+        :param time: A time of the platform.
         :type time: int
 
         :return: None

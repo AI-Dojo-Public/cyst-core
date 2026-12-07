@@ -4,6 +4,8 @@ from enum import Enum
 from typing import List, Optional, Tuple
 from netaddr import IPAddress, IPNetwork
 
+from cyst.api.utils.duration import Duration
+
 
 class FirewallPolicy(Enum):
     """
@@ -138,7 +140,7 @@ class Firewall(ABC):
         """
 
     @abstractmethod
-    def evaluate(self, src_ip: IPAddress, dst_ip: IPAddress, dst_service: str) -> Tuple[bool, int]:
+    def evaluate(self, src_ip: IPAddress, dst_ip: IPAddress, dst_service: str) -> Tuple[bool, Duration]:
         """
         Evaluates, whether a traffic with given source and destination will pass through or not, according to the rules.
 

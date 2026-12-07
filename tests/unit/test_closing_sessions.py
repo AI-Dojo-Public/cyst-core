@@ -30,6 +30,7 @@ from cyst.api.host.service import ActiveService, ActiveServiceDescription, Servi
 from cyst.api.network.node import Node
 from cyst.api.network.session import Session
 from cyst.api.network.traffic import TrafficProcessor, TrafficControl, TrafficPoint
+from cyst.api.utils.duration import Duration, secs
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
 
@@ -52,8 +53,8 @@ class Closer(ActiveService):
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
-        return True, 0
+    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
+        return True, secs(0)
 
     def close(self, session: Session) -> None:
         self._msg.close_session(session)
@@ -70,15 +71,15 @@ class Trigger(TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
-        return True, 0
+    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
+        return True, secs(0)
 
-    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, float]:
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         TRACE.append((self._node, control.point, message.type))
         if self.on_request and isinstance(message, Request) and control.point == self.point:
             on_request, self.on_request = self.on_request, None
             on_request()
-        return True, 0
+        return True, secs(0)
 
 
 TEST_SERVICES = [

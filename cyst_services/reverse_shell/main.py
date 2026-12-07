@@ -8,6 +8,7 @@ from cyst.api.environment.message import Message, MessageType, Request, Response
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import ActiveService, ActiveServiceDescription
+from cyst.api.utils.duration import Duration, secs
 
 
 class ReverseShell(ActiveService):
@@ -28,7 +29,7 @@ class ReverseShell(ActiveService):
         else:
             raise ValueError("Reverse shell requires the request which inicialized it")
 
-        self._delay: int = delay if args and (delay := args.get("delay")) else 0
+        self._delay: Duration = delay if args and (delay := args.get("delay")) else secs(0)
         self._ignore_requests = args is None or args.get("ignore_requests", True)
 
         if args and (target := args.get("target")):
@@ -43,9 +44,9 @@ class ReverseShell(ActiveService):
     async def run(self) -> None:
         self._log.info("Launched a reverse shell service")
         self._log.debug(f"Sending intial request to {self._target}")
-        self._request_open_session(delay=0)
+        self._request_open_session(delay=secs(0))
 
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
+    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
         self._log.debug(f"Processing message {message.id} : {message}")
 
         is_from_target = (message.src_ip, message.src_service) == self._target
@@ -62,14 +63,14 @@ class ReverseShell(ActiveService):
 
             self._log.debug(f"Sending another open session request to {self._target}")
             self._request_open_session(self._delay)
-            return True, 1
+            return True, secs(1)
 
         if message.type is MessageType.REQUEST and not self._ignore_requests:
             self._respond_with_error(message.cast_to(Request), "Service doesn't accept requests")
 
-        return False, 1
+        return False, secs(1)
 
-    def _request_open_session(self, delay: int) -> None:
+    def _request_open_session(self, delay: Duration) -> None:
         dst_address, dst_service = self._target
         request = self._messaging.create_request(dst_address, dst_service, self._open_session)
         self._messaging.send_message(request, delay)

@@ -8,6 +8,7 @@ from cyst.api.environment.platform_interface import PlatformMetadata
 from cyst.api.environment.stores import Tracking
 from cyst.api.logic.metadata import T
 from cyst.api.network.traffic import TrafficControl, TrafficOperation, TrafficPoint, TrafficProcessor
+from cyst.api.utils.duration import Duration, secs
 
 from cyst.platform.environment.message import MessageImpl
 from cyst.platform.environment.replies import drop
@@ -99,7 +100,7 @@ def is_local(node: NodeImpl, ip: IPAddress) -> bool:
 
 
 async def process_traffic(platform: CYSTPlatform, node: NodeImpl, message: MessageImpl, point: TrafficPoint,
-                          legacy: bool = True) -> Tuple[bool, float, bool]:
+                          legacy: bool = True) -> Tuple[bool, Duration, bool]:
     """
     Runs the traffic processors of a node on a message, in the order of their configuration.
 
@@ -108,7 +109,7 @@ async def process_traffic(platform: CYSTPlatform, node: NodeImpl, message: Messa
 
     :return: Whether the message continues, the processing delay, and whether a processor rewrote the message.
     """
-    delay = 0.0
+    delay = secs(0)
     rewritten = False
 
     for processor in node.traffic_processors:

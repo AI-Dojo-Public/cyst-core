@@ -39,7 +39,7 @@ from cyst.api.network.node import Node
 from cyst.api.host.service import Service
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.utils.counter import Counter
-from cyst.api.utils.duration import Duration
+from cyst.api.utils.duration import Duration, secs
 
 from cyst.core.environment.configuration import GeneralConfigurationImpl
 from cyst.core.environment.configuration_action import ActionConfigurationImpl
@@ -438,15 +438,17 @@ class _Environment(Environment, PlatformInterface):
 
     # ------------------------------------------------------------------------------------------------------------------
     # An interface between the environment and a platform
-    def execute_task(self, task: Message, service: Optional[Service] = None, node: Optional[Node] = None, delay: float = 0.0) -> Tuple[bool, int]:
-        heappush(self._executables, (self._platform.clock.current_time() + delay, Counter().get("msg"), task, service, node))
+    def execute_task(self, task: Message, service: Optional[Service] = None, node: Optional[Node] = None,
+                     delay: Duration = secs(0)) -> Tuple[bool, Duration]:
+        heappush(self._executables, (self._platform.clock.current_time() + delay.to_float(), Counter().get("msg"), task,
+                                     service, node))
         self._tasks.activity()
 
-        return True, 0
+        return True, secs(0)
 
-    def process_response(self, response: Response, delay: float = 0.0) -> Tuple[bool, int]:
+    def process_response(self, response: Response, delay: Duration = secs(0)) -> Tuple[bool, Duration]:
         self.messaging.send_message(response, delay)
-        return True, 0
+        return True, secs(0)
 
     def create_metadata(self, parent: Optional[Message] = None,
                         message_type: Optional[MessageType] = None) -> PlatformMetadata:
@@ -478,9 +480,6 @@ class _Environment(Environment, PlatformInterface):
         if task.cancelled() or self._retrieve_fault(task):
             return
         delay, response = task.result()
-        # TODO: Leaving this here, until Duration is everywhere
-        if isinstance(delay, Duration):
-            delay = delay.to_float()
         self.process_response(response, delay)
 
     def _finalize_process_message(self, message: Message, caller_id: str, task: asyncio.Task) -> None:

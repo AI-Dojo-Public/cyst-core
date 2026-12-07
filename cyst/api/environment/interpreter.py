@@ -28,7 +28,7 @@ class ActionInterpreter(ABC):
         :param node: An instance of the node, where the message ended.
         :type node: Node
 
-        :return: A tuple indicating the length of processing in the simulated time units and the Response that should
+        :return: A tuple indicating the length of processing in the platform's time units and the Response that should
             be sent to the origin.
         """
 

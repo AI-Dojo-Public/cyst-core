@@ -33,6 +33,7 @@ from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import ActiveServiceDescription, Service
 from cyst.api.network.session import Session, SessionKind
 from cyst.api.network.traffic import TrafficProcessor, TrafficControl, TrafficPoint, TrafficOperation
+from cyst.api.utils.duration import Duration, secs
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
 
@@ -74,12 +75,12 @@ class Probe(TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
-        return True, 0
+    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
+        return True, secs(0)
 
-    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, float]:
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         TRACE.append(Sighting(self._node, control.point, message.type, message.src_ip, message.dst_ip))
-        return True, 0
+        return True, secs(0)
 
 
 class Gateway(TrafficProcessor):
@@ -96,10 +97,10 @@ class Gateway(TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
-        return True, 0
+    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
+        return True, secs(0)
 
-    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, float]:
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         if isinstance(message, Request) and control.point == FWD and \
                 any(message.dst_ip in net for net in self._nets):
             try:
@@ -107,7 +108,7 @@ class Gateway(TrafficProcessor):
             except RuntimeError as e:
                 self.termination = str(e)
                 raise
-        return True, 0
+        return True, secs(0)
 
 
 class UndeclaredGateway(Gateway):

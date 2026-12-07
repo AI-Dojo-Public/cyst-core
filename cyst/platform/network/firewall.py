@@ -6,6 +6,7 @@ from cyst.api.environment.message import Message, Request, Status, StatusValue, 
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.network.firewall import Firewall, FirewallChainType, FirewallRule, FirewallPolicy
+from cyst.api.utils.duration import Duration, secs
 
 
 class FirewallImpl(ActiveService, Firewall):
@@ -36,18 +37,18 @@ class FirewallImpl(ActiveService, Firewall):
         def list_rules(self) -> List[FirewallRule]:
             return self._rules
 
-        def evaluate(self, src_ip: IPAddress, dst_ip: IPAddress, dst_service: str) -> Tuple[bool, int]:
+        def evaluate(self, src_ip: IPAddress, dst_ip: IPAddress, dst_service: str) -> Tuple[bool, Duration]:
             for rule in self._rules:
                 if src_ip in rule.src_net and dst_ip in rule.dst_net and (rule.service == "*" or dst_service == rule.service):
                     if rule.policy == FirewallPolicy.ALLOW:
-                        return True, 0
+                        return True, secs(0)
                     elif rule.policy == FirewallPolicy.DENY:
-                        return False, 0
+                        return False, secs(0)
 
             if self._default_policy == FirewallPolicy.ALLOW:
-                return True, 0
+                return True, secs(0)
 
-            return False, 0
+            return False, secs(0)
 
     def __init__(self, env: EnvironmentMessaging = None, args: Optional[Dict[str, Any]] = None) -> None:
         self._msg = env
@@ -91,14 +92,14 @@ class FirewallImpl(ActiveService, Firewall):
     def get_default_policy(self, chain: FirewallChainType) -> FirewallPolicy:
         return self._chains[chain].default_policy
 
-    def evaluate(self, src_ip: IPAddress, dst_ip: IPAddress, dst_service: str) -> Tuple[bool, int]:
+    def evaluate(self, src_ip: IPAddress, dst_ip: IPAddress, dst_service: str) -> Tuple[bool, Duration]:
         local_src = src_ip in self._local_ips
         local_dst = dst_ip in self._local_ips
 
         # By convention allow all communication between local IPs (usually loopback)
         chain = None
         if local_src and local_dst:
-            return True, 0
+            return True, secs(0)
         elif local_src:
             chain = FirewallChainType.OUTPUT
         elif local_dst:
@@ -108,10 +109,10 @@ class FirewallImpl(ActiveService, Firewall):
 
         return self._chains[chain].evaluate(src_ip, dst_ip, dst_service)
 
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
+    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
         # Firewalls are active services, so they receive signals as well. We just ignore them.
         if isinstance(message, Signal):
-            return True, 0
+            return True, secs(0)
 
         result, processing_time = self.evaluate(message.src_ip, message.dst_ip, message.dst_service)
 

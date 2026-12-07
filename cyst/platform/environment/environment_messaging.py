@@ -15,7 +15,7 @@ from cyst.api.network.firewall import Firewall
 from cyst.api.network.session import Session, SessionKind
 from cyst.api.network.traffic import TrafficPoint
 from cyst.api.utils.counter import Counter
-from cyst.api.utils.duration import msecs
+from cyst.api.utils.duration import Duration, msecs, secs
 
 from cyst.platform.environment.message import RequestImpl, ResponseImpl, MessageImpl, MessageType, SignalImpl
 from cyst.platform.environment.replies import reply, fail_at_sender, drop
@@ -35,7 +35,7 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
     def __init__(self, platform: CYSTPlatform):
         self._platform = platform
 
-    def send_message(self, message: Message, delay: float = 0.0) -> None:
+    def send_message(self, message: Message, delay: Duration = secs(0)) -> None:
         # Messages with composite actions need to be processed via ActionManager
         # Logic:
         # if message.action.is_composite_action:
@@ -100,10 +100,10 @@ def extract_metadata_action(action: Action, action_list: List[Action]):
             extract_metadata_action(c, action_list)
 
 
-def _send_message(self: CYSTPlatform, message: MessageImpl, delay: float = 0.0) -> None:
+def _send_message(self: CYSTPlatform, message: MessageImpl, delay: Duration = secs(0)) -> None:
     # Shortcut for timeout
     if message.type == MessageType.TIMEOUT:
-        heappush(self._message_queue, (self._clock.current_time() + delay, Counter().get("msg"), message))
+        heappush(self._message_queue, (self._clock.current_time() + delay.to_float(), Counter().get("msg"), message))
         return
 
     # Messages the platform creates and sends itself, e.g., error responses, don't pass the core's sending.
@@ -191,16 +191,16 @@ def _send_message(self: CYSTPlatform, message: MessageImpl, delay: float = 0.0) 
 #
 # Timing, as the platform's placeholder constants: a link costs at least LINK_TIME; a router forwarding a message
 # adds ROUTER_TIME; every node adds the delays of its traffic processors.
-LINK_TIME = msecs(20).to_float()
-ROUTER_TIME = msecs(20).to_float()
+LINK_TIME = msecs(20)
+ROUTER_TIME = msecs(20)
 
 
-def _schedule_departure(self: CYSTPlatform, message: MessageImpl, delay: float) -> None:
-    heappush(self._message_queue, (self._clock.current_time() + delay, Counter().get("msg"), message))
+def _schedule_departure(self: CYSTPlatform, message: MessageImpl, delay: Duration) -> None:
+    heappush(self._message_queue, (self._clock.current_time() + delay.to_float(), Counter().get("msg"), message))
 
 
-def _schedule_arrival(self: CYSTPlatform, message: MessageImpl, delay: float) -> None:
-    heappush(self._arrival_queue, (self._clock.current_time() + delay, Counter().get("msg"), message))
+def _schedule_arrival(self: CYSTPlatform, message: MessageImpl, delay: Duration) -> None:
+    heappush(self._arrival_queue, (self._clock.current_time() + delay.to_float(), Counter().get("msg"), message))
 
 
 async def _message_depart(self: CYSTPlatform, message: Message) -> None:
@@ -223,13 +223,13 @@ async def _message_depart(self: CYSTPlatform, message: Message) -> None:
     node: NodeImpl = self._network.get_node_by_id(transit.current.id)
 
     # If the message was not running around localhost, get the connection delay
-    delay = 0
+    delay = secs(0)
     if message.src_ip != message.dst_ip:
         connection = self.configuration.network.get_connections(node, transit.current.port)[0]
         delay, result = connection.evaluate(message)
-        if delay < 0:
+        if delay is None:
             # A blocked connection: the message is lost on it, with no traffic beyond
-            drop(self, departing, message, "on a blocked connection", 0)
+            drop(self, departing, message, "on a blocked connection", secs(0))
             return
 
     _schedule_arrival(self, message, max(LINK_TIME, delay))
@@ -242,7 +242,7 @@ class _Visits:
         self._platform = platform
         self._node = node
         self._message = message
-        self.delay = 0.0
+        self.delay = secs(0)
         # Whether the processors changed the message's addressing, or saw it addressed to the node
         self.rewritten = False
         self.incoming = False
@@ -380,7 +380,7 @@ async def _resolve_request(self: CYSTPlatform, node: NodeImpl, message: MessageI
         _deliver(self, node, message, visits.delay)
         return
 
-    router_time = ROUTER_TIME if node.type == "Router" else 0
+    router_time = ROUTER_TIME if node.type == "Router" else secs(0)
     # A request a node may route on: out of a tunnel here, or sent away from the node by its processors
     routable = left_tunnel or visits.rewritten or visits.incoming
     chosen, failure = _choose_next_hop(self, node, message, routable)
@@ -422,7 +422,7 @@ async def _resolve_response(self: CYSTPlatform, node: NodeImpl, message: Message
             return
 
     transit.follow()
-    _schedule_departure(self, message, visits.delay + (ROUTER_TIME if node.type == "Router" else 0))
+    _schedule_departure(self, message, visits.delay + (ROUTER_TIME if node.type == "Router" else secs(0)))
 
 
 def _choose_next_hop(self: CYSTPlatform, node: NodeImpl, message: MessageImpl,
@@ -468,7 +468,7 @@ def _route_by_gateway(self: CYSTPlatform, node: NodeImpl, message: MessageImpl) 
                           Endpoint(dest_node_endpoint.id, dest_node_endpoint.port, dest_node_ip))
 
 
-def _deliver(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, delay: float) -> None:
+def _deliver(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, delay: Duration) -> None:
     """Delivers a message addressed to the node: to a service, or to the node itself."""
     message_type = str(message.type.name).lower()
     service = node.services.get(message.dst_service) if message.dst_service else None
@@ -492,7 +492,7 @@ def _deliver(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, delay: fl
     if not service:
         # TODO: Parametrization of platform
         reply(self, message, Status(StatusOrigin.NODE, StatusValue.ERROR),
-              f"Nonexistent service {message.dst_service} at node {message.dst_ip}", delay + msecs(20).to_float(),
+              f"Nonexistent service {message.dst_service} at node {message.dst_ip}", delay + msecs(20),
               auth=message.auth)
         return
 

@@ -40,6 +40,7 @@ from cyst.api.logic.metadata import MetadataExtensionDescription, Visibility, Fl
 from cyst.api.network.node import Node
 from cyst.api.network.session import SessionKind
 from cyst.api.network.traffic import TrafficProcessor, TrafficControl, TrafficPoint, TrafficOperation
+from cyst.api.utils.duration import Duration, secs
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
 
@@ -103,24 +104,24 @@ class Probe(TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
-        return True, 0
+    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
+        return True, secs(0)
 
-    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, float]:
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         seen = Seen(self._name, control.point, message.type, message.id, message.src_ip, message.src_service,
                     message.dst_ip, message.dst_service, deepcopy(message.metadata.get(Note)))
         self.seen.append(seen)
         control.track("test:seen", seen, metadata=[truth_description.name])
 
         if self._drop == "request" and isinstance(message, Request):
-            return False, 0
+            return False, secs(0)
         if self._drop == "response" and isinstance(message, Response):
-            return False, 0
+            return False, secs(0)
         if self._reply and isinstance(message, Request):
             self._msg.send_message(self._msg.create_response(message, Status(StatusOrigin.NETWORK, StatusValue.FAILURE),
                                                              "blocked by probe", session=message.session))
-            return False, 0
-        return True, 0
+            return False, secs(0)
+        return True, secs(0)
 
 
 @dataclass
@@ -146,10 +147,10 @@ class LoadBalancer(TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
-        return True, 0
+    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
+        return True, secs(0)
 
-    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, float]:
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         if isinstance(message, Request) and (message.dst_ip, message.dst_service) == self._frontend:
             self._connections[message.id] = message.src_ip
             control.track("test:lb", LbLogLine(message.src_ip, self._backend[0]), metadata=[truth_description.name])
@@ -158,17 +159,17 @@ class LoadBalancer(TrafficProcessor):
         elif isinstance(message, Response) and message.id in self._connections:
             client_ip = self._connections.pop(message.id)
             control.rewrite(src_ip=self._frontend[0], src_service=self._frontend[1], dst_ip=client_ip)
-        return True, 0
+        return True, secs(0)
 
 
 class Terminated:
     """Remembers why the run was terminated, from the environment's signal."""
     termination = ""
 
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
+    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
         if isinstance(message, Signal) and message.state == ComponentState.TERMINATED:
             self.termination = message.effect_description
-        return True, 0
+        return True, secs(0)
 
 
 class Rogue(Terminated, TrafficProcessor):
@@ -180,10 +181,10 @@ class Rogue(Terminated, TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, float]:
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         if isinstance(message, Request):
             control.rewrite(dst_ip=BACKEND_IP, dst_service="web")
-        return True, 0
+        return True, secs(0)
 
 
 class Hoarder(Terminated, TrafficProcessor):
@@ -197,16 +198,16 @@ class Hoarder(Terminated, TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, float]:
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         if not isinstance(message, Request):
-            return True, 0
+            return True, secs(0)
         if self._kept is None:
             self._kept = control
         elif self._metadata:
             self._kept.set_metadata(Note, Note("late"))
         else:
             self._kept.rewrite(dst_ip=BACKEND_IP, dst_service="web")
-        return True, 0
+        return True, secs(0)
 
 
 class Annotator(Terminated, TrafficProcessor):
@@ -224,13 +225,13 @@ class Annotator(Terminated, TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, float]:
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         if isinstance(message, Request):
             if self._direct:
                 message.metadata.set(self._extension, self._value)
             else:
                 control.set_metadata(self._extension, self._value)
-        return True, 0
+        return True, secs(0)
 
 
 class UndeclaredAnnotator(Annotator):
@@ -247,9 +248,9 @@ class PlainProcessor(ActiveService):
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
+    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
         self.processed.append(message)
-        return True, 0
+        return True, secs(0)
 
 
 TEST_SERVICES = [

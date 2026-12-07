@@ -16,7 +16,7 @@ from cyst.api.logic.access import Authorization, AuthenticationTarget, Authentic
 from cyst.api.logic.action import Action, ActionType
 from cyst.api.network.node import Node
 from cyst.api.network.session import Session, SessionKind
-from cyst.api.host.service import ActiveService
+from cyst.api.utils.duration import Duration, secs
 
 from cyst.core.environment.run_loop import Stop, StopKind
 from cyst.core.logic.action import ActionImpl
@@ -30,7 +30,7 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
     def __init__(self, env: _Environment):
         self._env = env
 
-    def send_message(self, message: Message, delay: int = 0) -> None:
+    def send_message(self, message: Message, delay: Duration = secs(0)) -> None:
         _send_message(self._env, message, delay)
 
     def create_request(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Optional[Action] = None,
@@ -74,7 +74,7 @@ class ServiceMessaging(EnvironmentMessaging):
         self._messaging = messaging
         self._service_id = service_id
 
-    def send_message(self, message: Message, delay: int = 0) -> None:
+    def send_message(self, message: Message, delay: Duration = secs(0)) -> None:
         if isinstance(message, Request):
             message.platform_specific["caller_id"] = self._service_id
         self._messaging.send_message(message, delay)
@@ -120,7 +120,7 @@ def extract_metadata_action(action: Action, action_list: List[Action]):
             extract_metadata_action(c, action_list)
 
 
-def _send_message(self: _Environment, message: Message, delay: int = 0) -> None:
+def _send_message(self: _Environment, message: Message, delay: Duration = secs(0)) -> None:
     # A request carries its sender: stamped by the sending service's messaging (ServiceMessaging), or taken over from
     # the request it was created from.
 

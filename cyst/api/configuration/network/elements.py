@@ -80,7 +80,7 @@ class ConnectionConfig(ConfigItem):
     Represents a connection between two network ports/interfaces. A connection will in future support setting of
     connection properties, such as delay or packet drops. While the supporting infrastructure is partially present
     in the code now, it is not propagated into the configuration a so, each connection has a unit speed (in terms of
-    the simulation time) with zero drops.
+    the platform's time) with zero drops.
 
     :param src_ref: Connection source configuration or its ref.
     :type src_ref: ConfigItem | str

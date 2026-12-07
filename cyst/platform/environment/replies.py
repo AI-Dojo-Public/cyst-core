@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Optional, Union
 
 from cyst.api.environment.message import MessageType, Status, StatusOrigin, StatusValue, StatusDetail
 from cyst.api.logic.access import Authorization, AuthenticationTarget
-from cyst.api.utils.duration import secs
+from cyst.api.utils.duration import Duration, secs
 
 from cyst.platform.environment.message import MessageImpl, ResponseImpl
 from cyst.platform.network.node import NodeImpl
@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 # How long the sender of a dropped message waits for its response. A placeholder, like the other timings of the
 # platform.
-DROP_TIMEOUT = secs(1).to_float()
+DROP_TIMEOUT = secs(1)
 
 # The answers the platform gives instead of a message's target. Two ways, by whether there is traffic:
 # - reply: a response from where the request is, back the way it came. Nodes on the way see it.
@@ -23,7 +23,7 @@ DROP_TIMEOUT = secs(1).to_float()
 #   only to match the request.
 
 
-def reply(platform: CYSTPlatform, request: MessageImpl, status: Status, content: str, delay: float,
+def reply(platform: CYSTPlatform, request: MessageImpl, status: Status, content: str, delay: Duration,
           auth: Optional[Union[Authorization, AuthenticationTarget]] = None) -> None:
     """A response to a request, from where the request is, back the way it came."""
     response = platform._environment_messaging.create_response(request, status, content, session=request.session,
@@ -32,7 +32,7 @@ def reply(platform: CYSTPlatform, request: MessageImpl, status: Status, content:
 
 
 def fail_at_sender(platform: CYSTPlatform, message: MessageImpl, status: Status, content: Optional[str],
-                   delay: float) -> None:
+                   delay: Duration) -> None:
     """
     A failure produced at the sender of a request, without traffic, delivered to the sender directly. It is addressed
     as if from the target the sender addressed. For a request, a new response; for a response, the response itself,
@@ -60,7 +60,7 @@ def fail_at_sender(platform: CYSTPlatform, message: MessageImpl, status: Status,
     platform._platform_interface.execute_task(response, service, node, delay)
 
 
-def drop(platform: CYSTPlatform, node: NodeImpl, message: MessageImpl, why: str, delay: float,
+def drop(platform: CYSTPlatform, node: NodeImpl, message: MessageImpl, why: str, delay: Duration,
          detail: StatusDetail = StatusDetail.RESPONSE_NOT_RECEIVED) -> None:
     """
     The message is lost at the node. The sender of the request gets NETWORK/FAILURE after a timeout: for a dropped

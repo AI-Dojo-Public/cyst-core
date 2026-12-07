@@ -22,6 +22,7 @@ from cyst.api.host.service import ActiveServiceDescription, Service
 from cyst.api.network.firewall import FirewallRule, FirewallPolicy, FirewallChainType
 from cyst.api.network.session import Session
 from cyst.api.network.traffic import TrafficProcessor, TrafficControl, TrafficPoint, TrafficOperation
+from cyst.api.utils.duration import Duration, secs
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
 
@@ -47,16 +48,16 @@ class SourceNat(TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
-        return True, 0
+    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
+        return True, secs(0)
 
-    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, float]:
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         if isinstance(message, Request) and control.point == TrafficPoint.OUTGOING:
             self._connections[message.id] = message.src_ip
             control.rewrite(src_ip=self._address)
         elif isinstance(message, Response) and message.id in self._connections:
             control.rewrite(dst_ip=self._connections.pop(message.id))
-        return True, 0
+        return True, secs(0)
 
 
 class SourceProbe(TrafficProcessor):
@@ -68,13 +69,13 @@ class SourceProbe(TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
-        return True, 0
+    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
+        return True, secs(0)
 
-    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, float]:
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         if isinstance(message, Request) and control.point == TrafficPoint.INCOMING:
             self.sources.append(message.src_ip)
-        return True, 0
+        return True, secs(0)
 
 
 TEST_SERVICES = [

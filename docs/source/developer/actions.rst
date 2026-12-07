@@ -167,6 +167,7 @@ future:
         from cyst.api.logic.behavioral_model import BehavioralModel, BehavioralModelDescription
         from cyst.api.logic.composite_action import CompositeActionManager
         from cyst.api.network.node import Node
+        from cyst.api.utils.duration import Duration, secs
 
 As you can see, that is a quite a lot of imports. The reason is that behavioral models have a really extensive access
 to the CYST, second only to the environments.
@@ -182,10 +183,10 @@ After that, there is the declaration of the model (we'll rename it to AwesomeMod
                          composite_action_manager: CompositeActionManager) -> None:
                 pass
 
-            async def action_flow(self, message: Request) -> Tuple[int, Response]:
+            async def action_flow(self, message: Request) -> Tuple[Duration, Response]:
                 pass
 
-            def action_effect(self, message: Request, node: Node) -> Tuple[int, Response]:
+            def action_effect(self, message: Request, node: Node) -> Tuple[Duration, Response]:
                 pass
 
             def action_components(self, message: Union[Request, Response]) -> List[Action]:
@@ -286,19 +287,19 @@ awesome:pumch and enables you to easily add new functions to handle new actions.
 
     .. code-block:: python
 
-        def action_effect(self, message: Request, node: Node) -> Tuple[int, Response]:
+        def action_effect(self, message: Request, node: Node) -> Tuple[Duration, Response]:
             if not message.action:
                 raise ValueError("Action not provided")
 
             action_name = "_".join(message.action.fragments)
-            fn: Callable[[Request, Node], Tuple[int, Response]] = getattr(self, "process_" + action_name, self.process_default)
+            fn: Callable[[Request, Node], Tuple[Duration, Response]] = getattr(self, "process_" + action_name, self.process_default)
             return fn(message, node)
 
-        def process_default_effect(self, message: Request, node: Node) -> Tuple[int, Response]:
+        def process_default_effect(self, message: Request, node: Node) -> Tuple[Duration, Response]:
             print("Could not evaluate message. Action in `awesome` namespace unknown. " + str(message))
-            return 0, self._messaging.create_response(message, status=Status(StatusOrigin.SYSTEM, StatusValue.ERROR), session=message.session)
+            return secs(0), self._messaging.create_response(message, status=Status(StatusOrigin.SYSTEM, StatusValue.ERROR), session=message.session)
 
-        def process_punch(self, message: Request, node: Node) -> Tuple[int, Response]:
+        def process_punch(self, message: Request, node: Node) -> Tuple[Duration, Response]:
             pass
 
 As you can see, for each new added action of the form awesome:item1:item2 you need to add function
@@ -310,13 +311,13 @@ created by the implemented model in response to requests.
 
     .. code-block:: python
 
-        def process_punch(self, message: Request, node: Node) -> Tuple[int, Response]:
+        def process_punch(self, message: Request, node: Node) -> Tuple[Duration, Response]:
             # No error checking. Don't do this at home!
             strength = message.action.parameters["punch_strength"].value
             if strength == "weak":
-                return 1, self._messaging.create_response(message, status=Status(StatusOrigin.NODE, StatusValue.FAILURE), content="That's a weak punch, bro!")
+                return secs(1), self._messaging.create_response(message, status=Status(StatusOrigin.NODE, StatusValue.FAILURE), content="That's a weak punch, bro!")
             else:
-                return 1, self._messaging.create_response(message, status=Status(StatusOrigin.NODE, StatusValue.SUCCESS), content="That's a good punch, bro!")
+                return secs(1), self._messaging.create_response(message, status=Status(StatusOrigin.NODE, StatusValue.SUCCESS), content="That's a good punch, bro!")
 
 And that's it. You have just given the semantics to the action. Now, if a simulated actor were to execute the
 awesome:punch action, it would be correctly executed.
@@ -379,7 +380,7 @@ will have to relegate to one of the unused functions:
     .. code-block:: python
         :linenos:
 
-        async def action_flow(self, message: Request) -> Tuple[int, Response]:
+        async def action_flow(self, message: Request) -> Tuple[Duration, Response]:
             if not message.action:
                 raise ValueError("Action not provided")
 
@@ -388,18 +389,18 @@ will have to relegate to one of the unused functions:
 
             return task(message)
 
-        async def process_default_flow(self, message: Request) -> Tuple[int, Response]:
+        async def process_default_flow(self, message: Request) -> Tuple[Duration, Response]:
             print("Could not evaluate message. Action in `awesome` namespace unknown. " + str(message))
-            return 0, self._messaging.create_response(message, status=Status(StatusOrigin.SYSTEM, StatusValue.ERROR), session=message.session)
+            return secs(0), self._messaging.create_response(message, status=Status(StatusOrigin.SYSTEM, StatusValue.ERROR), session=message.session)
 
-        async def process_strong_punch(self, message: Request) -> Tuple[int, Response]:
+        async def process_strong_punch(self, message: Request) -> Tuple[Duration, Response]:
             action = self._action_store.get("awesome:punch")
             action.parameters["punch_strength"].value = "super strong"
 
             request = self._messaging.create_request(action=action, original_request=message)
             response = await self._cam.call_action(request)
 
-            return 0, self._messaging.create_response(message, status=message.status, session=message.session)
+            return secs(0), self._messaging.create_response(message, status=message.status, session=message.session)
 
 First of all, you probably noticed that all functions here have a keyword ``async`` in their declaration. That is
 because CYST is internally using Python's asyncio framework to handle the callbacks and to provide an illusion of
@@ -459,7 +460,7 @@ here, I got trapped in some twisted anime reality.)
     .. code-block:: python
         :linenos:
 
-        async def process_punch_flurry(self, message: Request) -> Tuple[int, Response]:
+        async def process_punch_flurry(self, message: Request) -> Tuple[Duration, Response]:
             punch_count = message.parameters["punch_count"].value
 
             tasks = []
@@ -472,7 +473,7 @@ here, I got trapped in some twisted anime reality.)
 
             results = asyncio.gather(*tasks)
 
-            await self._cam.delay(random.randint(1, 5))
+            await self._cam.delay(secs(random.randint(1, 5)))
 
             action = self._action_store.get("awesome:punch")
             action.parameters["punch_strength"].value = "super strong"
@@ -486,7 +487,7 @@ here, I got trapped in some twisted anime reality.)
             else:
                 status = Status(StatusOrigin.SERVICE, StatusValue.FAILURE)
 
-            return 0, self._messaging.create_response(message, status=status, content=success_count, session=message.session)
+            return secs(0), self._messaging.create_response(message, status=status, content=success_count, session=message.session)
 
 We begin by querying the number of punches that should be attempted (2).
 
@@ -541,7 +542,7 @@ So the code may look like this:
                                                          description="", parameters=[]))
                 ...
 
-            def action_effect(self, message: Request, node: Node) -> Tuple[int, Response]:
+            def action_effect(self, message: Request, node: Node) -> Tuple[Duration, Response]:
                 pass
 
 Note that you are free to implement action flows even for inter-agent actions and they will work as intended. There is
@@ -669,6 +670,7 @@ We begin with imports.
                 from cyst.api.environment.metadata_provider import MetadataProvider, MetadataProviderDescription
                 from cyst.api.logic.action import Action
                 from cyst.api.logic.metadata import Metadata, FlowMetadata, Flow, FlowDirection, TCPFlags, Protocol
+                from cyst.api.utils.duration import secs
 
 As you can see, the number of imports is much smaller than for behavioral models. The reason is simple - metadata
 providers can have only very small and indirect influence over the environment.
@@ -724,7 +726,7 @@ statistical properties for punches).
                     direction = FlowDirection.RESPONSE
                     flags = TCPFlags.S | TCPFlags.A
 
-                duration = randint(1, 5)  # Because, why not
+                duration = secs(randint(1, 5))  # Because, why not
                 packet_count = randint(24, 36)
 
                 f = Flow(
@@ -929,6 +931,7 @@ the future:
         from cyst.api.environment.resources import EnvironmentResources
         from cyst.api.network.session import Session
         from cyst.api.host.service import ActiveService, ActiveServiceDescription, Service
+        from cyst.api.utils.duration import Duration, secs
 
 You can either copy this verbatim, or use the imports provided by the service template.
 
@@ -945,7 +948,7 @@ existing.
             def run(self) -> None:
                 pass
 
-            def process_message(self, message: Message) -> Tuple[bool, int]:
+            def process_message(self, message: Message) -> Tuple[bool, Duration]:
                 pass
 
 Once you have this service stub, you need to prepare the entry point, which is a structure that describes the service
@@ -1029,7 +1032,7 @@ possibility of multiple active service communicating between each other). Let's 
 
     .. code-block:: python
 
-        def process_message(self, message: Message) -> Tuple[bool, int]:
+        def process_message(self, message: Message) -> Tuple[bool, Duration]:
             # In the real code, you would have different processing for requests and responses, and error checks and stuff...
             response = message.cast_to(Response)
             if response.status.value == StatusValue.FAILURE:
@@ -1038,10 +1041,10 @@ possibility of multiple active service communicating between each other). Let's 
                 action.parameters["punch_strength"].value = "super strong"
                 request = self._env.create_request("192.168.0.2", "punchable_service", action)
                 self._env.send_message(request)
-                return True, 1  # This just indicates that the processing went ok and that it took 1 virtual time unit
+                return True, secs(1)  # This just indicates that the processing went ok and that it took 1 second of the platform's time
             else:
                 # We succeeded, let's call it a day
-                return True, 1
+                return True, secs(1)
 
 This implementation will repeat the action that was chosen in the run call, but this time it sets the parameter for
 stronger punch to which it will finally receives a SUCCESS. After that, it will not add any new message to the stack
@@ -1070,6 +1073,7 @@ Here we append the complete code:
         from cyst.api.environment.resources import EnvironmentResources
         from cyst.api.network.session import Session
         from cyst.api.host.service import ActiveService, ActiveServiceDescription, Service
+        from cyst.api.utils.duration import Duration, secs
 
         class AwesomeService(ActiveService):
 
@@ -1083,7 +1087,7 @@ Here we append the complete code:
                 request = self._env.create_request("192.168.0.2", "punchable_service", action)
                 self._env.send_message(request)
 
-            def process_message(self, message: Message) -> Tuple[bool, int]:
+            def process_message(self, message: Message) -> Tuple[bool, Duration]:
                 # In the real code, you would have different processing for requests and responses, and error checks and stuff...
                 response = message.cast_to(Response)
                 if response.status.value == StatusValue.FAILURE:
@@ -1092,10 +1096,10 @@ Here we append the complete code:
                     action.parameters["punch_strength"] = "super strong"
                     request = self._env.create_request("192.168.0.2", "punchable_service", action)
                     self._env.send_message(request)
-                    return True, 1  # This just indicates that the processing went ok and that it took 1 virtual time unit
+                    return True, secs(1)  # This just indicates that the processing went ok and that it took 1 second of the platform's time
                 else:
                     # We succeeded, let's call it a day
-                    return True, 1
+                    return True, secs(1)
 
         def create_awesome_service(msg: EnvironmentMessaging, res: EnvironmentResources, args: Optional[Dict[str, Any]]) -> ActiveService:
             actor = AwesomeService(msg, res, args)

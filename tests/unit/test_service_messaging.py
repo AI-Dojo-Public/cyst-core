@@ -22,6 +22,7 @@ from cyst.api.environment.message import Message, Request, Response, StatusOrigi
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import Service
+from cyst.api.utils.duration import Duration, secs
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
 
@@ -104,11 +105,11 @@ class ServiceMessagingTest(unittest.TestCase):
         # The relay sends the client's request on as its own: the response comes back to the relay, not the client
         upstream: List[Request] = []
 
-        def relay(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> Tuple[bool, int]:
+        def relay(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> Tuple[bool, Duration]:
             request = messaging.create_request(TARGET_IP, "web", self._echo, original_request=message.cast_to(Request))
             upstream.append(request)
             messaging.send_message(request)
-            return True, 0
+            return True, secs(0)
 
         self._relay.set_request_callback(relay)
         self._client.execute_action(str(RELAY_IP), "actor", self._echo)
@@ -122,11 +123,11 @@ class ServiceMessagingTest(unittest.TestCase):
     def test_0002_the_environment_keeps_the_sender_of_the_original_request(self):
         # As a composite flow does: a request created by the environment's messaging from the client's request goes
         # back to the client
-        def forward(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> Tuple[bool, int]:
+        def forward(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> Tuple[bool, Duration]:
             env_messaging = self._env.messaging
             env_messaging.send_message(env_messaging.create_request(TARGET_IP, "web", self._echo,
                                                                     original_request=message.cast_to(Request)))
-            return True, 0
+            return True, secs(0)
 
         self._relay.set_request_callback(forward)
         self._client.execute_action(str(RELAY_IP), "actor", self._echo)

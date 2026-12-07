@@ -10,6 +10,7 @@ from cyst.api.network.session import Session
 from cyst.api.logic.access import Authorization, AuthenticationToken, AuthenticationTarget
 from cyst.api.logic.action import Action
 from cyst.api.logic.metadata import Metadata
+from cyst.api.utils.duration import Duration
 
 
 class MessageType(Enum):
@@ -382,18 +383,18 @@ class Timeout(Message, ABC):
     @abstractmethod
     def start_time(self) -> float:
         """
-        A simulation time when the timeout was requested.
+        The platform's time when the timeout was requested.
 
-        :rtype: int
+        :return: The time of the request.
         """
 
     @property
     @abstractmethod
-    def duration(self) -> float:
+    def duration(self) -> Duration:
         """
-        A duration of the timeout in simulated time units.
+        A duration of the timeout in the platform's time.
 
-        :rtype: int
+        :return: The duration of the timeout.
         """
 
     @property

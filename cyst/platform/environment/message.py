@@ -9,6 +9,7 @@ from cyst.api.logic.action import Action
 from cyst.api.logic.metadata import Metadata
 from cyst.api.network.session import Session
 from cyst.api.utils.counter import Counter
+from cyst.api.utils.duration import Duration
 
 from cyst.platform.environment.transit import Addressing, Transit, DEFAULT_TTL
 
@@ -302,7 +303,8 @@ class ResponseImpl(MessageImpl, Response):
 
 class TimeoutImpl(MessageImpl, Timeout):
 
-    def __init__(self, callback: Union[ActiveService, Callable[[Message], Tuple[bool, int]]], start_time: float, duration: float, parameter: Optional[Any],
+    def __init__(self, callback: Union[ActiveService, Callable[[Message], Tuple[bool, Duration]]], start_time: float,
+                 duration: Duration, parameter: Optional[Any],
                  *, metadata: Metadata):
         super(TimeoutImpl, self).__init__(MessageType.TIMEOUT, metadata=metadata)
 
@@ -316,7 +318,7 @@ class TimeoutImpl(MessageImpl, Timeout):
         return self._start_time
 
     @property
-    def duration(self) -> float:
+    def duration(self) -> Duration:
         return self._duration
 
     @property
@@ -329,7 +331,7 @@ class TimeoutImpl(MessageImpl, Timeout):
         return self._callback if isinstance(self._callback, ActiveService) else None
 
     @property
-    def callback(self) -> Optional[Callable[[Message], Tuple[bool, int]]]:
+    def callback(self) -> Optional[Callable[[Message], Tuple[bool, Duration]]]:
         """The callable the timeout is for, if it isn't for an active service."""
         return None if isinstance(self._callback, ActiveService) else self._callback
 

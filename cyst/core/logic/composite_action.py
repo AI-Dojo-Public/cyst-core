@@ -12,6 +12,8 @@ from cyst.api.host.service import ActiveService
 from cyst.api.logic.behavioral_model import BehavioralModel
 from cyst.api.logic.composite_action import CompositeActionManager
 
+from cyst.api.utils.duration import Duration, secs
+
 from cyst.core.environment.environment import EnvironmentMessagingImpl, EnvironmentResources
 from cyst.core.environment.run_loop import Tasks
 from cyst.core.logic.action import ActionImpl, ActionType
@@ -43,12 +45,12 @@ class CompositeActionManagerImpl(CompositeActionManager):
         self._data_store = data_store
         self._active_actions = active_actions
 
-    def execute_request(self, request: Request, delay: int) -> None:
+    def execute_request(self, request: Request, delay: Duration) -> None:
         self._composite_queue.add(request)
         self._coroutines[request.id] = self._models[request.action.namespace].action_flow(request)
         self._tasks.activity()
 
-    async def call_action(self, request: Request, delay: float = 0.0) -> None:
+    async def call_action(self, request: Request, delay: Duration = secs(0)) -> None:
         future = self._tasks.future()
         self._futures[request.id] = future
 
@@ -61,7 +63,7 @@ class CompositeActionManagerImpl(CompositeActionManager):
         await future
         return future.result()
 
-    async def delay(self, delay: float = 0.0) -> None:
+    async def delay(self, delay: Duration = secs(0)) -> None:
         future = self._tasks.future()
         future_id = uuid4()
         self._futures[future_id] = future
@@ -73,9 +75,9 @@ class CompositeActionManagerImpl(CompositeActionManager):
 
     def _process_timeout(self, message: Message):
         if isinstance(message, Timeout):
-            self._futures.pop(message.parameter).set_result(message.start_time + message.duration)
+            self._futures.pop(message.parameter).set_result(message.start_time + message.duration.to_float())
         # Timeout is processed instantly
-        return True, 0
+        return True, secs(0)
 
     def is_composite(self, id: int) -> bool:
         return id in self._messages
@@ -121,8 +123,8 @@ class CompositeActionManagerImpl(CompositeActionManager):
         while self._outgoing_queue:
             request = self._outgoing_queue.pop()
             self._log.debug(f"[start] Composite action: processing request from outgoing queue: {request}")
-            # Sent from a method of the manager, so the stack walk for caller_id doesn't attribute it to anyone; the
-            # request carries its caller from the original request.
+            # Sent through the environment's messaging, which isn't bound to a service: the request carries its sender
+            # from the original request.
             await self.send_request(request)
             self._log.debug(f"[ end ] Composite action: processing request from outgoing queue: {request}")
 

@@ -19,6 +19,7 @@ from cyst.api.logic.composite_action import CompositeActionManager
 from cyst.api.logic.exploit import ExploitLocality, ExploitCategory
 from cyst.api.network.firewall import FirewallPolicy, FirewallChainType
 from cyst.api.network.node import Node
+from cyst.api.utils.duration import Duration, secs
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
 
@@ -106,43 +107,43 @@ class CAMModel(BehavioralModel):
 
     # TODO: The difference between effect and flow is beginning to vanish
     #       There may be some utility in unifying these two
-    async def action_flow(self, message: Request) -> Tuple[int, Response]:
+    async def action_flow(self, message: Request) -> Tuple[Duration, Response]:
         action_name = "_".join(message.action.fragments)
-        fn: Callable[[Request], Coroutine[Any, Any, Tuple[int, Response]]] = getattr(self, "process_" + action_name, self.process_default)
+        fn: Callable[[Request], Coroutine[Any, Any, Tuple[Duration, Response]]] = getattr(self, "process_" + action_name, self.process_default)
         return await fn(message)
 
-    async def process_composite_noop_action(self, message: Request) -> Tuple[int, Response]:
+    async def process_composite_noop_action(self, message: Request) -> Tuple[Duration, Response]:
         response = self._messaging.create_response(message, status=Status(StatusOrigin.SYSTEM, StatusValue.SUCCESS),
                                                    content="Noop action finished", session=message.session, auth=message.auth)
-        return 1, response
+        return secs(1), response
 
-    async def process_composite_noop_action_2(self, message: Request) -> Tuple[int, Response]:
+    async def process_composite_noop_action_2(self, message: Request) -> Tuple[Duration, Response]:
         action = self._action_store.get("cam:composite:noop_action")
         request = self._messaging.create_request(message.dst_ip, message.dst_service, action, message.session,
                                                  message.auth, message)
-        await self._cam.call_action(request, 0)
+        await self._cam.call_action(request, secs(0))
         response = self._messaging.create_response(message, status=Status(StatusOrigin.SYSTEM, StatusValue.SUCCESS),
                                                    content="Noop action 2 finished", session=message.session, auth=message.auth)
-        return 1, response
+        return secs(1), response
 
-    async def process_composite_delay_action(self, message: Request) -> Tuple[int, Response]:
-        await self._cam.delay(10)
+    async def process_composite_delay_action(self, message: Request) -> Tuple[Duration, Response]:
+        await self._cam.delay(secs(10))
 
         response = self._messaging.create_response(message, status=Status(StatusOrigin.SYSTEM, StatusValue.SUCCESS),
                                                    content="Delay action finished", session=message.session, auth=message.auth)
-        return 1, response
+        return secs(1), response
 
-    async def process_composite_simple_action(self, message: Request) -> Tuple[int, Response]:
+    async def process_composite_simple_action(self, message: Request) -> Tuple[Duration, Response]:
         action = self._action_store.get("cyst:test:echo_success")
         request = self._messaging.create_request(message.dst_ip, message.dst_service, action, message.session,
                                                  message.auth, message)
-        await self._cam.call_action(request, 0)
+        await self._cam.call_action(request, secs(0))
 
         response = self._messaging.create_response(message, status=Status(StatusOrigin.SYSTEM, StatusValue.SUCCESS),
                                                    content="Simple action finished", session=message.session, auth=message.auth)
-        return 1, response
+        return secs(1), response
 
-    async def process_composite_scan_net(self, message: Request) -> Tuple[int, Response]:
+    async def process_composite_scan_net(self, message: Request) -> Tuple[Duration, Response]:
         net = IPNetwork(message.action.parameters["net"].value)
 
         # For now, we burst all the requests at once
@@ -151,7 +152,7 @@ class CAMModel(BehavioralModel):
         for ip in net.iter_hosts():
             action = self._action_store.get("cam:direct:scan_host")
             request = self._messaging.create_request(ip, "", action, original_request=message)
-            tasks.append(self._cam.call_action(request, 0))
+            tasks.append(self._cam.call_action(request, secs(0)))
 
         results: List[Response] = await asyncio.gather(*tasks)
         successes = []
@@ -175,7 +176,7 @@ class CAMModel(BehavioralModel):
                                                    content=content, session=message.session, auth=message.auth)
 
         # Time represents a delay on top of all the time it took to process
-        return 0, response
+        return secs(0), response
 
     def action_components(self, message: Union[Request, Response]) -> List[Action]:
         # TODO: This will probably be a table one day
@@ -221,20 +222,20 @@ class CAMModel(BehavioralModel):
 
         return components
 
-    async def action_effect(self, message: Request, node: Node) -> Tuple[int, Response]:
+    async def action_effect(self, message: Request, node: Node) -> Tuple[Duration, Response]:
         action_name = "_".join(message.action.fragments)
-        fn: Callable[[Request, Node], Tuple[int, Response]] = getattr(self, "process_" + action_name, self.process_default)
+        fn: Callable[[Request, Node], Tuple[Duration, Response]] = getattr(self, "process_" + action_name, self.process_default)
         return fn(message, node)
 
-    def process_default(self, message: Request, node: Node) -> Tuple[int, Response]:
+    def process_default(self, message: Request, node: Node) -> Tuple[Duration, Response]:
         print("Could not process target effect of a message. Tag in `cam` namespace unknown. " + str(message))
-        return 0, self._messaging.create_response(message, status=Status(StatusOrigin.SYSTEM, StatusValue.ERROR), session=message.session)
+        return secs(0), self._messaging.create_response(message, status=Status(StatusOrigin.SYSTEM, StatusValue.ERROR), session=message.session)
 
     def process_direct_scan_host(self, message: Request, node: Node):
         response = self._messaging.create_response(message, status=Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
                                                    session=message.session, auth=message.auth)
 
-        return 1, response
+        return secs(1), response
 
 # ----------------------------------------------------------------------------------------------------------------------
 # A test infrastructure configuration

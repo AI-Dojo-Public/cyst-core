@@ -7,6 +7,7 @@ from typing import Set, Tuple, Callable, Dict, Any, Optional
 
 from cyst.api.environment.message import Message
 from cyst.api.logic.access import AccessLevel
+from cyst.api.utils.duration import Duration
 from cyst.api.utils.tag import Tag
 
 
@@ -79,7 +80,7 @@ class ActiveService(ABC):
         """
 
     @abstractmethod
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
+    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
         """
         This function is called by the environment whenever a message arrives at the service.
 
@@ -93,7 +94,6 @@ class ActiveService(ABC):
             passed further. For destination services the resulting value currently does not play a role. Both types of
             services are expected to create and send an appropriate response. TODO: This should have the same result
             as the behavioral models and return a Response. That way, there can be a failsafe built-in.
-        :rtype: Tuple[bool, int]
         """
 
 
