@@ -199,9 +199,9 @@ class TunnelTestCase(unittest.TestCase):
 
         # The tunnels between the gateways, and one that starts at the wrong gateway
         network = self._env.configuration.network
-        for id in ("ipsec", "l2tp"):
-            network.create_session("__system", ["gw_a", "transit", "gw_b"], src_service="router",
-                                   dst_service="router", id=id, kind=SessionKind.ROUTED)
+        self._tunnels = {id: network.create_session("__system", ["gw_a", "transit", "gw_b"], src_service="router",
+                                                     dst_service="router", id=id, kind=SessionKind.ROUTED)
+                         for id in ("ipsec", "l2tp")}
         network.create_session("__system", ["gw_b", "transit", "gw_a"], src_service="router", dst_service="router",
                                id="backwards", kind=SessionKind.ROUTED)
 
@@ -295,6 +295,17 @@ class SiteToSiteTest(TunnelTestCase):
         self.assertFromTheServer(response)
         self.assertEqual(self.processor("gw_a.gateway").entered, [True])
         self.assertEqual(self.trace(), THROUGH_THE_TUNNEL)
+
+
+    def test_0003_a_closed_tunnel_cant_be_entered(self):
+        # The gateway's processor learns it, and lets the request be routed in the clear
+        self._env.configuration.network.close_session(self._tunnels["ipsec"])
+
+        response = self.send(SERVER_IP, "web")
+
+        self.assertFromTheServer(response)
+        self.assertEqual(self.processor("gw_a.gateway").entered, [False])
+        self.assertNotIn(("gw_a", OUT, REQ, GW_A_IP, GW_B_IP), self.trace())
 
 
 class EndsAtOneNodeTest(TunnelTestCase):

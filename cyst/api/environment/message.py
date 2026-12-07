@@ -91,6 +91,8 @@ class StatusDetail(Flags):
 
     NETWORK.FAILURE:
         :RESPONSE_NOT_RECEIVED: The request or its response was dropped on the way, and no response came.
+        :SESSION_CLOSED: The request was sent in a closed session, or the session it or its response traveled in was
+            closed on the way.
 
     NODE.FAILURE:
         :PRIVILEGES_NOT_APPLICABLE: A wrong authentication/authorization used.
@@ -158,6 +160,7 @@ class StatusDetail(Flags):
 
     # NETWORK.FAILURE
     RESPONSE_NOT_RECEIVED = ()
+    SESSION_CLOSED = ()
 
 
 @dataclass

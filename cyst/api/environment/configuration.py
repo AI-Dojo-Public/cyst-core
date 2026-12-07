@@ -898,6 +898,19 @@ class NetworkConfiguration(ABC):
         """
 
     @abstractmethod
+    def close_session(self, session: Session) -> None:
+        """
+        Closes a session, and with it every session running inside it, e.g., when an administrator kills a connection or
+        revokes a VPN peer. Unlike closing through messaging, which only the services at the session's ends can do, the
+        environment can close any session.
+
+        :param session: The session to close.
+        :type session: Session
+
+        :return: None
+        """
+
+    @abstractmethod
     def append_session(self, original_session: Session, appended_session: Session) -> Session:
         """
         Creates a new session by appending a two sessions together.

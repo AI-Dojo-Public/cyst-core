@@ -68,6 +68,9 @@ class NodeConfigurationImpl(NodeConfiguration):
         node = NodeImpl.cast_from(node)
 
         for srv in service:
+            # The sessions that start or end at the service end with it
+            for session in list(ServiceImpl.cast_from(srv).sessions.values()):
+                self._platform.configuration.network.close_session(session)
             node.remove_service(ServiceImpl.cast_from(srv))
 
     def set_shell(self, node: Node, service: Service) -> None:

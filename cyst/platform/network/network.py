@@ -26,6 +26,9 @@ class Network(Resolver):
     def get_session(self, id: str) -> Optional[SessionImpl]:
         return self._sessions.get(id)
 
+    def nodes(self) -> List[NodeImpl]:
+        return [self.get_node_by_id(id) for id in self._graph.nodes]
+
     def add_node(self, node: NodeImpl) -> None:
         # Ignore already present nodes
         if self._graph.has_node(node.id):

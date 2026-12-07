@@ -77,6 +77,9 @@ class TrafficControlImpl(TrafficControl):
             raise RuntimeError(f"The traffic processor {processor} tried to put a message that isn't passing through "
                                f"its node into the tunnel '{session_id}'.")
 
+        # A closed tunnel can't be entered: the processor decides what happens to the message
+        if session.closed:
+            return False
         return self._message.transit.enter_tunnel_on_the_way(session)
 
     def track(self, category: str, entry: Any, metadata: Optional[List[str]] = None) -> None:
@@ -147,10 +150,13 @@ async def process_traffic(platform: CYSTPlatform, node: NodeImpl, message: Messa
     return True, delay, rewritten
 
 
-def send_drop_response(platform: CYSTPlatform, message: MessageImpl, delay: float) -> None:
+def send_drop_response(platform: CYSTPlatform, message: MessageImpl, delay: float,
+                       detail: StatusDetail = StatusDetail.RESPONSE_NOT_RECEIVED) -> None:
     """
     Answers a dropped request, or replaces a dropped response, with a NETWORK/FAILURE response, as if from the target
     the sender addressed. It is delivered directly to the sender after a timeout: a dropped message leaves no traffic.
+
+    :param detail: Why the message was dropped: by default, it just didn't arrive.
     """
     requester = message.transit.requester
     if not requester:
@@ -161,7 +167,7 @@ def send_drop_response(platform: CYSTPlatform, message: MessageImpl, delay: floa
     if not service:
         return
 
-    status = Status(StatusOrigin.NETWORK, StatusValue.FAILURE, StatusDetail.RESPONSE_NOT_RECEIVED)
+    status = Status(StatusOrigin.NETWORK, StatusValue.FAILURE, detail)
     if message.type == MessageType.REQUEST:
         response = ResponseImpl.cast_from(platform.messaging.create_response(message, status))
         request_intent = message.intent

@@ -132,6 +132,20 @@ class EnvironmentMessaging(ABC):
         """
 
     @abstractmethod
+    def close_session(self, session: Session) -> None:
+        """
+        Closes a session, and with it every session running inside it. Only a service at either end of the session can
+        close it, as the user of a shell can exit it, or the server can drop the connection.
+
+        :param session: The session to close.
+        :type session: Session
+
+        :raises RuntimeError: If the calling service isn't at either end of the session.
+
+        :return: None
+        """
+
+    @abstractmethod
     def open_session(self, request: Request, reverse_direction: bool = False,
                      kind: SessionKind = SessionKind.PROXY) -> Session:
         """

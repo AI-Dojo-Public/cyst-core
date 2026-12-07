@@ -55,12 +55,16 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
                      kind: SessionKind = SessionKind.PROXY) -> Session:
         return self._env.platform.messaging.open_session(request, reverse_direction, kind)
 
+    def close_session(self, session: Session) -> None:
+        # Not bound to a service, so not limited to the session's ends: see ServiceMessaging.close_session
+        self._env.platform.messaging.close_session(session)
+
 
 class ServiceMessaging(EnvironmentMessaging):
     """
     The messaging of one active service, bound to the service's ID when the service is created. A request the service
     sends is sent as from the service, whatever it carries: also one created from another request, which can't make
-    the service act as that request's sender.
+    the service act as that request's sender. The service can close only sessions it is at either end of.
 
     The environment's own messaging, which composite flows and behavioral models use, isn't bound to anyone: their
     requests carry their sender from the request they were created from.
@@ -96,6 +100,15 @@ class ServiceMessaging(EnvironmentMessaging):
     def open_session(self, request: Request, reverse_direction: bool = False,
                      kind: SessionKind = SessionKind.PROXY) -> Session:
         return self._messaging.open_session(request, reverse_direction, kind)
+
+    def close_session(self, session: Session) -> None:
+        # The service must be at either end of the session: on its node, as the session's service
+        node_id, service_name = self._service_id.split(".")
+        node = self._messaging._env._general_configuration.get_object_by_id(node_id, Node)
+        if not any(ip in node.ips and service == service_name for ip, service in (session.start, session.end)):
+            raise RuntimeError(f"Only a service at either end of a session can close it, which {self._service_id} "
+                               f"isn't.")
+        self._messaging.close_session(session)
 
 
 # ----------------------------------------------------------------------------------------------------------------------

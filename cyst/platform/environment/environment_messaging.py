@@ -5,7 +5,7 @@ from netaddr import IPAddress
 from typing import TYPE_CHECKING, Optional, Any, Union, Dict, List, Tuple
 
 from cyst.api.environment.message import Request, Response, Status, Message, StatusValue, StatusOrigin, ComponentState, \
-    Signal
+    Signal, StatusDetail
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.platform_interface import PlatformMetadata
 from cyst.api.host.service import ServiceState
@@ -74,6 +74,10 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
                      kind: SessionKind = SessionKind.PROXY) -> Session:
         return _open_session(self._platform, request, reverse_direction, kind)
 
+    def close_session(self, session: Session) -> None:
+        # The core checks that the caller is at an end of the session
+        self._platform.configuration.network.close_session(session)
+
     async def message_depart(self, message: Message) -> None:
         await _message_depart(self._platform, message)
 
@@ -114,9 +118,12 @@ def _send_message(self: CYSTPlatform, message: MessageImpl, delay: float = 0.0) 
         requester = Requester.parse(message.platform_specific["caller_id"])
         message.src_service = requester.service_id
 
-        # Only a service on a session's start node can send through the session
+        # Only a service on a session's start node can send through the session, and only while it is open
         if message.session and SessionImpl.cast_from(message.session).startpoint.id != requester.node_id:
             _refuse(self, message, requester, "The session does not start at the sender's node", delay)
+            return
+        if message.session and message.session.closed:
+            _refuse(self, message, requester, "The session is closed", delay, StatusDetail.SESSION_CLOSED)
             return
 
         # The request travels from its sender's node, as the core recorded the sender
@@ -167,10 +174,12 @@ def _send_message(self: CYSTPlatform, message: MessageImpl, delay: float = 0.0) 
     _schedule_arrival(self, message, delay)
 
 
-def _refuse(self: CYSTPlatform, request: MessageImpl, requester: Requester, reason: str, delay: float) -> None:
+def _refuse(self: CYSTPlatform, request: MessageImpl, requester: Requester, reason: str, delay: float,
+            detail: StatusDetail = StatusDetail.UNKNOWN) -> None:
     """Answers a request that can't be sent, directly to its sender, without traffic."""
     node = self._network.get_node_by_id(requester.node_id)
-    response = self._environment_messaging.create_response(request, Status(StatusOrigin.NETWORK, StatusValue.FAILURE),
+    response = self._environment_messaging.create_response(request,
+                                                           Status(StatusOrigin.NETWORK, StatusValue.FAILURE, detail),
                                                            reason, session=request.session)
     self._platform_interface.execute_task(response, node.services.get(requester.service_id), node, delay)
 
@@ -298,6 +307,10 @@ async def _message_arrive(self: CYSTPlatform, message: Message) -> None:
     while transit.tunnel_ends_here():
         layer = transit.leave_tunnel()
         left_tunnel = True
+        if layer.session.closed:
+            # The tunnel's end has no state for a closed session: the message is lost here
+            _lost_in_closed_tunnel(self, node, message, visits)
+            return
         if layer.kind == SessionKind.ROUTED:
             # Out of a routed tunnel, the message is on the node's network stack, and is routed from there
             if not await visits.run(visits.point()):
@@ -334,6 +347,9 @@ async def _leave(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, visit
     tunnel_exits = transit.tunnel_exits_to_undo()
     if not tunnel_exits:
         return await visits.run(TrafficPoint.OUTGOING)
+    if any(tunnel_exit.layer.session.closed for tunnel_exit in tunnel_exits):
+        _lost_in_closed_tunnel(self, node, message, visits)
+        return False
     # The application's answer at the end of a proxy enters the tunnel right away; at a routed tunnel's end, it passes
     # the node's network stack first
     if tunnel_exits[0].layer.kind == SessionKind.ROUTED and not await visits.run(TrafficPoint.OUTGOING):
@@ -402,6 +418,9 @@ async def _resolve_response(self: CYSTPlatform, node: NodeImpl, message: Message
         return
 
     tunnel_exits = transit.tunnel_exits_to_undo()
+    if any(tunnel_exit.layer.session.closed for tunnel_exit in tunnel_exits):
+        _lost_in_closed_tunnel(self, node, message, visits)
+        return
     if tunnel_exits:
         for tunnel_exit in tunnel_exits:
             transit.undo_tunnel_exit(tunnel_exit)
@@ -410,6 +429,15 @@ async def _resolve_response(self: CYSTPlatform, node: NodeImpl, message: Message
 
     transit.follow()
     _schedule_departure(self, message, visits.delay + (ROUTER_TIME if node.type == "Router" else 0))
+
+
+def _lost_in_closed_tunnel(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, visits: _Visits) -> None:
+    """
+    A message is lost at the end of a closed session's tunnel: leaving it, or entering it again. Its requester learns
+    that the session was closed.
+    """
+    self._message_log.debug(f"Dropping a {message.type.name.lower()} in a closed session on a node {node.id}. {message}")
+    send_drop_response(self, message, visits.delay, StatusDetail.SESSION_CLOSED)
 
 
 def _choose_next_hop(self: CYSTPlatform, node: NodeImpl, message: MessageImpl,

@@ -20,7 +20,7 @@ class SessionImpl(Session):
         else:
             self._id = id
 
-        self._enabled = True
+        self._closed = False
 
         # TODO Remove owners. They don't work and the are not needed
         if not owner:
@@ -174,14 +174,11 @@ class SessionImpl(Session):
         return self._dst_service
 
     @property
-    def enabled(self) -> bool:
-        return self._enabled
+    def closed(self) -> bool:
+        return self._closed or (self._parent is not None and self._parent.closed)
 
-    def disable(self) -> None:
-        self._enabled = False
-
-    def enable(self) -> None:
-        self._enabled = True
+    def close(self) -> None:
+        self._closed = True
 
     def terminates_at(self, node: Node) -> bool:
         end_ip = self.end

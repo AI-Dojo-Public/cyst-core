@@ -88,11 +88,13 @@ class Session(ABC):
 
     @property
     @abstractmethod
-    def enabled(self) -> bool:
+    def closed(self) -> bool:
         """
-        Returns whether the session is enabled. Messages can't be send in disabled sessions.
+        Returns whether the session is closed: it was closed, or a session it runs inside (its parent, at any depth)
+        was. A closed session stays closed. Requests can't be sent in a closed session, and messages in it when it was
+        closed are lost at the end of its tunnel.
 
-        :rtype: bool
+        :return: Whether the session is closed.
         """
 
     @property

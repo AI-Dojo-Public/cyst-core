@@ -47,6 +47,9 @@ class NetworkConfigurationImpl(NetworkConfiguration):
     def append_session(self, original_session: Session, appended_session: Session) -> Session:
         return _append_session(self._platform, original_session, appended_session)
 
+    def close_session(self, session: Session) -> None:
+        _close_session(self._platform, session)
+
 
 # ------------------------------------------------------------------------------------------------------------------
 # NetworkConfiguration
@@ -91,6 +94,19 @@ def _create_session(self: CYSTPlatform, owner: str, waypoints: List[Union[str, N
             ServiceImpl.cast_from(src_node.services[src_service]).add_session(session)
             ServiceImpl.cast_from(dst_node.services[dst_service]).add_session(session)
         return session
+
+
+def _close_session(self: CYSTPlatform, session: Session) -> None:
+    """
+    Closes a session, and with it the sessions running inside it (they ask their parents). The services at the ends of
+    the closed sessions no longer hold them.
+    """
+    SessionImpl.cast_from(session).close()
+    for node in self._network.nodes():
+        for service in node.services.values():
+            sessions = ServiceImpl.cast_from(service).sessions
+            for id in [id for id, s in sessions.items() if s.closed]:
+                del sessions[id]
 
 
 def _append_session(self: CYSTPlatform, original_session: Session, appended_session: Session) -> Session:
