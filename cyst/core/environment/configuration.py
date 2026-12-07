@@ -528,6 +528,18 @@ class Configurator:
             set_config_parameters(item)
     # --------------------------------------------------------------------------------------------------------------
 
+    def _index_interfaces(self, cfg: Union[NodeConfig, RouterConfig]) -> None:
+        """Gives the interfaces of a node or a router that have no index the lowest free one, in their order."""
+        interfaces = [self._refs[ref] for ref in cfg.interfaces]
+        taken = {interface.index for interface in interfaces if interface.index != -1}
+        free = 0
+        for interface in interfaces:
+            if interface.index == -1:
+                while free in taken:
+                    free += 1
+                interface.index = free
+                taken.add(free)
+
     def preprocess(self,
                    parameters: dict[str, Any],
                   *configs: Union[NetworkConfig, ConnectionConfig, RouterConfig, NodeConfig,
@@ -545,6 +557,10 @@ class Configurator:
         if self._config_parametrization:
             self.combine_config_items_with_parameters(parameters, self._refs.values())
 
+        # Interfaces without an index get the next free one, so that ports are found by their index from now on
+        for cfg in [*self._nodes, *self._routers]:
+            self._index_interfaces(cfg)
+
         # Create interface configurations for connections with one -1 port id
         for connection_cfg in self._connections:
             if connection_cfg.dst_port == -1 or connection_cfg.src_port == -1:
@@ -560,10 +576,14 @@ class Configurator:
                 target_config = self._refs[target_ref]
                 source_config = self._refs[source_ref]
 
-                new_interface_index = len(target_config.interfaces)
+                new_interface_index = max((self._refs[ref].index for ref in target_config.interfaces), default=-1) + 1
                 new_interface_ref = str(uuid4())
 
-                source_net = self._refs[source_config.interfaces[source_port]].net
+                source_interface = next((self._refs[ref] for ref in source_config.interfaces
+                                         if self._refs[ref].index == source_port), None)
+                if not source_interface:
+                    raise RuntimeError(f"Attempting to connect a nonexistent port {source_port} of {source_config.id}.")
+                source_net = source_interface.net
 
                 # The port is on the leaf, use the first free address from the router
                 if isinstance(target_config, NodeConfig):

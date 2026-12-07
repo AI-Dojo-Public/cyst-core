@@ -20,9 +20,11 @@ from cyst.api.logic.access import AccessLevel, AuthenticationProviderType, Authe
 from cyst.api.network.elements import Route
 from cyst.api.network.firewall import FirewallRule, FirewallPolicy
 from cyst.api.network.node import Node
+from cyst.api.network.traffic import TrafficPort, route_by_table
 from cyst.api.utils.duration import Duration, secs
 
 from cyst.platform.network.network import Network
+from cyst.platform.network.routing import RoutingProcessor
 from cyst.platform.network.session import SessionImpl
 
 # from cyst.core.logic.access import AuthenticationTokenImpl
@@ -1014,8 +1016,9 @@ class TestRouting(unittest.TestCase):
 
         response = attacker.get_last_response()
 
+        # A routing loop ends when the TTL expires, as in real networks
         self.assertEqual(response.status, Status(StatusOrigin.NETWORK, StatusValue.FAILURE), "Network failure occurred")
-        self.assertEqual(response.content, "Message stuck in a cycle")
+        self.assertEqual(response.content, "TTL expired")
 
     def test_0002_ttl(self):
         env = Environment.create()
@@ -1118,6 +1121,77 @@ class TestNextHop(unittest.TestCase):
 
     def test_0006_a_host_by_its_default_gateway(self):
         self.assertEqual(self.next_hop("client", IPAddress("172.16.0.1")), (("client", 0, "r1"), ""))
+
+
+class TestRouteByTable(unittest.TestCase):
+    """The lookup of routers: the neighbour, then the most specific network of a port, then the routes."""
+
+    def setUp(self) -> None:
+        self._ports = [
+            TrafficPort(0, IPAddress("10.0.0.1"), IPNetwork("10.0.0.0/23"), True, IPAddress("10.0.0.2")),
+            TrafficPort(3, IPAddress("10.0.1.1"), IPNetwork("10.0.1.0/24"), True, IPAddress("10.0.1.2")),
+            # A link to a router, without an address at its end
+            TrafficPort(5, None, None, True, None),
+            TrafficPort(7, IPAddress("10.0.2.1"), IPNetwork("10.0.2.0/24"), False, None),
+        ]
+        self._routes = [Route(IPNetwork("172.16.0.0/12"), 5, metric=200), Route(IPNetwork("172.16.0.0/16"), 0),
+                        Route(IPNetwork("192.168.0.0/16"), 7)]
+
+    def lookup(self, dst: str):
+        return route_by_table(IPAddress(dst), self._ports, self._routes)
+
+    def test_0000_the_neighbour(self):
+        self.assertEqual(self.lookup("10.0.1.2"), 3)
+
+    def test_0001_the_most_specific_network(self):
+        self.assertEqual(self.lookup("10.0.1.99"), 3)
+        self.assertEqual(self.lookup("10.0.0.99"), 0)
+
+    def test_0002_the_routes_by_metric(self):
+        self.assertEqual(self.lookup("172.16.0.1"), 0)
+        self.assertEqual(self.lookup("172.17.0.1"), 5)
+
+    def test_0003_only_linked_ports(self):
+        self.assertIsNone(self.lookup("10.0.2.5"))
+        self.assertIsNone(self.lookup("192.168.0.1"))
+
+
+class TestPortIndexes(unittest.TestCase):
+    """Ports are found by their index, which needn't follow their order."""
+
+    def setUp(self) -> None:
+        a = NodeConfig(active_services=[], passive_services=[], shell="", traffic_processors=[],
+                       interfaces=[InterfaceConfig(IPAddress("10.0.0.2"), IPNetwork("10.0.0.0/24"))], id="a")
+        b = NodeConfig(active_services=[], passive_services=[], shell="", traffic_processors=[],
+                       interfaces=[InterfaceConfig(IPAddress("10.0.1.2"), IPNetwork("10.0.1.0/24"))], id="b")
+        router = RouterConfig(
+            interfaces=[InterfaceConfig(IPAddress("10.0.0.1"), IPNetwork("10.0.0.0/24"), index=5),
+                        # The lowest free index
+                        InterfaceConfig(IPAddress("10.0.1.1"), IPNetwork("10.0.1.0/24"))],
+            traffic_processors=[], id="router")
+
+        self._env = Environment.create()
+        self._env.configure(a, b, router, ConnectionConfig(a, 0, router, 5), ConnectionConfig(b, 0, router, 0))
+        self._env.control.init()
+        self._network: Network = self._env._platform._network
+        self._router = self._network.get_node_by_id("router")
+
+    def tearDown(self) -> None:
+        self._env.control.commit()
+
+    def test_0000_ports_by_their_index(self):
+        self.assertEqual([(port.index, str(port.ip)) for port in self._router.interfaces],
+                         [(0, "10.0.1.1"), (5, "10.0.0.1")])
+
+    def test_0001_routed_by_the_index(self):
+        for dst, port, node in (("10.0.0.2", 5, "a"), ("10.0.1.2", 0, "b")):
+            hop, _ = self._network.next_hop(self._router, IPAddress(dst))
+            self.assertEqual((hop.src.port, hop.dst.id), (port, node))
+
+    def test_0002_a_router_routes_by_its_routing_processor(self):
+        routing = self._env.infrastructure.service_store.get_active_service("router.routing")
+        self.assertIsInstance(routing, RoutingProcessor)
+        self.assertIn(routing, self._router.traffic_processors)
 
 
 class TestService(unittest.TestCase):

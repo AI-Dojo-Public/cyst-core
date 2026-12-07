@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, List, Optional, Tuple, Type, Union
+from typing import TYPE_CHECKING, Any, List, NamedTuple, Optional, Type, Union
 
 from netaddr import IPAddress
 
 from cyst.api.environment.platform_interface import PlatformMetadata
 from cyst.api.environment.stores import Tracking
 from cyst.api.logic.metadata import T
-from cyst.api.network.traffic import TrafficControl, TrafficOperation, TrafficPoint, TrafficProcessor
+from cyst.api.network.traffic import TrafficControl, TrafficOperation, TrafficPoint, TrafficPort, TrafficProcessor
 from cyst.api.utils.duration import Duration, secs
 
 from cyst.platform.environment.message import MessageImpl
@@ -31,11 +31,36 @@ class TrafficControlImpl(TrafficControl):
         self._tracking = platform._infrastructure.tracking
         self._valid = True
         self.rewritten = False
+        # Whether the processor forwarded the message, and by which port (None: by the node's routing)
+        self.forwarded = False
+        self.forward_port: Optional[int] = None
 
     @property
     def point(self) -> TrafficPoint:
         self._check()
         return self._point
+
+    @property
+    def ingress(self) -> Optional[int]:
+        self._check()
+        return None if self._point == TrafficPoint.OUTGOING else self._message.transit.current.port
+
+    @property
+    def ports(self) -> List[TrafficPort]:
+        self._check()
+        return self._platform._network.traffic_ports(self._node)
+
+    def forward(self, port: Optional[int] = None) -> None:
+        self._check(TrafficOperation.FORWARD, "forward")
+        processor = type(self._processor).__name__
+        if self._point != TrafficPoint.FORWARDED:
+            raise RuntimeError(f"The traffic processor {processor} tried to forward a message that isn't passing "
+                               f"through its node {self._node.id}.")
+        if port is not None and not self._node.port(port):
+            raise RuntimeError(f"The traffic processor {processor} tried to forward a message by the port {port}, "
+                               f"which its node {self._node.id} doesn't have.")
+        self.forwarded = True
+        self.forward_port = port
 
     def rewrite(self, src_ip: Optional[IPAddress] = None, src_service: Optional[str] = None,
                 dst_ip: Optional[IPAddress] = None, dst_service: Optional[str] = None) -> None:
@@ -99,18 +124,30 @@ def is_local(node: NodeImpl, ip: IPAddress) -> bool:
     return ip == IPAddress("127.0.0.1") or ip in node.ips
 
 
+class Processed(NamedTuple):
+    """What the traffic processors of a node did with a message."""
+    continues: bool
+    delay: Duration
+    rewritten: bool
+    # Whether a processor forwarded the message, and by which port (None: by the node's routing)
+    forwarded: bool
+    forward_port: Optional[int]
+
+
 async def process_traffic(platform: CYSTPlatform, node: NodeImpl, message: MessageImpl, point: TrafficPoint,
-                          legacy: bool = True) -> Tuple[bool, Duration, bool]:
+                          legacy: bool = True) -> Processed:
     """
     Runs the traffic processors of a node on a message, in the order of their configuration.
 
     :param point: Where the message is, for TrafficProcessors.
     :param legacy: Whether to call processors that aren't TrafficProcessors, through their process_message.
 
-    :return: Whether the message continues, the processing delay, and whether a processor rewrote the message.
+    :return: What the processors did with the message.
     """
     delay = secs(0)
     rewritten = False
+    forwarded = False
+    forward_port: Optional[int] = None
 
     for processor in node.traffic_processors:
         if isinstance(processor, TrafficProcessor):
@@ -126,21 +163,23 @@ async def process_traffic(platform: CYSTPlatform, node: NodeImpl, message: Messa
                 transit.processing, transit.replied = False, False
 
             rewritten |= control.rewritten
+            if control.forwarded:
+                forwarded, forward_port = True, control.forward_port
             delay += processor_delay
             if not result:
                 if not replied:
                     drop(platform, node, message, f"by the traffic processor {type(processor).__name__}", delay)
-                return False, delay, rewritten
+                return Processed(False, delay, rewritten, forwarded, forward_port)
         else:
             if not legacy:
                 continue
             # A router uses its firewall for routing, not as a traffic processor
-            if isinstance(processor, FirewallImpl) and node.type == "Router":
+            if isinstance(processor, FirewallImpl) and platform._network.forwards(node):
                 continue
 
             result, processor_delay = await processor.process_message(message)
             delay += processor_delay
             if not result:
-                return False, delay, rewritten
+                return Processed(False, delay, rewritten, forwarded, forward_port)
 
-    return True, delay, rewritten
+    return Processed(True, delay, rewritten, forwarded, forward_port)

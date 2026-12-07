@@ -454,7 +454,7 @@ class Configurator:
             # Propagate new interfaces back into the configuration
             src_config = self._refs[conn_config.src_ref]
             src_port_id = conn.hop.src.port
-            src_iface = src.interfaces[src_port_id]
+            src_iface = src.port(src_port_id)
 
             if conn_config.src_port == -1:
                 if isinstance(src_config, RouterConfig):
@@ -466,13 +466,8 @@ class Configurator:
                 self._refs[iface_cfg.ref] = iface_cfg
                 conn_config.src_port = src_port_id
 
-            # Fix interfaces without explicit index (i.e., taken from a list)
-            # At this point, ..._config contains only references to other objects, so the complaint about type mismatch
-            # is not valid
-            self._refs[src_config.interfaces[src_port_id].ref].index = src_port_id
-
             dst_port_id = conn.hop.dst.port
-            dst_iface = dst.interfaces[dst_port_id]
+            dst_iface = dst.port(dst_port_id)
             dst_config = self._refs[conn_config.dst_ref]
 
             if conn_config.dst_port == -1:
@@ -484,16 +479,6 @@ class Configurator:
                 dst_config.interfaces.append(iface_cfg.ref)
                 self._refs[iface_cfg.ref] = iface_cfg
                 conn_config.dst_port = dst_port_id
-
-            # Fix interfaces without explicit index (i.e., taken from a list)
-            # At this point, ..._config contains only references to other objects, so the complaint about type mismatch
-            # is not valid
-            # TODO: I am fixing it to just shut it up. I am not currently sure, what is the reason why only id and not
-            #       the config is present here.
-            if isinstance(dst_config.interfaces[dst_port_id], str):
-                self._refs[dst_config.interfaces[dst_port_id]].index = dst_port_id
-            else:
-                self._refs[dst_config.interfaces[dst_port_id].ref].index = dst_port_id
 
         # Sessions
         for session_cfg in self._sessions:

@@ -10,13 +10,14 @@ from cyst.api.environment.configuration import NodeConfiguration
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.host.service import ActiveService, Service
 from cyst.api.network.elements import Route, Interface, Port
-from cyst.api.network.firewall import FirewallPolicy, FirewallRule
+from cyst.api.logic.access import AccessLevel
+from cyst.api.network.firewall import FirewallChainType, FirewallPolicy, FirewallRule
 from cyst.api.network.node import Node
 
-from cyst.platform.host.service import ServiceImpl
+from cyst.platform.host.service import PassiveServiceImpl, ServiceImpl
 from cyst.platform.network.elements import InterfaceImpl, PortImpl
 from cyst.platform.network.node import NodeImpl
-from cyst.platform.network.router import Router
+from cyst.platform.network.routing import RoutingProcessor
 
 if TYPE_CHECKING:
     from cyst.platform.main import CYSTPlatform
@@ -44,10 +45,12 @@ class NodeConfigurationImpl(NodeConfiguration):
         return _create_route(self._platform, net, port, metric, id)
 
     def add_interface(self, node: Node, interface: Interface, index: int = -1) -> int:
-        if node.type == "Router":
-            return Router.cast_from(node).add_port(interface.ip, interface.mask, index)
+        node = NodeImpl.cast_from(node)
+        # A router has ports, not interfaces: it is the gateway
+        if node.forwards:
+            return node.add_port(interface.ip, interface.mask, index)
         else:
-            return NodeImpl.cast_from(node).add_interface(InterfaceImpl.cast_from(interface))
+            return node.add_interface(InterfaceImpl.cast_from(interface), index)
 
     def set_interface(self, interface: Interface, ip: Union[str, IPAddress] = "", mask: str = "") -> None:
         iface = InterfaceImpl.cast_from(interface)
@@ -82,29 +85,18 @@ class NodeConfigurationImpl(NodeConfiguration):
         node.add_traffic_processor(processor)
 
     def add_route(self, node: Node, *route: Route) -> None:
-        if node.type != "Router":
-            raise RuntimeError("Attempting to add route to non-router node")
-
+        routing = _routing(node, "add a route to")
         for r in route:
-            Router.cast_from(node).add_route(r)
+            routing.add_route(r)
 
     def add_routing_rule(self, node: Node, rule: FirewallRule) -> None:
-        if node.type != "Router":
-            raise RuntimeError("Attempting to add route to non-router node")
-
-        Router.cast_from(node).add_routing_rule(rule)
+        _router(node, "add a routing rule to").firewall.add_rule(FirewallChainType.FORWARD, rule)
 
     def set_routing_policy(self, node: Node, policy: FirewallPolicy) -> None:
-        if node.type != "Router":
-            raise RuntimeError("Attempting to set routing policy to non-router node")
-
-        Router.cast_from(node).set_default_routing_policy(policy)
+        _router(node, "set a routing policy of").firewall.set_default_policy(FirewallChainType.FORWARD, policy)
 
     def list_routes(self, node: Node) -> List[Route]:
-        if node.type != "Router":
-            raise RuntimeError("Attempting to add route to non-router node")
-
-        return Router.cast_from(node).list_routes()
+        return _routing(node, "list the routes of").routes
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -115,8 +107,30 @@ def _create_node(self: CYSTPlatform, id: str, ip: Union[str, IPAddress] = "", ma
     return n
 
 
+def _router(node: Node, attempt: str) -> NodeImpl:
+    node = NodeImpl.cast_from(node)
+    if not node.forwards:
+        raise RuntimeError(f"Attempting to {attempt} a node that isn't a router: {node.id}")
+    return node
+
+
+def _routing(node: Node, attempt: str) -> RoutingProcessor:
+    node = NodeImpl.cast_from(node)
+    routing = next((p for p in node.traffic_processors if isinstance(p, RoutingProcessor)), None)
+    if not routing:
+        raise RuntimeError(f"Attempting to {attempt} a node that doesn't route: {node.id}")
+    return routing
+
+
 def _create_router(self: CYSTPlatform, id: str, messaging: EnvironmentMessaging) -> Node:
-    r = Router(id)
+    # A router is a node that forwards by a routing table
+    r = NodeImpl(id, "Router")
+    routing = self.configuration.service.create_active_service("routing", "root", "routing", r, AccessLevel.ELEVATED,
+                                                               id=f"{id}.routing")
+    r.add_traffic_processor(routing.active_service)
+    # A passive service representing the router itself, for the purpose of exploitation
+    # WARNING: No access policy is created, so the only way to abuse this service is to perform an exploitation
+    r.add_service(PassiveServiceImpl("router", "router", "1.2.3", False, AccessLevel.LIMITED))
     self._general_configuration.add_object(id, r)
     return r
 

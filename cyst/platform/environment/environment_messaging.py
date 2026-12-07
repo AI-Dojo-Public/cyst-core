@@ -8,7 +8,7 @@ from cyst.api.environment.message import Request, Response, Status, Message, Sta
     Signal, StatusDetail
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.platform_interface import PlatformMetadata
-from cyst.api.host.service import ServiceState
+from cyst.api.host.service import Service, ServiceState
 from cyst.api.logic.access import Authorization, AuthenticationTarget, AuthenticationToken
 from cyst.api.logic.action import Action, ActionType
 from cyst.api.network.firewall import Firewall
@@ -23,9 +23,8 @@ from cyst.platform.environment.transit import Requester, Transit
 from cyst.platform.environment.traffic import process_traffic, is_local
 from cyst.platform.host.service import ServiceImpl
 # from cyst.platform.logic.action import ActionImpl
-from cyst.platform.network.elements import Endpoint
+from cyst.platform.network.elements import Endpoint, Hop
 from cyst.platform.network.node import NodeImpl
-from cyst.platform.network.router import Router
 from cyst.platform.network.session import SessionImpl
 
 if TYPE_CHECKING:
@@ -188,10 +187,12 @@ def _send_message(self: CYSTPlatform, message: MessageImpl, delay: Duration = se
 # SSH server forwarding a port), unless it is for the node itself. A response walks its request's path back, and
 # enters the tunnels again where its request left them.
 #
-# Timing, as the platform's placeholder constants: a link costs at least LINK_TIME; a router forwarding a message
-# adds ROUTER_TIME; every node adds the delays of its traffic processors.
+# A node forwards a passing message only if one of its traffic processors forwards it (a router's routing processor):
+# the platform then routes it, decreases its TTL and answers the failures, as a router's network stack does.
+#
+# Timing, as the platform's placeholder constants: a link costs at least LINK_TIME; every node adds the delays of its
+# traffic processors (a router's routing processor, ROUTER_TIME).
 LINK_TIME = msecs(20)
-ROUTER_TIME = msecs(20)
 
 
 def _schedule_departure(self: CYSTPlatform, message: MessageImpl, delay: Duration) -> None:
@@ -245,6 +246,9 @@ class _Visits:
         # Whether the processors changed the message's addressing, or saw it addressed to the node
         self.rewritten = False
         self.incoming = False
+        # Whether a processor forwarded the message, and by which port (None: by the node's routing)
+        self.forwarded = False
+        self.forward_port: Optional[int] = None
 
     def point(self) -> TrafficPoint:
         """Where the message is, by the addressing it carries here."""
@@ -258,11 +262,13 @@ class _Visits:
         legacy = message.type == MessageType.REQUEST or point != TrafficPoint.OUTGOING
         self._platform._message_log.debug(f"A {message.type.name.lower()} at a node {self._node.id} "
                                           f"({point.name.lower()}). {message}")
-        result, delay, rewritten = await process_traffic(self._platform, self._node, message, point, legacy=legacy)
-        self.delay += delay
-        self.rewritten |= rewritten
+        processed = await process_traffic(self._platform, self._node, message, point, legacy=legacy)
+        self.delay += processed.delay
+        self.rewritten |= processed.rewritten
         self.incoming |= point == TrafficPoint.INCOMING
-        return result
+        if processed.forwarded:
+            self.forwarded, self.forward_port = True, processed.forward_port
+        return processed.continues
 
 
 async def _message_arrive(self: CYSTPlatform, message: Message) -> None:
@@ -288,11 +294,6 @@ async def _message_arrive(self: CYSTPlatform, message: Message) -> None:
         return
 
     point = visits.point()
-
-    # A router decreases the TTL of a message it forwards, before anything else
-    if node.type == "Router" and point == TrafficPoint.FORWARDED and transit.decrease_ttl() == 0:
-        reply(self, message, Status(StatusOrigin.NETWORK, StatusValue.FAILURE), "TTL expired", ROUTER_TIME)
-        return
 
     if not await visits.run(point):
         return
@@ -382,22 +383,24 @@ async def _resolve_request(self: CYSTPlatform, node: NodeImpl, message: MessageI
         _deliver(self, node, message, visits.delay)
         return
 
-    router_time = ROUTER_TIME if node.type == "Router" else secs(0)
+    # A forwarded message's TTL decreases
+    if visits.forwarded and transit.decrease_ttl() == 0:
+        reply(self, message, Status(StatusOrigin.NETWORK, StatusValue.FAILURE), "TTL expired", visits.delay)
+        return
+
     # A request a node may route on: out of a tunnel here, or sent away from the node by its processors
     routable = left_tunnel or visits.rewritten or visits.incoming
-    chosen, failure = _choose_next_hop(self, node, message, routable)
-    delay = visits.delay + router_time
+    chosen, failure = _choose_next_hop(self, node, message, visits, routable)
     if chosen:
         # A gateway's processors put the request into a tunnel here: it leaves the node in the tunnel
         if transit.entered_tunnel_here:
             if not await visits.run(TrafficPoint.OUTGOING):
                 return
-            delay = visits.delay + router_time
-        _schedule_departure(self, message, delay)
+        _schedule_departure(self, message, visits.delay)
     elif failure:
-        reply(self, message, Status(StatusOrigin.NETWORK, StatusValue.FAILURE), failure, delay)
+        reply(self, message, Status(StatusOrigin.NETWORK, StatusValue.FAILURE), failure, visits.delay)
     else:
-        drop(self, node, message, "unresolved", delay)
+        drop(self, node, message, "unresolved", visits.delay)
 
 
 async def _resolve_response(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, visits: _Visits) -> None:
@@ -423,19 +426,26 @@ async def _resolve_response(self: CYSTPlatform, node: NodeImpl, message: Message
         if not await visits.run(TrafficPoint.OUTGOING):
             return
 
+    # A forwarded message's TTL decreases
+    if visits.forwarded and transit.decrease_ttl() == 0:
+        drop(self, node, message, "TTL expired", visits.delay)
+        return
+
     transit.follow()
-    _schedule_departure(self, message, visits.delay + (ROUTER_TIME if node.type == "Router" else secs(0)))
+    _schedule_departure(self, message, visits.delay)
 
 
-def _choose_next_hop(self: CYSTPlatform, node: NodeImpl, message: MessageImpl,
+def _choose_next_hop(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, visits: _Visits,
                      routable: bool) -> Tuple[bool, Optional[str]]:
     """
-    Chooses the next hop of a request forwarded by the node:
+    Chooses the next hop of a request leaving the node:
 
     - a request in a tunnel follows its session,
-    - a router routes a request (Router.route),
-    - another node routes a request (Network.next_hop), when the request left a tunnel here, or when the node's
-      traffic processors sent it away from the node. Otherwise, the request isn't the node's to forward.
+    - a request a traffic processor forwarded leaves by the port it chose,
+    - a request the node may route (it left a tunnel here, or the node's traffic processors sent it away from the
+      node) leaves by the node's routing,
+    - a request passing a node that forwards, which nothing forwarded, isn't routable. Otherwise, the request isn't
+      the node's to forward.
 
     :return: Whether the next hop is chosen, and if not, the failure to reply with. No failure means that nobody
         resolves the request.
@@ -446,10 +456,14 @@ def _choose_next_hop(self: CYSTPlatform, node: NodeImpl, message: MessageImpl,
         transit.follow()
         return True, None
 
-    if node.type == "Router":
-        hop, failure = Router.cast_from(node).route(message, self._network)
+    if visits.forwarded:
+        if visits.forward_port is None:
+            return False, self._network.not_routable(message.dst_ip)
+        hop, failure = self._network.hop_by_port(node, visits.forward_port, message.dst_ip)
         if not hop:
             return False, failure
+        if not _may_cross(self, node, message, hop):
+            return False, "Host unreachable"
         transit.route(hop.src, hop.dst)
         return True, None
 
@@ -457,7 +471,26 @@ def _choose_next_hop(self: CYSTPlatform, node: NodeImpl, message: MessageImpl,
         failure = _route(self, node, message)
         return not failure, failure or None
 
+    if node.forwards:
+        return False, self._network.not_routable(message.dst_ip)
+
     return False, None
+
+
+def _may_cross(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, hop: Hop) -> bool:
+    """
+    Whether a request a router forwards to a host on one of its ports may get there: from the host's network, or if
+    the router's firewall allows crossing from the other network. It evaluates the message as it is on the wire here:
+    including rewrites on the way, and the addressing of a session it travels in.
+    """
+    neighbour = self._network.get_node_by_id(hop.dst.id)
+    if hop.dst.ip != message.dst_ip or self._network.forwards(neighbour):
+        return True
+    port = node.port(hop.src.port)
+    if port.net and message.src_ip in port.net:
+        return True
+    firewall = node.firewall
+    return not firewall or firewall.evaluate(message.src_ip, message.dst_ip, message.dst_service)[0]
 
 
 def _route(self: CYSTPlatform, node: NodeImpl, message: MessageImpl) -> str:
@@ -472,10 +505,18 @@ def _route(self: CYSTPlatform, node: NodeImpl, message: MessageImpl) -> str:
     return failure
 
 
+def _service_at(self: CYSTPlatform, node: NodeImpl, name: str) -> Optional[Service]:
+    """The node's service with the name: one of its services, or one of its traffic processors."""
+    if name in node.services:
+        return node.services[name]
+    services = (self._service_object_of.get(processor) for processor in node.traffic_processors)
+    return next((service for service in services if service and service.name == name), None)
+
+
 def _deliver(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, delay: Duration) -> None:
     """Delivers a message addressed to the node: to a service, or to the node itself."""
     message_type = str(message.type.name).lower()
-    service = node.services.get(message.dst_service) if message.dst_service else None
+    service = _service_at(self, node, message.dst_service) if message.dst_service else None
 
     # Responses go to active services only: the one whose request they answer
     if message.type == MessageType.RESPONSE:

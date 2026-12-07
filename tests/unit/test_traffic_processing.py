@@ -39,7 +39,8 @@ from cyst.api.host.service import ActiveService, ActiveServiceDescription, Servi
 from cyst.api.logic.metadata import MetadataExtensionDescription, Visibility, FlowMetadata
 from cyst.api.network.node import Node
 from cyst.api.network.session import SessionKind
-from cyst.api.network.traffic import TrafficProcessor, TrafficControl, TrafficPoint, TrafficOperation
+from cyst.api.network.traffic import ForwardingProcessor, TrafficProcessor, TrafficControl, TrafficPoint, \
+    TrafficOperation, TrafficPort
 from cyst.api.utils.duration import Duration, secs
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
@@ -239,6 +240,36 @@ class UndeclaredAnnotator(Annotator):
     operations = {TrafficOperation.REWRITE}
 
 
+class Steerer(Terminated, ForwardingProcessor):
+    """
+    Forwards the requests passing through its node by a chosen port, as an SDN agent would, and records the ports it
+    sees. With `incoming`, it tries to forward the requests addressed to its node.
+    """
+
+    def __init__(self, msg, res, id, args):
+        self._port = (args or {}).get("port")
+        self._incoming = (args or {}).get("incoming", False)
+        self.ingress: List[Optional[int]] = []
+        self.ports: List[TrafficPort] = []
+
+    async def run(self) -> None:
+        pass
+
+    def route(self, dst: IPAddress, ports: List[TrafficPort]) -> Optional[int]:
+        return self._port
+
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
+        if not isinstance(message, Request):
+            return True, secs(0)
+        self.ingress.append(control.ingress)
+        self.ports = control.ports
+        if control.point == TrafficPoint.FORWARDED and self._port is not None:
+            control.forward(self._port)
+        if control.point == TrafficPoint.INCOMING and self._incoming:
+            control.forward()
+        return True, secs(0)
+
+
 class PlainProcessor(ActiveService):
     """An active service in `traffic_processors` that isn't a TrafficProcessor."""
 
@@ -257,6 +288,7 @@ TEST_SERVICES = [
     ActiveServiceDescription("test_probe", "Records traffic", Probe),
     ActiveServiceDescription("test_load_balancer", "A load balancer with one backend", LoadBalancer),
     ActiveServiceDescription("test_rogue", "Rewrites without declaring it", Rogue),
+    ActiveServiceDescription("test_steerer", "Forwards by a chosen port", Steerer),
     ActiveServiceDescription("test_hoarder", "Keeps a control after its call", Hoarder),
     ActiveServiceDescription("test_annotator", "Sets metadata of passing requests", Annotator),
     ActiveServiceDescription("test_undeclared_annotator", "Sets metadata without declaring it", UndeclaredAnnotator),
@@ -709,6 +741,48 @@ class SetMetadataRefusedTest(TrafficTestCase):
         self.configure({"lb": [annotator("lb", Note, Note("x"), direct=True)]})
 
         self.assertIn("sealed", self.terminated("lb.annotator"))
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Forwarding
+# ----------------------------------------------------------------------------------------------------------------------
+class ForwardingTest(TrafficTestCase):
+    """
+    A router forwards by its routing processor; another processor can forward by a port of its choice (the last one
+    to forward decides), and sees the port a message arrived on and the node's ports.
+    """
+
+    def test_0000_by_a_chosen_port(self):
+        # Steered to the gateway's port instead of the backend's: the gateway is neither the destination nor forwards,
+        # so it doesn't take the request, and the router answers that the host is unreachable
+        self.configure({"router": [processor("test_steerer", "router", "steerer", port=3)],
+                        "backend": [probe("backend")], "gw": [probe("gw")]})
+        self.send(BACKEND_IP, "web")
+
+        self.assertEqual(self.seen("backend.probe"), [])
+        self.assertEqual(self.seen("gw.probe"), [])
+        response = self.response()
+        self.assertEqual((response.status.origin, response.status.value, response.content),
+                         (StatusOrigin.NETWORK, StatusValue.FAILURE, "Host unreachable"))
+
+    def test_0001_the_ingress_and_the_ports(self):
+        self.configure({"router": [processor("test_steerer", "router", "steerer")]})
+        self.send(BACKEND_IP, "web")
+
+        steerer = self.processor("router.steerer")
+        self.assertEqual(steerer.ingress, [0])
+        self.assertEqual([(port.index, port.neighbour) for port in steerer.ports],
+                         [(0, CLIENT_IP), (1, FRONTEND_IP), (2, BACKEND_IP), (3, GW_IP)])
+        self.assertTrue(self.response().status.value == StatusValue.SUCCESS)
+
+    def test_0002_only_passing_traffic(self):
+        self.configure({"lb": [processor("test_steerer", "lb", "steerer", incoming=True)]})
+        self._attacker.execute_action(str(FRONTEND_IP), "https", self._echo)
+
+        _, state = self._env.control.run()
+
+        self.assertEqual(state, EnvironmentState.TERMINATED)
+        self.assertIn("isn't passing through", self.processor("lb.steerer").termination)
 
 
 # ----------------------------------------------------------------------------------------------------------------------

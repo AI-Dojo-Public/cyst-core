@@ -1,12 +1,14 @@
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Any, ClassVar, FrozenSet, List, Optional, Tuple, Type, Union
 
-from netaddr import IPAddress
+from netaddr import IPAddress, IPNetwork
 
 from cyst.api.environment.message import Message
 from cyst.api.host.service import ActiveService
 from cyst.api.logic.metadata import T
+from cyst.api.network.elements import Route
 from cyst.api.utils.duration import Duration
 
 
@@ -33,10 +35,42 @@ class TrafficOperation(Enum):
         :REWRITE: Changing the addressing of a message, see :func:`TrafficControl.rewrite`.
         :METADATA: Setting observable metadata of a message, see :func:`TrafficControl.set_metadata`.
         :TUNNEL: Putting a message into a tunnel, see :func:`TrafficControl.enter_tunnel`.
+        :FORWARD: Forwarding a message passing through the node, see :func:`TrafficControl.forward`. Only a
+            :class:`ForwardingProcessor` can declare it. A node with a processor that forwards is a router: it is the
+            gateway of the nodes connected to it.
     """
     REWRITE = auto()
     METADATA = auto()
     TUNNEL = auto()
+    FORWARD = auto()
+
+
+@dataclass(frozen=True)
+class TrafficPort:
+    """
+    A port of the traffic processor's node, as the processor sees it.
+
+    :param index: The index of the port on the node, as :func:`TrafficControl.forward` takes it.
+    :type index: int
+
+    :param ip: The address of the port, if it has one.
+    :type ip: Optional[IPAddress]
+
+    :param net: The network of the port, if it has one.
+    :type net: Optional[IPNetwork]
+
+    :param linked: Whether the port is linked to another node.
+    :type linked: bool
+
+    :param neighbour: The address of the node at the other end of the port's link, if it is linked and the link has an
+        address at that end. A link between routers needn't have one.
+    :type neighbour: Optional[IPAddress]
+    """
+    index: int
+    ip: Optional[IPAddress]
+    net: Optional[IPNetwork]
+    linked: bool
+    neighbour: Optional[IPAddress]
 
 
 class TrafficControl(ABC):
@@ -50,6 +84,47 @@ class TrafficControl(ABC):
     def point(self) -> TrafficPoint:
         """
         Where the message is, relative to the processor's node.
+        """
+
+    @property
+    @abstractmethod
+    def ingress(self) -> Optional[int]:
+        """
+        The index of the port the message arrived on.
+
+        :return: The index, or None if the message is leaving the node it was sent from.
+        """
+
+    @property
+    @abstractmethod
+    def ports(self) -> List[TrafficPort]:
+        """
+        The ports of the processor's node.
+
+        :return: The ports, in the order of their indices, which needn't be consecutive.
+        """
+
+    @abstractmethod
+    def forward(self, port: Optional[int] = None) -> None:
+        """
+        Forwards the message, which is passing through the node: once the node's processors are done with it, it
+        leaves the node by the port, and its TTL decreases. If several processors forward it, the last one decides.
+
+        A message with a way of its own follows it, whatever the port: a response goes back its request's way, and a
+        message in a session or a tunnel follows its path. A request without a way of its own needs a port.
+
+        If the message can't be forwarded, its sender gets a failure from the node, as from a router: its TTL expired,
+        it has no port to leave by (the network address isn't routable), or the neighbour on the port is neither the
+        destination nor forwards (the host is unreachable). A message that isn't forwarded doesn't pass the node.
+
+        Requires :attr:`TrafficOperation.FORWARD`.
+
+        :param port: The index of the port to leave by, see :attr:`ports`.
+        :type port: Optional[int]
+
+        :raises RuntimeError: If the message isn't passing through the node, or the node has no such port.
+
+        :return: None
         """
 
     @abstractmethod
@@ -168,3 +243,69 @@ class TrafficProcessor(ActiveService):
         :return: Whether the message continues, and how long the processing took. A message that doesn't continue is
             dropped.
         """
+
+
+class ForwardingProcessor(TrafficProcessor):
+    """
+    A traffic processor that forwards the traffic passing through its node, like a router or an SDN switch does. It
+    forwards a message by :func:`TrafficControl.forward`, by a port it chooses.
+
+    Besides forwarding at run time, it tells where it would send a message for a destination (:func:`route`), as the
+    platform needs to know it to build the paths of sessions.
+    """
+
+    operations: ClassVar[FrozenSet[TrafficOperation]] = frozenset({TrafficOperation.FORWARD})
+
+    @abstractmethod
+    def route(self, dst: IPAddress, ports: List[TrafficPort]) -> Optional[int]:
+        """
+        The port a request for the destination would leave the processor's node by, as far as the processor can tell
+        from the destination alone. A processor that forwards by more than the destination (e.g., by the service or
+        the port the message arrived on) answers for a request it knows nothing else about.
+
+        :param dst: The destination address.
+        :type dst: IPAddress
+
+        :param ports: The ports of the processor's node.
+        :type ports: List[TrafficPort]
+
+        :return: The index of the port, or None if the processor doesn't forward to the destination.
+        """
+
+
+def route_by_table(dst: IPAddress, ports: List[TrafficPort], routes: List[Route]) -> Optional[int]:
+    """
+    The port a router sends a message for the destination by: a lookup for forwarding processors that route as routers
+    do. Only the ports that are linked count. It is:
+
+    1. the port whose neighbour is the destination,
+    2. the port whose network has the destination (the most specific one),
+    3. the port of the first route whose network has the destination, in the routes' order: by their metrics, then
+       the most specific network (see :class:`cyst.api.network.elements.Route`).
+
+    :param dst: The destination address.
+    :type dst: IPAddress
+
+    :param ports: The ports of the router.
+    :type ports: List[TrafficPort]
+
+    :param routes: The router's routes, in any order.
+    :type routes: List[Route]
+
+    :return: The index of the port, or None if the destination isn't routable.
+    """
+    linked = {port.index: port for port in ports if port.linked}
+
+    for port in linked.values():
+        if port.neighbour is not None and port.neighbour == dst:
+            return port.index
+
+    on_network = [port for port in linked.values() if port.net is not None and dst in port.net]
+    if on_network:
+        return max(on_network, key=lambda port: port.net.prefixlen).index
+
+    for route in sorted(routes):
+        if dst in route.net and route.port in linked:
+            return route.port
+
+    return None
