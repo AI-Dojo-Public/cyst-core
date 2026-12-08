@@ -54,16 +54,24 @@ class FirewallImpl(TrafficProcessor, Firewall):
             return False, secs(0)
 
     def __init__(self, env: EnvironmentMessaging = None, args: Optional[Dict[str, Any]] = None) -> None:
+        """
+        :param args: The firewall's configuration: `default_policy`, the policy of the chains (deny by default), and
+            `chains`, the chains' configurations (a list of FirewallChainConfig), which set their policies and rules.
+        """
         self._msg = env
-        default_policy = FirewallPolicy.DENY
-        if args:
-            default_policy = args.get("default_policy", FirewallPolicy.DENY)
+        args = args or {}
+        default_policy = args.get("default_policy", FirewallPolicy.DENY)
 
         self._chains = {
             FirewallChainType.INPUT: FirewallImpl.FirewallChain(FirewallChainType.INPUT, default_policy),
             FirewallChainType.OUTPUT: FirewallImpl.FirewallChain(FirewallChainType.OUTPUT, default_policy),
             FirewallChainType.FORWARD: FirewallImpl.FirewallChain(FirewallChainType.FORWARD, default_policy)
         }
+
+        for chain in args.get("chains", []):
+            self.set_default_policy(chain.type, chain.policy)
+            for rule in chain.rules:
+                self.add_rule(chain.type, rule)
 
     async def run(self):
         pass

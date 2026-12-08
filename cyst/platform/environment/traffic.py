@@ -30,9 +30,10 @@ class TrafficControlImpl(TrafficControl):
         self._tracking = platform._infrastructure.tracking
         self._valid = True
         self.rewritten = False
-        # Whether the processor forwarded the message, and by which port (None: by the node's routing)
+        # Whether the processor forwarded the message, by which port, and to which next router there
         self.forwarded = False
         self.forward_port: Optional[int] = None
+        self.forward_via: Optional[IPAddress] = None
 
     @property
     def point(self) -> TrafficPoint:
@@ -49,7 +50,7 @@ class TrafficControlImpl(TrafficControl):
         self._check()
         return self._platform._network.traffic_ports(self._node)
 
-    def forward(self, port: Optional[int] = None) -> None:
+    def forward(self, port: Optional[int] = None, via: Optional[IPAddress] = None) -> None:
         self._check(TrafficOperation.FORWARD, "forward")
         processor = type(self._processor).__name__
         if self._point != TrafficPoint.FORWARDED:
@@ -60,6 +61,7 @@ class TrafficControlImpl(TrafficControl):
                                f"which its node {self._node.id} doesn't have.")
         self.forwarded = True
         self.forward_port = port
+        self.forward_via = via
 
     def rewrite(self, src_ip: Optional[IPAddress] = None, src_service: Optional[str] = None,
                 dst_ip: Optional[IPAddress] = None, dst_service: Optional[str] = None) -> None:
@@ -128,9 +130,10 @@ class Processed(NamedTuple):
     continues: bool
     delay: Duration
     rewritten: bool
-    # Whether a processor forwarded the message, and by which port (None: by the node's routing)
+    # Whether a processor forwarded the message, by which port, and to which next router there
     forwarded: bool
     forward_port: Optional[int]
+    forward_via: Optional[IPAddress]
 
 
 async def process_traffic(platform: CYSTPlatform, node: NodeImpl, message: MessageImpl,
@@ -146,6 +149,7 @@ async def process_traffic(platform: CYSTPlatform, node: NodeImpl, message: Messa
     rewritten = False
     forwarded = False
     forward_port: Optional[int] = None
+    forward_via: Optional[IPAddress] = None
 
     for processor in node.traffic_processors:
         control = TrafficControlImpl(platform, node, message, point, processor)
@@ -161,11 +165,11 @@ async def process_traffic(platform: CYSTPlatform, node: NodeImpl, message: Messa
 
         rewritten |= control.rewritten
         if control.forwarded:
-            forwarded, forward_port = True, control.forward_port
+            forwarded, forward_port, forward_via = True, control.forward_port, control.forward_via
         delay += processor_delay
         if not result:
             if not replied:
                 drop(platform, node, message, f"by the traffic processor {type(processor).__name__}", delay)
-            return Processed(False, delay, rewritten, forwarded, forward_port)
+            return Processed(False, delay, rewritten, forwarded, forward_port, forward_via)
 
-    return Processed(True, delay, rewritten, forwarded, forward_port)
+    return Processed(True, delay, rewritten, forwarded, forward_port, forward_via)

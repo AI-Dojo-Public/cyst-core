@@ -238,6 +238,9 @@ class InterfaceImpl(PortImpl, Interface):
     def gateway(self) -> Optional[IPAddress]:
         return self._gateway_ip
 
+    def set_gateway(self, value: IPAddress) -> None:
+        self._gateway_ip = value
+
     @property
     def gateway_id(self) -> Optional[str]:
         return self._endpoint.id #MYPY: endpoint might be None

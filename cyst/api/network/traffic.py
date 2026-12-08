@@ -8,7 +8,6 @@ from netaddr import IPAddress, IPNetwork
 from cyst.api.environment.message import Message
 from cyst.api.host.service import ActiveService
 from cyst.api.logic.metadata import T
-from cyst.api.network.elements import Route
 from cyst.api.utils.duration import Duration
 
 
@@ -105,22 +104,30 @@ class TrafficControl(ABC):
         """
 
     @abstractmethod
-    def forward(self, port: Optional[int] = None) -> None:
+    def forward(self, port: Optional[int] = None, via: Optional[IPAddress] = None) -> None:
         """
         Forwards the message, which is passing through the node: once the node's processors are done with it, it
         leaves the node by the port, and its TTL decreases. If several processors forward it, the last one decides.
+
+        On the port's link, the message goes to the node with the destination address, or with the `via` address if
+        given (the next router). With a switch on the link, the node can be anywhere in the switched segment behind the
+        port. Without `via`, a message for a destination outside the port's network goes to the segment's only other
+        router.
 
         A message with a way of its own follows it, whatever the port: a response goes back its request's way, and a
         message in a session or a tunnel follows its path. A request without a way of its own needs a port.
 
         If the message can't be forwarded, its sender gets a failure from the node, as from a router: its TTL expired,
-        it has no port to leave by (the network address isn't routable), or the neighbour on the port is neither the
-        destination nor forwards (the host is unreachable). A message that isn't forwarded doesn't pass the node.
+        it has no port to leave by (the network address isn't routable), or the node it should go to isn't on the port's
+        link (the host is unreachable). A message that isn't forwarded doesn't pass the node.
 
         Requires :attr:`TrafficOperation.FORWARD`.
 
         :param port: The index of the port to leave by, see :attr:`ports`.
         :type port: Optional[int]
+
+        :param via: The address of the next router on the port's link, if the destination isn't there.
+        :type via: Optional[IPAddress]
 
         :raises RuntimeError: If the message isn't passing through the node, or the node has no such port.
 
@@ -245,6 +252,21 @@ class TrafficProcessor(ActiveService):
         """
 
 
+@dataclass(frozen=True)
+class NextHop:
+    """
+    Where a forwarding processor sends a message: by a port, to the destination, or to the next router if given.
+
+    :param port: The index of the port, see :attr:`TrafficControl.ports`.
+    :type port: int
+
+    :param via: The address of the next router on the port's link, if the message doesn't go to its destination there.
+    :type via: Optional[IPAddress]
+    """
+    port: int
+    via: Optional[IPAddress] = None
+
+
 class ForwardingProcessor(TrafficProcessor):
     """
     A traffic processor that forwards the traffic passing through its node, like a router or an SDN switch does. It
@@ -257,7 +279,7 @@ class ForwardingProcessor(TrafficProcessor):
     operations: ClassVar[FrozenSet[TrafficOperation]] = frozenset({TrafficOperation.FORWARD})
 
     @abstractmethod
-    def route(self, dst: IPAddress, ports: List[TrafficPort]) -> Optional[int]:
+    def route(self, dst: IPAddress, ports: List[TrafficPort]) -> Optional[NextHop]:
         """
         The port a request for the destination would leave the processor's node by, as far as the processor can tell
         from the destination alone. A processor that forwards by more than the destination (e.g., by the service or
@@ -269,43 +291,5 @@ class ForwardingProcessor(TrafficProcessor):
         :param ports: The ports of the processor's node.
         :type ports: List[TrafficPort]
 
-        :return: The index of the port, or None if the processor doesn't forward to the destination.
+        :return: Where the request would go, or None if the processor doesn't forward to the destination.
         """
-
-
-def route_by_table(dst: IPAddress, ports: List[TrafficPort], routes: List[Route]) -> Optional[int]:
-    """
-    The port a router sends a message for the destination by: a lookup for forwarding processors that route as routers
-    do. Only the ports that are linked count. It is:
-
-    1. the port whose neighbour is the destination,
-    2. the port whose network has the destination (the most specific one),
-    3. the port of the first route whose network has the destination, in the routes' order: by their metrics, then
-       the most specific network (see :class:`cyst.api.network.elements.Route`).
-
-    :param dst: The destination address.
-    :type dst: IPAddress
-
-    :param ports: The ports of the router.
-    :type ports: List[TrafficPort]
-
-    :param routes: The router's routes, in any order.
-    :type routes: List[Route]
-
-    :return: The index of the port, or None if the destination isn't routable.
-    """
-    linked = {port.index: port for port in ports if port.linked}
-
-    for port in linked.values():
-        if port.neighbour is not None and port.neighbour == dst:
-            return port.index
-
-    on_network = [port for port in linked.values() if port.net is not None and dst in port.net]
-    if on_network:
-        return max(on_network, key=lambda port: port.net.prefixlen).index
-
-    for route in sorted(routes):
-        if dst in route.net and route.port in linked:
-            return route.port
-
-    return None

@@ -30,6 +30,7 @@ from cyst.api.configuration.network.elements import PortConfig, InterfaceConfig,
 from cyst.api.configuration.network.firewall import FirewallChainConfig, FirewallConfig, FirewallPolicy, FirewallChainType
 from cyst.api.configuration.network.network import NetworkConfig
 from cyst.api.configuration.network.router import RouterConfig
+from cyst.api.configuration.network.switch import SwitchConfig
 from cyst.api.configuration.network.node import NodeConfig
 from cyst.api.utils.counter import Counter
 
@@ -72,6 +73,7 @@ class Configurator:
         self._sessions: List[SessionConfig] = []
         self._nodes: List[NodeConfig] = []
         self._routers: List[RouterConfig] = []
+        self._switches: List[SwitchConfig] = []
         self._active_services: List[ActiveServiceConfig] = []
         self._passive_services: List[PassiveServiceConfig] = []
         self._firewalls: List[FirewallConfig] = []
@@ -150,6 +152,13 @@ class Configurator:
         cfg.traffic_processors = traffic_processor_refs
 
         self._routers.append(cfg)
+        self._refs[cfg.ref] = cfg
+        return cfg.ref
+
+    def _process_SwitchConfig(self, cfg: SwitchConfig) -> str:
+        cfg.traffic_processors = [processor if isinstance(processor, str) else self._process_cfg_item(processor)
+                                  for processor in cfg.traffic_processors]
+        self._switches.append(cfg)
         self._refs[cfg.ref] = cfg
         return cfg.ref
 
@@ -563,6 +572,9 @@ class Configurator:
 
         # Create interface configurations for connections with one -1 port id
         for connection_cfg in self._connections:
+            # A switch's ports, and the interfaces of nodes linked to it, are the platform's
+            if any(isinstance(self._refs[ref], SwitchConfig) for ref in (connection_cfg.src_ref, connection_cfg.dst_ref)):
+                continue
             if connection_cfg.dst_port == -1 or connection_cfg.src_port == -1:
                 if connection_cfg.dst_port == -1:
                     target_ref = connection_cfg.dst_ref
@@ -875,7 +887,7 @@ class Configurator:
     def get_configuration(self) -> List[ConfigItem]:
         # Tokens are passed on too, because they can be configured without being stored anywhere in the infrastructure.
         # So are volumes, which can exist without being mounted.
-        top_level = [*self._nodes, *self._routers, *self._connections, *self._exploits, *self._sessions,
+        top_level = [*self._nodes, *self._routers, *self._switches, *self._connections, *self._exploits, *self._sessions,
                      *self._authentication_tokens, *self._volumes]
         result = []
         for item in top_level:

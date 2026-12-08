@@ -78,6 +78,9 @@ class CYSTPlatform(Platform, EnvironmentConfiguration):
         self._environment_messaging = EnvironmentMessagingImpl(self)
 
     def init(self) -> bool:
+        # What depends on the whole topology, such as the addresses behind switches, which sessions' paths need
+        self._network.finalize()
+
         for session in self._sessions_to_add:
             owner = session[0]
             waypoints = session[1]

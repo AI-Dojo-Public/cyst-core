@@ -6,7 +6,6 @@ from uuid import uuid4
 
 from netaddr import IPAddress
 from serde import serialize, coerce
-from serde.compat import typename
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.logic.access import AccessLevel, AuthenticationTokenSecurity, AuthenticationTokenType, \
@@ -124,9 +123,7 @@ class AuthenticationProviderConfig(ConfigItem):
     provider_type: AuthenticationProviderType
     token_type: AuthenticationTokenType
     token_security: AuthenticationTokenSecurity
-    ip: Optional[IPAddress] = field(default=None, metadata={
-        'serde_serializer': lambda x: {"cls_type": typename(type(x)), "value": str(x)},
-    })
+    ip: Optional[IPAddress] = None
     timeout: Duration = duration_field(default=secs(0))
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__authentication_provider"

@@ -160,16 +160,16 @@ def _send_message(self: CYSTPlatform, message: MessageImpl, delay: Duration = se
                 transit.route(Endpoint(transit.origin.id, 0, localhost), Endpoint(transit.origin.id, 0, localhost))
 
             else:
-                hop, failure = self._network.next_hop(source, target)
-                if not hop:
+                hops, failure = self._network.next_hop(source, target)
+                if not hops:
                     fail_at_sender(self, message, Status(StatusOrigin.NETWORK, StatusValue.FAILURE), failure, delay)
                     return
 
-                message.fill_src_ip(hop.src.ip)
-                transit.set_origin(hop.src)
+                message.fill_src_ip(hops[0].src.ip)
+                transit.set_origin(hops[0].src)
 
                 # First sending is specific, because the current value is set to origin
-                transit.route(hop.src, hop.dst)
+                transit.route_link(hops)
 
     # The message starts at its node, leaving it
     _schedule_arrival(self, message, delay)
@@ -245,9 +245,10 @@ class _Visits:
         # Whether the processors changed the message's addressing, or saw it addressed to the node
         self.rewritten = False
         self.incoming = False
-        # Whether a processor forwarded the message, and by which port (None: by the node's routing)
+        # Whether a processor forwarded the message, by which port, and to which next router there
         self.forwarded = False
         self.forward_port: Optional[int] = None
+        self.forward_via: Optional[IPAddress] = None
 
     def point(self) -> TrafficPoint:
         """Where the message is, by the addressing it carries here."""
@@ -263,7 +264,7 @@ class _Visits:
         self.rewritten |= processed.rewritten
         self.incoming |= point == TrafficPoint.INCOMING
         if processed.forwarded:
-            self.forwarded, self.forward_port = True, processed.forward_port
+            self.forwarded, self.forward_port, self.forward_via = True, processed.forward_port, processed.forward_via
         return processed.continues
 
 
@@ -437,6 +438,7 @@ def _choose_next_hop(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, v
     Chooses the next hop of a request leaving the node:
 
     - a request in a tunnel follows its session,
+    - a request on its way through a switched segment goes on to the next node there,
     - a request a traffic processor forwarded leaves by the port it chose,
     - a request the node may route (it left a tunnel here, or the node's traffic processors sent it away from the
       node) leaves by the node's routing,
@@ -452,13 +454,17 @@ def _choose_next_hop(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, v
         transit.follow()
         return True, None
 
+    if transit.on_link:
+        transit.follow_link()
+        return True, None
+
     if visits.forwarded:
         if visits.forward_port is None:
             return False, self._network.not_routable(message.dst_ip)
-        hop, failure = self._network.hop_by_port(node, visits.forward_port, message.dst_ip)
-        if not hop:
+        hops, failure = self._network.hop_by_port(node, visits.forward_port, message.dst_ip, visits.forward_via)
+        if not hops:
             return False, failure
-        transit.route(hop.src, hop.dst)
+        transit.route_link(hops)
         return True, None
 
     if routable:
@@ -477,9 +483,9 @@ def _route(self: CYSTPlatform, node: NodeImpl, message: MessageImpl) -> str:
 
     :return: An empty string, or why the message can't be routed.
     """
-    hop, failure = self._network.next_hop(node, message.dst_ip)
-    if hop:
-        message.transit.route(hop.src, hop.dst)
+    hops, failure = self._network.next_hop(node, message.dst_ip)
+    if hops:
+        message.transit.route_link(hops)
     return failure
 
 

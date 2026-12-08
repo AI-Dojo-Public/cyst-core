@@ -1,10 +1,12 @@
 import networkx as nx
 
 from abc import ABC, abstractmethod
+from collections import deque
 from netaddr import IPAddress, IPNetwork
 from typing import Optional, List, Dict, Tuple, Union
 
 from cyst.api.environment.configuration import GeneralConfiguration
+from cyst.api.network.elements import Route
 from cyst.api.network.node import Node
 from cyst.api.network.traffic import TrafficPort
 
@@ -23,6 +25,13 @@ class Network(Resolver):
       whether a hop by a port gets it anywhere, as the link would,
     - the sessions: their paths, built by the routing between their waypoints.
 
+    The topology can grow while the simulation runs: the ways through it are found anew for every message. What is
+    checked once the topology is finished (see :func:`finalize`) is checked again only for what is added: a new link
+    gives the addresses its switched segment can, and a new route is checked. A new link can still change what was
+    checked before, unnoticed: a switch that joins two segments can give a route without a gateway several other
+    routers to choose from, or put two networks, or two nodes with one address, on one segment. Sessions keep the paths
+    they were built with.
+
     The objects themselves (nodes, ports, services) are kept by the general configuration; the network only finds them
     there.
     """
@@ -32,6 +41,8 @@ class Network(Resolver):
         self._conf = conf
         # Sessions created by waypoints, by their ID
         self._sessions: Dict[str, SessionImpl] = {}
+        # Whether the topology was finished; what is added later is finished as it is added
+        self._finished = False
 
     def get_session(self, id: str) -> Optional[SessionImpl]:
         return self._sessions.get(id)
@@ -53,10 +64,14 @@ class Network(Resolver):
         if not connection:
             connection = ConnectionImpl()
 
-        # A node that forwards is the gateway of a node that doesn't
+        # A switch just links; a node that forwards is the gateway of a node that doesn't
         success = True
         result = None
-        if n1.forwards:
+        if n1.switches or n2.switches:
+            success, result = self._link_to_switch(n1, n1_port_index, n2, n2_port_index, connection, net)
+            if success:
+                n1_port_index, n2_port_index = result
+        elif n1.forwards:
             if n2.forwards:
                 success, result = self._link_routers(n1, n2, connection, n2_port_index, n1_port_index)
                 if success:
@@ -83,7 +98,41 @@ class Network(Resolver):
                              Endpoint(n2.id, n2_port_index, n2.port(n2_port_index).ip))
         self._graph.add_edge(n1.id, n2.id)
 
+        if self._finished:
+            self._assign_addresses(strict=False)
+
         return connection
+
+    @staticmethod
+    def _link_to_switch(n1: NodeImpl, n1_index: int, n2: NodeImpl, n2_index: int, connection: Connection,
+                        net: str = "") -> Tuple[bool, Union[str, Tuple[int, int]]]:
+        """
+        Links a switch's port to a node's port, or another switch's. A switch's port is created as it is linked. A
+        router's port must have an address, or be created from the network; a host's interface without an address gets
+        one when the topology is finished (see :func:`finalize`).
+        """
+        def port_of(node: NodeImpl, index: int) -> Union[str, int]:
+            if node.switches:
+                return node.add_port(index=index) if index == -1 or not node.port(index) else index
+            if node.forwards:
+                if index == -1:
+                    if not net:
+                        return f"A router {node.id} linked to a switch needs a port with an address, or a network."
+                    network = IPNetwork(net)
+                    return node.add_port(next(network.iter_hosts()), str(network.netmask))
+                return index if node.port(index) else f"The router {node.id} has no port {index}."
+            if index == -1 or not node.port(index):
+                return node.add_interface(InterfaceImpl(), index)
+            return index
+
+        n1_index, n2_index = port_of(n1, n1_index), port_of(n2, n2_index)
+        for failure in (n1_index, n2_index):
+            if isinstance(failure, str):
+                return False, failure
+
+        PortImpl.cast_from(n1.port(n1_index)).connect_endpoint(Endpoint(n2.id, n2_index), connection)
+        PortImpl.cast_from(n2.port(n2_index)).connect_endpoint(Endpoint(n1.id, n1_index), connection)
+        return True, (n1_index, n2_index)
 
     @staticmethod
     def _link_to_router(router: NodeImpl, node: NodeImpl, connection: Connection, router_index: int = -1,
@@ -196,81 +245,232 @@ class Network(Resolver):
                             self.neighbour_ip(port) if port.endpoint else None)
                 for port in (PortImpl.cast_from(p) for p in node.interfaces)]
 
-    def next_hop(self, node: NodeImpl, dst: IPAddress) -> Tuple[Optional[Hop], str]:
+    def next_hop(self, node: NodeImpl, dst: IPAddress) -> Tuple[Optional[List[Hop]], str]:
         """
-        The hop a message for the destination leaves the node by. A node that forwards leaves by the port its
-        forwarding processors choose (the last one that chooses decides). A host leaves by what its interfaces reach:
+        The hops a message for the destination takes from the node to the next node that isn't a switch: one hop on a
+        link between two nodes, or the hops through the switches of a switched segment.
 
-        1. the neighbour on an interface, if it is the destination,
-        2. the network of an interface (the most specific one): through the interface if the neighbour forwards;
-           otherwise, the destination is in a network the host is on, but isn't there,
-        3. its first interface (its default gateway).
+        A node that forwards leaves by the port its forwarding processors choose (the last one that chooses decides). A
+        host leaves by what its interfaces reach:
 
-        :return: The hop, or None and why the destination can't be reached.
+        1. the destination on the link of an interface,
+        2. the network of an interface (the most specific one): to the router at the other end of the interface, which
+           switches for the network; otherwise, the destination is in a network the host is on, but isn't there,
+        3. its first interface, to its default gateway.
+
+        :return: The hops, or None and why the destination can't be reached.
         """
         if node.forwards:
             ports = self.traffic_ports(node)
             chosen = None
             for forwarder in node.forwarders:
-                port = forwarder.route(dst, ports)
-                if port is not None:
-                    chosen = port
+                next_hop = forwarder.route(dst, ports)
+                if next_hop is not None:
+                    chosen = next_hop
             if chosen is None:
                 return None, self.not_routable(dst)
-            return self.hop_by_port(node, chosen, dst)
+            return self.hop_by_port(node, chosen.port, dst, chosen.via)
 
         interfaces = [PortImpl.cast_from(p) for p in node.interfaces]
         linked = [p for p in interfaces if p.endpoint]
 
         for interface in linked:
-            if self.neighbour_ip(interface) == dst:
-                return self.hop(node, interface), ""
+            hops = self._to_address(node, interface, dst)
+            if hops:
+                return hops, ""
 
-        on_network = [p for p in interfaces if p.net and dst in p.net]
+        on_network = [p for p in linked if p.net and dst in p.net]
         if on_network:
             on_network.sort(key=lambda p: p.net.prefixlen, reverse=True)
             for interface in on_network:
-                if interface.endpoint and self.forwards(self.get_node_by_id(interface.endpoint.id)):
-                    return self.hop(node, interface), ""
+                neighbour = self.get_node_by_id(interface.endpoint.id)
+                if not neighbour.switches and self.forwards(neighbour):
+                    return [self.hop(node, interface)], ""
             return None, "Host unreachable"
 
         if interfaces and interfaces[0].endpoint:
-            return self.hop(node, interfaces[0]), ""
+            gateway = interfaces[0]
+            if not self.get_node_by_id(gateway.endpoint.id).switches:
+                return [self.hop(node, gateway)], ""
+            hops = self._to_router(node, gateway, getattr(gateway, "gateway", None))
+            if hops:
+                return hops, ""
+            return None, "Host unreachable"
 
         return None, self.not_routable(dst)
 
-    def hop_by_port(self, node: NodeImpl, index: int, dst: IPAddress) -> Tuple[Optional[Hop], str]:
+    def hop_by_port(self, node: NodeImpl, index: int, dst: IPAddress,
+                    via: Optional[IPAddress] = None) -> Tuple[Optional[List[Hop]], str]:
         """
-        The hop from the node by its port toward the destination. As on a link, the message gets only to a neighbour
-        that is the destination or forwards: a neighbour that is neither doesn't take it, and the destination is
-        unreachable.
+        The hops from the node by its port to the node on the port's link the message for the destination goes to: the
+        destination, or the next router (`via`, or the only other router of a switched segment). On a link between two
+        nodes, the neighbour takes the message only if it is the destination or forwards; on a switched segment, the
+        node is found by its address. A message that has nobody to go to on the link can't reach its destination.
 
-        :return: The hop, or None and why the destination can't be reached.
+        :return: The hops, or None and why the destination can't be reached.
         """
         port = node.port(index)
         if not port or not port.endpoint:
             return None, self.not_routable(dst)
+        port = PortImpl.cast_from(port)
         neighbour = self.get_node_by_id(port.endpoint.id)
-        if dst not in neighbour.ips and not self.forwards(neighbour):
-            return None, "Host unreachable"
-        return self.hop(node, PortImpl.cast_from(port)), ""
+
+        if not neighbour.switches:
+            if dst not in neighbour.ips and not self.forwards(neighbour):
+                return None, "Host unreachable"
+            return [self.hop(node, port)], ""
+
+        # A destination in the port's network is on the link, or nowhere; another one is behind the next router
+        if via is None:
+            hops = self._to_address(node, port, dst)
+            if not hops and (port.net is None or dst not in port.net):
+                hops = self._to_router(node, port, None)
+        else:
+            hops = self._to_router(node, port, via)
+        if hops:
+            return hops, ""
+        return None, "Host unreachable"
 
     @staticmethod
     def not_routable(dst: IPAddress) -> str:
         return f"Network address {dst} not routable"
 
-    @staticmethod
-    def hop(node: NodeImpl, port: PortImpl) -> Hop:
+    def hop(self, node: NodeImpl, port: PortImpl) -> Hop:
         """The hop from the node through its port to the neighbour."""
-        return Hop(Endpoint(node.id, port.index, port.ip), port.endpoint)
+        neighbour = port.endpoint
+        return Hop(Endpoint(node.id, port.index, port.ip), Endpoint(neighbour.id, neighbour.port, self.neighbour_ip(port)))
 
     def neighbour_ip(self, port: PortImpl) -> Optional[IPAddress]:
-        # A link between routers doesn't record the neighbour's address; its port has it
+        # A link between routers or to a switch doesn't record the neighbour's address; its port has it
         if port.endpoint.ip is not None:
             return port.endpoint.ip
         neighbour = self.get_node_by_id(port.endpoint.id)
         neighbour_port = neighbour.port(port.endpoint.port) if neighbour else None
         return neighbour_port.ip if neighbour_port else None
+
+    # ------------------------------------------------------------------------------------------------------------------
+    # Links and switched segments
+    # A port's link reaches one node, or, through switches, every node of a switched segment. Nodes on a link find each
+    # other by their addresses, as by ARP; the switches' tables are the shortest ways through the segment.
+    def on_link(self, node: NodeImpl, port: PortImpl) -> Dict[Tuple[str, int], List[Hop]]:
+        """
+        The nodes that aren't switches on the port's link, by their ID and the index of their port on the link, each
+        with the hops to it.
+        """
+        reached: Dict[Tuple[str, int], List[Hop]] = {}
+        first = self.hop(node, port)
+        queue = deque([[first]])
+        switches = set()
+        while queue:
+            hops = queue.popleft()
+            last = hops[-1].dst
+            neighbour = self.get_node_by_id(last.id)
+            if not neighbour.switches:
+                if neighbour.id != node.id and (neighbour.id, last.port) not in reached:
+                    reached[(neighbour.id, last.port)] = hops
+                continue
+            if neighbour.id in switches:
+                continue
+            switches.add(neighbour.id)
+            for other in (PortImpl.cast_from(p) for p in neighbour.interfaces):
+                if other.endpoint and other.index != last.port:
+                    queue.append(hops + [self.hop(neighbour, other)])
+        return reached
+
+    def _to_address(self, node: NodeImpl, port: PortImpl, address: IPAddress) -> Optional[List[Hop]]:
+        """The hops to the node on the port's link that has the address there; on a plain link, anywhere."""
+        for (id, index), hops in self.on_link(node, port).items():
+            other = self.get_node_by_id(id)
+            if other.port(index).ip == address or (len(hops) == 1 and address in other.ips):
+                return hops
+        return None
+
+    def _to_router(self, node: NodeImpl, port: PortImpl, address: Optional[IPAddress]) -> Optional[List[Hop]]:
+        """The hops to the router with the address on the port's link, or to its only other router without one."""
+        if address is not None:
+            return self._to_address(node, port, address)
+        routers = self._routers_on_link(node, port)
+        return next(iter(routers.values())) if len(routers) == 1 else None
+
+    def _routers_on_link(self, node: NodeImpl, port: PortImpl) -> Dict[Tuple[str, int], List[Hop]]:
+        return {key: hops for key, hops in self.on_link(node, port).items()
+                if self.forwards(self.get_node_by_id(key[0]))}
+
+    # ------------------------------------------------------------------------------------------------------------------
+    # Finishing the topology
+    def finalize(self) -> None:
+        """
+        Finishes what depends on the whole topology, once the nodes are linked: an interface without an address that is
+        linked to a switch gets the next free address of the network of the router port in its switched segment, and
+        a route without a gateway by a port to a switched segment needs that segment's only other router.
+
+        What is added later is finished as it is added: see :func:`add_connection` and :func:`check_route`.
+        """
+        self._assign_addresses(strict=True)
+        from cyst.platform.network.routing import RoutingProcessor
+        for node in self.nodes():
+            for routing in (p for p in node.traffic_processors if isinstance(p, RoutingProcessor)):
+                for route in routing.routes:
+                    self._check_route(node, route)
+        self._finished = True
+
+    def _assign_addresses(self, strict: bool) -> None:
+        """
+        Gives addresses to the interfaces without one that are linked to a switch. Strictly, every one must get one;
+        otherwise, an interface whose switched segment has no router yet waits for one to be linked.
+        """
+        for node in self.nodes():
+            if node.switches or node.forwards:
+                continue
+            for port in (PortImpl.cast_from(p) for p in node.interfaces):
+                if port.ip is not None or not port.endpoint or not self.get_node_by_id(port.endpoint.id).switches:
+                    continue
+                if not strict and not self._routers_on_link(node, port):
+                    continue
+                self._assign_address(node, InterfaceImpl.cast_from(port))
+
+    def _assign_address(self, node: NodeImpl, interface: InterfaceImpl) -> None:
+        routers = [self.get_node_by_id(id).port(index) for id, index in self._routers_on_link(node, interface)]
+        networks = {port.net.cidr for port in routers if port.net is not None}
+        if len(networks) != 1:
+            raise RuntimeError(f"The interface {interface.index} of the node {node.id} has no address, and its switched "
+                               f"segment doesn't have the router port of exactly one network to get one from (it has "
+                               f"{len(networks)}).")
+        network = networks.pop()
+        # The default gateway: the segment's router, or of several, the one at the network's first address
+        gateways = {port.ip for port in routers if port.net is not None}
+        first = next(iter(network.iter_hosts()))
+        if len(gateways) > 1 and first not in gateways:
+            raise RuntimeError(f"The interface {interface.index} of the node {node.id} has no address, and its switched "
+                               f"segment has several routers, none at the first address of {network} to be its "
+                               f"default gateway.")
+        gateway = gateways.pop() if len(gateways) == 1 else first
+        taken = {p.ip for n in self.nodes() for p in n.interfaces if p.ip is not None and p.ip in network}
+        address = next((host for host in network.iter_hosts() if host not in taken), None)
+        if address is None:
+            raise RuntimeError(f"There is no free address in {network} for the interface {interface.index} of the node "
+                               f"{node.id}.")
+        interface.set_ip(address)
+        interface.set_net(IPNetwork(f"{address}/{network.prefixlen}"))
+        interface.set_gateway(gateway)
+
+    def check_route(self, node: NodeImpl, route: Route) -> None:
+        """
+        Checks a route the router gets once the topology is finished, as :func:`finalize` checks the routes before.
+        """
+        if self._finished:
+            self._check_route(node, route)
+
+    def _check_route(self, node: NodeImpl, route: Route) -> None:
+        """A route without a gateway by a port to a switched segment needs that segment's only other router."""
+        port = node.port(route.port)
+        if route.gateway is not None or not port or not port.endpoint or \
+                not self.get_node_by_id(port.endpoint.id).switches:
+            return
+        routers = self._routers_on_link(node, PortImpl.cast_from(port))
+        if len(routers) != 1:
+            raise RuntimeError(f"The route to {route.net} of the router {node.id} leads by the port {route.port} to a "
+                               f"switched segment with {len(routers)} other routers; the route needs a gateway.")
 
     def _path_between(self, src: NodeImpl, dst: NodeImpl) -> Optional[List[Hop]]:
         """The hops from one node to another: the link between them, or the hops the nodes' routing takes."""
@@ -283,12 +483,12 @@ class Network(Resolver):
             node = src
             visited = {src.id}
             while node.id != dst.id:
-                hop, _ = self.next_hop(node, ip)
-                if not hop or hop.dst.id in visited:
+                hops, _ = self.next_hop(node, ip)
+                if not hops or hops[-1].dst.id in visited:
                     break
-                path.append(hop)
-                visited.add(hop.dst.id)
-                node = self.get_node_by_id(hop.dst.id)
+                path.extend(hops)
+                visited.add(hops[-1].dst.id)
+                node = self.get_node_by_id(hops[-1].dst.id)
             if node.id == dst.id:
                 return path
 

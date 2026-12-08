@@ -39,7 +39,7 @@ from cyst.api.host.service import ActiveService, ActiveServiceDescription, Servi
 from cyst.api.logic.metadata import MetadataExtensionDescription, Visibility, FlowMetadata
 from cyst.api.network.node import Node
 from cyst.api.network.session import SessionKind
-from cyst.api.network.traffic import ForwardingProcessor, TrafficProcessor, TrafficControl, TrafficPoint, \
+from cyst.api.network.traffic import ForwardingProcessor, NextHop, TrafficProcessor, TrafficControl, TrafficPoint, \
     TrafficOperation, TrafficPort
 from cyst.api.utils.duration import Duration, secs
 
@@ -255,8 +255,8 @@ class Steerer(Terminated, ForwardingProcessor):
     async def run(self) -> None:
         pass
 
-    def route(self, dst: IPAddress, ports: List[TrafficPort]) -> Optional[int]:
-        return self._port
+    def route(self, dst: IPAddress, ports: List[TrafficPort]) -> Optional[NextHop]:
+        return NextHop(self._port) if self._port is not None else None
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         if not isinstance(message, Request):

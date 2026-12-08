@@ -128,6 +128,8 @@ class Transit:
         self._session_hops: List[Hop] = []
         self._session_followed = 0
         self._routed: List[Hop] = []
+        # The hops a request is yet to take through a switched segment, to the next node that isn't a switch
+        self._link: List[Hop] = []
         self._tunnel_exits: List[TunnelExit] = []
         self._entered_tunnel_here = False
         # Whether traffic processors are processing the request, and whether one of them replied (see traffic.py)
@@ -303,6 +305,24 @@ class Transit:
     def routed(self) -> List[Hop]:
         """The hops the request was routed through, i.e., taken outside its session."""
         return self._routed
+
+    def route_link(self, hops: List[Hop]) -> None:
+        """
+        Takes the first of the hops chosen by routing to the next node that isn't a switch; the rest are taken at the
+        switches on the way (see :func:`follow_link`).
+        """
+        self.route(hops[0].src, hops[0].dst)
+        self._link = list(hops[1:])
+
+    @property
+    def on_link(self) -> bool:
+        """Whether the request is on its way through a switched segment, at a switch."""
+        return bool(self._link)
+
+    def follow_link(self) -> None:
+        """Takes the next hop through the switched segment."""
+        hop = self._link.pop(0)
+        self.route(hop.src, hop.dst)
 
     def route(self, src: Endpoint, dst: Endpoint) -> None:
         """Takes a hop chosen by routing. Responses aren't routed; they walk their request's path back."""

@@ -8,6 +8,7 @@ from cyst.api.network.traffic import ForwardingProcessor, TrafficOperation, Traf
 
 from cyst.platform.network.elements import InterfaceImpl, PortImpl
 from cyst.platform.network.firewall import FirewallImpl
+from cyst.platform.network.switching import SwitchingProcessor
 from cyst.platform.host.service import ServiceImpl
 
 
@@ -76,16 +77,17 @@ class NodeImpl(Node):
         return self._ports.get(index)
 
     def _index(self, index: int) -> int:
-        """The index a new port gets: the given one, or the lowest free one."""
+        """The index a new port gets: the given one, if it is free, or the lowest free one."""
         if index != -1:
+            if index in self._ports:
+                raise RuntimeError(f"The node {self._id} already has a port {index}.")
             return index
         free = 0
         while free in self._ports:
             free += 1
         return free
 
-    # Ports and interfaces can't be removed, but a port or an interface added with an index the node already has
-    # replaces the one there
+    # Ports and interfaces can't be removed or replaced: the paths of messages and sessions lead through them
     def add_interface(self, i: InterfaceImpl, index: int = -1) -> int:
         # TODO Currently there is no control of interface overlaps. Question is whether it matters...
         index = self._index(index)
@@ -112,6 +114,11 @@ class NodeImpl(Node):
     def forwards(self) -> bool:
         """Whether the node forwards traffic passing through it: it has a traffic processor that forwards."""
         return bool(self.forwarders)
+
+    @property
+    def switches(self) -> bool:
+        """Whether the node is a switch: it links the nodes of one network into a switched segment."""
+        return any(isinstance(p, SwitchingProcessor) for p in self._traffic_processors)
 
     @property
     def forwarders(self) -> List[ForwardingProcessor]:
@@ -159,6 +166,10 @@ class NodeImpl(Node):
         if TrafficOperation.FORWARD in value.operations and not isinstance(value, ForwardingProcessor):
             raise RuntimeError(f"The traffic processor {type(value).__name__} of the node {self._id} declares "
                                f"forwarding, but isn't a ForwardingProcessor.")
+        # A switch passes the traffic of one network on, without routing it
+        if (isinstance(value, SwitchingProcessor) and self.forwards) or \
+                (isinstance(value, ForwardingProcessor) and self.switches):
+            raise RuntimeError(f"The node {self._id} can't both switch and forward.")
         self._traffic_processors.append(value)
 
     @property

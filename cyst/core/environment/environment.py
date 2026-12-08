@@ -23,6 +23,7 @@ from cyst.api.environment.environment import Environment
 from cyst.api.environment.control import EnvironmentState, EnvironmentControl
 from cyst.api.environment.configuration import EnvironmentConfiguration, GeneralConfiguration, RuntimeConfiguration
 from cyst.api.environment.data_model import ActionModel
+from cyst.core.environment.action_records import record_response
 from cyst.api.environment.infrastructure import EnvironmentInfrastructure
 from cyst.api.environment.interpreter import ActionInterpreterDescription
 from cyst.api.environment.messaging import EnvironmentMessaging
@@ -490,7 +491,7 @@ class _Environment(Environment, PlatformInterface):
         if message.type == MessageType.RESPONSE:
             if message.id in self._active_actions:
                 active_action = self._active_actions[message.id]
-                active_action.set_response(message)
+                record_response(active_action, message)
                 self._data_store.add_action(active_action)
                 del self._active_actions[message.id]
 

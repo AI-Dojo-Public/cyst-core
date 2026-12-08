@@ -250,6 +250,19 @@ class NodeConfiguration(ABC):
         """
 
     @abstractmethod
+    def create_switch(self, id: str) -> Node:
+        """
+        Create a switch within simulation: a node that links the nodes of one network into a switched segment. Its
+        ports have no addresses; they are created as the switch is connected (see :class:`cyst.api.configuration.network.switch.SwitchConfig`).
+
+        :param id: A unique identification of the node within simulation.  Setting a duplicate ID would result in
+            an exception.
+        :type id: str
+
+        :return: An instance of a switch in the simulation.
+        """
+
+    @abstractmethod
     def create_port(self, ip: Union[str, IPAddress] = "", mask: str = "", index: int = 0, id: str = "") -> Interface:
         """
         Create a network port, which can then be used to connect routers to routers.
@@ -299,7 +312,8 @@ class NodeConfiguration(ABC):
         """
 
     @abstractmethod
-    def create_route(self, net: IPNetwork, port: int, metric: int, id: str = "") -> Route:
+    def create_route(self, net: IPNetwork, port: int, metric: int, id: str = "",
+                     gateway: Optional[IPAddress] = None) -> Route:
         """
         Create a route, which determines through which port messages directed to particular network get sent.
 
@@ -317,6 +331,10 @@ class NodeConfiguration(ABC):
         :param id: A unique identification of the route within the simulation. If no value is provided, the system
                    will generate a unique one.
         :type id: str
+
+        :param gateway: The address of the next router on the port's link. Needed only if the port leads to a switched
+            segment with more than one other router.
+        :type gateway: Optional[IPAddress]
 
         :return: A route to be used in router.
         """

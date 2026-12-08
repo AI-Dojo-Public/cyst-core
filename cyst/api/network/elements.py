@@ -28,25 +28,16 @@ class Route:
 
     :param id: A unique identifier of the route. You very likely don't need to set it and just let it autogenerate.
     :type id: str
+
+    :param gateway: The address of the next router on the port's link. Needed only if the port leads to a switched
+        segment with more than one other router.
+    :type gateway: Optional[IPAddress]
     """
     net: IPNetwork
     port: int
     metric: int = 100
     id: str = field(default_factory=lambda: str(uuid4()))
-
-    # Custom comparison to enable sorting in a priority queue
-    def __lt__(self, other: 'Route') -> bool:
-        # Metric is a way to override the default longest-prefix routing
-        if self.metric != other.metric:
-            return self.metric < other.metric
-
-        # This should usually suffice
-        if self.net.prefixlen != other.net.prefixlen:
-            # The comparison is inversed, because we want the longest prefix to have the lowest value and highest priority
-            return self.net.prefixlen > other.net.prefixlen
-
-        # This is just a fallback to have some stability in it
-        return self.net.ip < other.net.ip
+    gateway: Optional[IPAddress] = None
 
 
 class Port(ABC):

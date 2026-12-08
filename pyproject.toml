@@ -82,6 +82,7 @@ packages = [
     # This does not seem very pretty
     firewall="cyst.platform.network.firewall:service_description"
     routing="cyst.platform.network.routing:service_description"
+    switching="cyst.platform.network.switching:service_description"
 
 [tool.poetry.plugins."cyst.metadata_providers"]
 

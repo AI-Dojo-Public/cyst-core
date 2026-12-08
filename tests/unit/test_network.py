@@ -20,11 +20,11 @@ from cyst.api.logic.access import AccessLevel, AuthenticationProviderType, Authe
 from cyst.api.network.elements import Route
 from cyst.api.network.firewall import FirewallRule, FirewallPolicy
 from cyst.api.network.node import Node
-from cyst.api.network.traffic import TrafficPort, route_by_table
+from cyst.api.network.traffic import NextHop, TrafficPort
 from cyst.api.utils.duration import Duration, secs
 
 from cyst.platform.network.network import Network
-from cyst.platform.network.routing import RoutingProcessor
+from cyst.platform.network.routing import RoutingProcessor, route_by_table
 from cyst.platform.network.session import SessionImpl
 
 # from cyst.core.logic.access import AuthenticationTokenImpl
@@ -1098,8 +1098,8 @@ class TestNextHop(unittest.TestCase):
         self._env.control.commit()
 
     def next_hop(self, node: str, dst: IPAddress):
-        hop, failure = self._network.next_hop(self._network.get_node_by_id(node), dst)
-        return (hop.src.id, hop.src.port, hop.dst.id) if hop else None, failure
+        hops, failure = self._network.next_hop(self._network.get_node_by_id(node), dst)
+        return (hops[0].src.id, hops[0].src.port, hops[-1].dst.id) if hops else None, failure
 
     def test_0000_a_host_leaves_by_its_interface_to_the_router(self):
         self.assertEqual(self.next_hop("client", ROUTING_TARGET_IP), (("client", 0, "r1"), ""))
@@ -1136,11 +1136,12 @@ class TestRouteByTable(unittest.TestCase):
             TrafficPort(5, None, None, True, None),
             TrafficPort(7, IPAddress("10.0.2.1"), IPNetwork("10.0.2.0/24"), False, None),
         ]
-        self._routes = [Route(IPNetwork("172.16.0.0/12"), 5, metric=200), Route(IPNetwork("172.16.0.0/16"), 0),
-                        Route(IPNetwork("192.168.0.0/16"), 7)]
+        self._routes = [Route(IPNetwork("172.16.0.0/12"), 5, metric=200, gateway=IPAddress("10.9.0.2")),
+                        Route(IPNetwork("172.16.0.0/16"), 0), Route(IPNetwork("192.168.0.0/16"), 7)]
 
     def lookup(self, dst: str):
-        return route_by_table(IPAddress(dst), self._ports, self._routes)
+        next_hop = route_by_table(IPAddress(dst), self._ports, self._routes)
+        return next_hop.port if next_hop else None
 
     def test_0000_the_neighbour(self):
         self.assertEqual(self.lookup("10.0.1.2"), 3)
@@ -1152,6 +1153,11 @@ class TestRouteByTable(unittest.TestCase):
     def test_0002_the_routes_by_metric(self):
         self.assertEqual(self.lookup("172.16.0.1"), 0)
         self.assertEqual(self.lookup("172.17.0.1"), 5)
+
+    def test_0004_the_gateway_of_a_route(self):
+        self.assertEqual(route_by_table(IPAddress("172.17.0.1"), self._ports, self._routes),
+                         NextHop(5, IPAddress("10.9.0.2")))
+        self.assertEqual(route_by_table(IPAddress("10.0.1.2"), self._ports, self._routes), NextHop(3))
 
     def test_0003_only_linked_ports(self):
         self.assertIsNone(self.lookup("10.0.2.5"))
@@ -1187,7 +1193,7 @@ class TestPortIndexes(unittest.TestCase):
 
     def test_0001_routed_by_the_index(self):
         for dst, port, node in (("10.0.0.2", 5, "a"), ("10.0.1.2", 0, "b")):
-            hop, _ = self._network.next_hop(self._router, IPAddress(dst))
+            [hop], _ = self._network.next_hop(self._router, IPAddress(dst))
             self.assertEqual((hop.src.port, hop.dst.id), (port, node))
 
     def test_0002_a_router_routes_by_its_routing_processor(self):

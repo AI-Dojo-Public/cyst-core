@@ -4,7 +4,6 @@ from netaddr import IPAddress, IPNetwork
 from typing import Union, Optional, List
 from uuid import uuid4
 from serde import serialize, coerce
-from serde.compat import typename
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.network.session import SessionKind
@@ -30,12 +29,8 @@ class PortConfig(ConfigItem):
         for correctly setting routing tables. If left at the default value, it is assigned the next free index.
     :type index: int
     """
-    ip: IPAddress = field(metadata={
-        'serde_serializer': lambda x: {"cls_type": typename(type(x)), "value": str(x)},
-    })
-    net: IPNetwork = field(metadata={
-        'serde_serializer': lambda x: {"cls_type": typename(type(x)), "value": str(x)},
-    })
+    ip: IPAddress
+    net: IPNetwork
     index: int = field(default=-1)
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__port"
@@ -60,12 +55,8 @@ class InterfaceConfig(ConfigItem):
         left at the default value, it is assigned the next free index.
     :type index: int
     """
-    ip: IPAddress = field(metadata={
-        'serde_serializer': lambda x: {"cls_type": typename(type(x)), "value": str(x)}
-    })
-    net: IPNetwork = field(metadata={
-        'serde_serializer': lambda x: {"cls_type": typename(type(x)), "value": str(x)}
-    })
+    ip: IPAddress
+    net: IPNetwork
     index: int = field(default=-1)
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__interface"
@@ -131,6 +122,10 @@ class RouteConfig(ConfigItem):
 
     :param metric: A route metric used for deciding which route to use in case of network overlap.
     :type metric: int
+
+    :param gateway: The address of the next router on the port's link. Needed only if the port leads to a switched
+        segment with more than one other router.
+    :type gateway: Optional[IPAddress]
     """
     network: IPNetwork
     port: int
@@ -138,6 +133,7 @@ class RouteConfig(ConfigItem):
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__route"
     id: str = ""
+    gateway: Optional[IPAddress] = None
 
 
 @serialize(type_check=coerce)

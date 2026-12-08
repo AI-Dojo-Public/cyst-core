@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 
-from typing import TYPE_CHECKING, List, Union
+from typing import TYPE_CHECKING, List, Optional, Union
 
 from netaddr import IPAddress, IPNetwork
 
@@ -33,6 +33,9 @@ class NodeConfigurationImpl(NodeConfiguration):
     def create_router(self, id: str, messaging: EnvironmentMessaging) -> Node:
         return _create_router(self._platform, id, messaging)
 
+    def create_switch(self, id: str) -> Node:
+        return _create_switch(self._platform, id)
+
     def create_port(self, ip: Union[str, IPAddress] = "", mask: str = "", index: int = 0,
                     id: str = "") -> Port:
         return _create_port(self._platform, ip, mask, index, id)
@@ -41,8 +44,9 @@ class NodeConfigurationImpl(NodeConfiguration):
                          id: str = "") -> Interface:
         return _create_interface(self._platform, ip, mask, index, id)
 
-    def create_route(self, net: IPNetwork, port: int, metric: int, id: str = "") -> Route:
-        return _create_route(self._platform, net, port, metric, id)
+    def create_route(self, net: IPNetwork, port: int, metric: int, id: str = "",
+                     gateway: Optional[IPAddress] = None) -> Route:
+        return _create_route(self._platform, net, port, metric, id, gateway)
 
     def add_interface(self, node: Node, interface: Interface, index: int = -1) -> int:
         node = NodeImpl.cast_from(node)
@@ -87,6 +91,7 @@ class NodeConfigurationImpl(NodeConfiguration):
     def add_route(self, node: Node, *route: Route) -> None:
         routing = _routing(node, "add a route to")
         for r in route:
+            self._platform._network.check_route(NodeImpl.cast_from(node), r)
             routing.add_route(r)
 
     def add_routing_rule(self, node: Node, rule: FirewallRule) -> None:
@@ -135,6 +140,16 @@ def _create_router(self: CYSTPlatform, id: str, messaging: EnvironmentMessaging)
     return r
 
 
+def _create_switch(self: CYSTPlatform, id: str) -> Node:
+    # A switch is a node that switches
+    s = NodeImpl(id)
+    switching = self.configuration.service.create_active_service("switching", "root", "switching", s,
+                                                                 AccessLevel.ELEVATED, id=f"{id}.switching")
+    s.add_traffic_processor(switching.active_service)
+    self._general_configuration.add_object(id, s)
+    return s
+
+
 def _create_port(self: CYSTPlatform, ip: Union[str, IPAddress] = "", mask: str = "", index: int = 0, id: str = "") -> Port:
     if not id:
         id = str(uuid.uuid4())
@@ -151,9 +166,10 @@ def _create_interface(self: CYSTPlatform, ip: Union[str, IPAddress] = "", mask: 
     return i
 
 
-def _create_route(self: CYSTPlatform, net: IPNetwork, port: int, metric: int, id: str = "") -> Route:
+def _create_route(self: CYSTPlatform, net: IPNetwork, port: int, metric: int, id: str = "",
+                  gateway: Optional[IPAddress] = None) -> Route:
     if not id:
         id = str(uuid.uuid4())
-    r = Route(net, port, metric, id)
+    r = Route(net, port, metric, id, gateway)
     self._general_configuration.add_object(id, r)
     return r

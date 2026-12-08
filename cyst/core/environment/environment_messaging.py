@@ -7,7 +7,7 @@ from heapq import heappush
 from netaddr import IPAddress
 from typing import TYPE_CHECKING, Optional, Any, Union, Dict, List
 
-from cyst.api.environment.data_model import ActionModel
+from cyst.core.environment.action_records import action_from_request
 from cyst.api.environment.message import Request, Response, Status, Message, MessageType, StatusValue, StatusOrigin, \
     ComponentState, Signal
 from cyst.api.environment.messaging import EnvironmentMessaging
@@ -158,7 +158,7 @@ def _send_message(self: _Environment, message: Message, delay: Duration = secs(0
                     self._highest_action_count = action_count
                     self._highest_action_actor = caller_id
 
-                action_record = ActionModel.from_request(self.infrastructure.statistics.run_id, message)
+                action_record = action_from_request(message)
                 # Composite messages do not have an assigned IP, because they are (in theory) executed locally. So, we
                 # select one "random" IP from nodes IP list and use it as a source IP.
                 node_id, _ = caller_id.split(".")
@@ -184,8 +184,7 @@ def _send_message(self: _Environment, message: Message, delay: Duration = secs(0
                     self._highest_action_count = action_count
                     self._highest_action_actor = caller_id
 
-                self._active_actions[message.id] = ActionModel.from_request(self.infrastructure.statistics.run_id,
-                                                                            message)
+                self._active_actions[message.id] = action_from_request(message)
 
             # --------------------------------------------------------------------------------------------------------------
             # Call the behavioral model to add components to direct actions

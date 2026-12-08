@@ -19,7 +19,7 @@ from cyst.api.environment.message import Message, MessageType, Request, Status, 
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import ActiveService, ActiveServiceDescription
-from cyst.api.network.traffic import ForwardingProcessor, TrafficControl, TrafficPoint, TrafficPort
+from cyst.api.network.traffic import ForwardingProcessor, NextHop, TrafficControl, TrafficPoint, TrafficPort
 from cyst.api.utils.duration import Duration, msecs, secs
 
 from cyst_examples.sdn.flows import FLOW_MOD, Flow, match, register_flow_mod
@@ -48,10 +48,10 @@ class SdnSwitch(ForwardingProcessor):
 
     # ------------------------------------------------------------------------------------------------------------------
     # Forwarding
-    def route(self, dst: IPAddress, ports: List[TrafficPort]) -> Optional[int]:
+    def route(self, dst: IPAddress, ports: List[TrafficPort]) -> Optional[NextHop]:
         # Without a message, the service isn't known: only the flows without one match
         flow = match(self._flows, dst, None)
-        return flow.port if flow else None
+        return NextHop(flow.port) if flow else None
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         # The switch's own traffic (its talk with the controller) isn't forwarded
