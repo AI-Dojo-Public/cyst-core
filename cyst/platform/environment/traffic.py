@@ -12,7 +12,6 @@ from cyst.api.utils.duration import Duration, secs
 
 from cyst.platform.environment.message import MessageImpl
 from cyst.platform.environment.replies import drop
-from cyst.platform.network.firewall import FirewallImpl
 from cyst.platform.network.node import NodeImpl
 
 if TYPE_CHECKING:
@@ -134,13 +133,12 @@ class Processed(NamedTuple):
     forward_port: Optional[int]
 
 
-async def process_traffic(platform: CYSTPlatform, node: NodeImpl, message: MessageImpl, point: TrafficPoint,
-                          legacy: bool = True) -> Processed:
+async def process_traffic(platform: CYSTPlatform, node: NodeImpl, message: MessageImpl,
+                          point: TrafficPoint) -> Processed:
     """
     Runs the traffic processors of a node on a message, in the order of their configuration.
 
-    :param point: Where the message is, for TrafficProcessors.
-    :param legacy: Whether to call processors that aren't TrafficProcessors, through their process_message.
+    :param point: Where the message is.
 
     :return: What the processors did with the message.
     """
@@ -150,36 +148,24 @@ async def process_traffic(platform: CYSTPlatform, node: NodeImpl, message: Messa
     forward_port: Optional[int] = None
 
     for processor in node.traffic_processors:
-        if isinstance(processor, TrafficProcessor):
-            control = TrafficControlImpl(platform, node, message, point, processor)
-            # Watching for replies, so that a dropped message without one gets the drop response
-            transit = message.transit
-            transit.processing, transit.replied = True, False
-            try:
-                result, processor_delay = await processor.process_traffic(message, control)
-            finally:
-                control.invalidate()
-                replied = transit.replied
-                transit.processing, transit.replied = False, False
+        control = TrafficControlImpl(platform, node, message, point, processor)
+        # Watching for replies, so that a dropped message without one gets the drop response
+        transit = message.transit
+        transit.processing, transit.replied = True, False
+        try:
+            result, processor_delay = await processor.process_traffic(message, control)
+        finally:
+            control.invalidate()
+            replied = transit.replied
+            transit.processing, transit.replied = False, False
 
-            rewritten |= control.rewritten
-            if control.forwarded:
-                forwarded, forward_port = True, control.forward_port
-            delay += processor_delay
-            if not result:
-                if not replied:
-                    drop(platform, node, message, f"by the traffic processor {type(processor).__name__}", delay)
-                return Processed(False, delay, rewritten, forwarded, forward_port)
-        else:
-            if not legacy:
-                continue
-            # A router uses its firewall for routing, not as a traffic processor
-            if isinstance(processor, FirewallImpl) and platform._network.forwards(node):
-                continue
-
-            result, processor_delay = await processor.process_message(message)
-            delay += processor_delay
-            if not result:
-                return Processed(False, delay, rewritten, forwarded, forward_port)
+        rewritten |= control.rewritten
+        if control.forwarded:
+            forwarded, forward_port = True, control.forward_port
+        delay += processor_delay
+        if not result:
+            if not replied:
+                drop(platform, node, message, f"by the traffic processor {type(processor).__name__}", delay)
+            return Processed(False, delay, rewritten, forwarded, forward_port)
 
     return Processed(True, delay, rewritten, forwarded, forward_port)

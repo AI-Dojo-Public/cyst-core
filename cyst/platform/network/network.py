@@ -138,7 +138,6 @@ class Network(Resolver):
             if not router_port.net:
                 router_port.set_ip(node_interface.gateway)
                 router_port.set_net(node_interface.net)
-                router.add_local_ip(node_interface.gateway)
 
             # Check if there is a conflict between router's IP and expected IP from connected node
             if node_interface.gateway != router_port.ip:

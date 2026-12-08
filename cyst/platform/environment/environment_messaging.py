@@ -11,7 +11,6 @@ from cyst.api.environment.platform_interface import PlatformMetadata
 from cyst.api.host.service import Service, ServiceState
 from cyst.api.logic.access import Authorization, AuthenticationTarget, AuthenticationToken
 from cyst.api.logic.action import Action, ActionType
-from cyst.api.network.firewall import Firewall
 from cyst.api.network.session import Session, SessionKind
 from cyst.api.network.traffic import TrafficPoint
 from cyst.api.utils.counter import Counter
@@ -23,7 +22,7 @@ from cyst.platform.environment.transit import Requester, Transit
 from cyst.platform.environment.traffic import process_traffic, is_local
 from cyst.platform.host.service import ServiceImpl
 # from cyst.platform.logic.action import ActionImpl
-from cyst.platform.network.elements import Endpoint, Hop
+from cyst.platform.network.elements import Endpoint
 from cyst.platform.network.node import NodeImpl
 from cyst.platform.network.session import SessionImpl
 
@@ -257,12 +256,9 @@ class _Visits:
     async def run(self, point: TrafficPoint) -> bool:
         """:return: Whether the message continues."""
         message = self._message
-        # Old-style processors (process_message) see requests at every point, and responses except where they start.
-        # Until the firewall becomes a TrafficProcessor.
-        legacy = message.type == MessageType.REQUEST or point != TrafficPoint.OUTGOING
         self._platform._message_log.debug(f"A {message.type.name.lower()} at a node {self._node.id} "
                                           f"({point.name.lower()}). {message}")
-        processed = await process_traffic(self._platform, self._node, message, point, legacy=legacy)
+        processed = await process_traffic(self._platform, self._node, message, point)
         self.delay += processed.delay
         self.rewritten |= processed.rewritten
         self.incoming |= point == TrafficPoint.INCOMING
@@ -462,8 +458,6 @@ def _choose_next_hop(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, v
         hop, failure = self._network.hop_by_port(node, visits.forward_port, message.dst_ip)
         if not hop:
             return False, failure
-        if not _may_cross(self, node, message, hop):
-            return False, "Host unreachable"
         transit.route(hop.src, hop.dst)
         return True, None
 
@@ -475,22 +469,6 @@ def _choose_next_hop(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, v
         return False, self._network.not_routable(message.dst_ip)
 
     return False, None
-
-
-def _may_cross(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, hop: Hop) -> bool:
-    """
-    Whether a request a router forwards to a host on one of its ports may get there: from the host's network, or if
-    the router's firewall allows crossing from the other network. It evaluates the message as it is on the wire here:
-    including rewrites on the way, and the addressing of a session it travels in.
-    """
-    neighbour = self._network.get_node_by_id(hop.dst.id)
-    if hop.dst.ip != message.dst_ip or self._network.forwards(neighbour):
-        return True
-    port = node.port(hop.src.port)
-    if port.net and message.src_ip in port.net:
-        return True
-    firewall = node.firewall
-    return not firewall or firewall.evaluate(message.src_ip, message.dst_ip, message.dst_service)[0]
 
 
 def _route(self: CYSTPlatform, node: NodeImpl, message: MessageImpl) -> str:

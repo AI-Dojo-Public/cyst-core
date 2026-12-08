@@ -106,7 +106,6 @@ class NodeImpl(Node):
             ip = IPAddress(ip)
 
         self._ports[index] = PortImpl(ip, mask, index)
-        self.add_local_ip(ip)
         return index
 
     @property
@@ -122,11 +121,6 @@ class NodeImpl(Node):
     @property
     def firewall(self) -> Optional[FirewallImpl]:
         return next((p for p in self._traffic_processors if isinstance(p, FirewallImpl)), None)
-
-    def add_local_ip(self, ip: IPAddress) -> None:
-        """A router's firewall tells the router's own traffic by its addresses."""
-        if self.forwards and self.firewall:
-            self.firewall.add_local_ip(ip)
 
     @property
     def shell(self) -> Optional[Service]:
@@ -158,15 +152,14 @@ class NodeImpl(Node):
             del self._services[s.name]
 
     def add_traffic_processor(self, value: ActiveService) -> None:
+        if not isinstance(value, TrafficProcessor):
+            raise RuntimeError(f"The service {type(value).__name__} can't be a traffic processor of the node "
+                               f"{self._id}: it isn't a TrafficProcessor.")
         # The platform asks a processor that forwards where it would send a message, to build the paths of sessions
-        if isinstance(value, TrafficProcessor) and TrafficOperation.FORWARD in value.operations                 and not isinstance(value, ForwardingProcessor):
+        if TrafficOperation.FORWARD in value.operations and not isinstance(value, ForwardingProcessor):
             raise RuntimeError(f"The traffic processor {type(value).__name__} of the node {self._id} declares "
                                f"forwarding, but isn't a ForwardingProcessor.")
         self._traffic_processors.append(value)
-        if isinstance(value, FirewallImpl):
-            for port in self._ports.values():
-                if port.ip is not None:
-                    self.add_local_ip(port.ip)
 
     @property
     def traffic_processors(self) -> List[ActiveService]:

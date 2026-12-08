@@ -503,7 +503,9 @@ class TestSessions(unittest.TestCase):
                             policy=FirewallPolicy.DENY,
                             rules=[
                                 FirewallRule(IPNetwork("192.168.0.0/24"), IPNetwork("192.168.0.0/24"), "*", FirewallPolicy.ALLOW),
-                                FirewallRule(IPNetwork("192.168.1.0/24"), IPNetwork("192.168.0.0/24"), "*", FirewallPolicy.ALLOW)
+                                FirewallRule(IPNetwork("192.168.1.0/24"), IPNetwork("192.168.0.0/24"), "*", FirewallPolicy.ALLOW),
+                                # Every router on the way evaluates its FORWARD chain, not only the last one
+                                FirewallRule(IPNetwork("192.168.0.0/24"), IPNetwork("192.168.1.0/24"), "*", FirewallPolicy.ALLOW)
                             ]
                         )
                     ]
@@ -776,7 +778,7 @@ class TestSessions(unittest.TestCase):
 
         env.control.run()
         response = actor1.get_last_response()
-        self.assertTrue(response.status == Status(StatusOrigin.NETWORK, StatusValue.FAILURE), f"Failed to connect the passive service in different network. Reason: {str(response)}")
+        self.assertEqual((response.status.origin, response.status.value), (StatusOrigin.NETWORK, StatusValue.FAILURE), f"Failed to connect the passive service in different network. Reason: {str(response)}")
 
         # - actor_1 connects to actor_2 and actor_2 opens a session
         action2 = env.resources.action_store.get("cyst:active_service:action_1")

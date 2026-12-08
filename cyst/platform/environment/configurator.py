@@ -20,7 +20,7 @@ from cyst.api.configuration.logic.access import AuthorizationConfig, Authenticat
 from cyst.api.configuration.logic.data import DataConfig, VolumeConfig, MountConfig
 from cyst.api.configuration.logic.exploit import VulnerableServiceConfig, ExploitParameterConfig, ExploitConfig
 from cyst.api.configuration.network.elements import PortConfig, InterfaceConfig, ConnectionConfig, RouteConfig, SessionConfig
-from cyst.api.configuration.network.firewall import FirewallChainConfig, FirewallConfig, FirewallPolicy, FirewallChainType
+from cyst.api.configuration.network.firewall import FirewallConfig
 from cyst.api.configuration.network.network import NetworkConfig
 from cyst.api.configuration.network.router import RouterConfig
 from cyst.api.configuration.network.node import NodeConfig
@@ -351,7 +351,7 @@ class Configurator:
                     #       to hardcode.
                     s = self._platform.configuration.service.create_active_service("firewall", "root",
                                                                                    "firewall", n, AccessLevel.ELEVATED,
-                                                                                   None,
+                                                                                   {"default_policy": processor_cfg.default_policy},
                                                                                    node.id + ".firewall_0")  # TODO: This is definitely wrong in the new naming scheme
 
                     # This is not very pretty. But coding around it would require unnecessary expansion of the API.
@@ -394,28 +394,6 @@ class Configurator:
                 self._platform.configuration.node.add_route(r, route_obj)
 
             # TODO: Code duplication... this is one of the things to fix once routers and nodes are combined together
-
-            # HACK: To have a sensible default, we add a permissive firewall that enables forwarding on the router if
-            # there are no traffic processors specified. The implementation is not pretty.
-            have_fw = False
-            for processor_cfg in router.traffic_processors:
-                if isinstance(processor_cfg, FirewallConfig):
-                    have_fw = True
-
-            if not have_fw:
-                fw_id = str(uuid.uuid4())
-                cfg = FirewallConfig(
-                                        default_policy=FirewallPolicy.DENY,
-                                        chains=[
-                                            FirewallChainConfig(
-                                                type=FirewallChainType.FORWARD,
-                                                policy=FirewallPolicy.ALLOW,
-                                                rules=[]
-                                            )
-                                        ]
-                                    )
-                self._refs[fw_id] = cfg
-                router.traffic_processors.append(cfg)
 
             for processor_cfg in router.traffic_processors:
                 if isinstance(processor_cfg, ActiveServiceConfig):

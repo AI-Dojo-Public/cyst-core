@@ -389,7 +389,7 @@ needs to be configured as this will all happen automagically.
 
 Just as ordinary nodes, router has an option to use traffic processors. One of the traffic processors is the firewall
 which is used for controlling which messages can reach the router, but more importantly, which messages will go past the
-router. If no traffic processor is present, the default of permissive forwarding and denied targeting of router is used.
+router. If no firewall is present, messages pass the router freely, whether they go past it or target it.
 Details of this configuration will be described in other sections of the documentation.
 
 So, now it's time to connect the router and the node.

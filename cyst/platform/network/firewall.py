@@ -2,14 +2,17 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 from netaddr import IPAddress, IPNetwork
 
 from cyst.api.host.service import ActiveService, ActiveServiceDescription
-from cyst.api.environment.message import Message, Request, Status, StatusValue, StatusOrigin, Signal
+from cyst.api.environment.message import Message, MessageType
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.network.firewall import Firewall, FirewallChainType, FirewallRule, FirewallPolicy
+from cyst.api.network.traffic import TrafficControl, TrafficPoint, TrafficProcessor
 from cyst.api.utils.duration import Duration, secs
 
+from cyst.platform.environment.message import MessageImpl
 
-class FirewallImpl(ActiveService, Firewall):
+
+class FirewallImpl(TrafficProcessor, Firewall):
 
     class FirewallChain:
         def __init__(self, type: FirewallChainType, policy: FirewallPolicy = FirewallPolicy.DENY) -> None:
@@ -62,17 +65,8 @@ class FirewallImpl(ActiveService, Firewall):
             FirewallChainType.FORWARD: FirewallImpl.FirewallChain(FirewallChainType.FORWARD, default_policy)
         }
 
-        self._local_ips: List[IPAddress] = []
-
     async def run(self):
         pass
-
-    def add_local_ip(self, ip: IPAddress) -> None:
-        if not ip in self._local_ips:
-            self._local_ips.append(ip)
-
-    def remove_local_ip(self, ip: IPAddress) -> None:
-        self._local_ips.remove(ip)
 
     def add_rule(self, chain: FirewallChainType, rule: FirewallRule) -> None:
         self._chains[chain].add_rule(rule)
@@ -92,39 +86,34 @@ class FirewallImpl(ActiveService, Firewall):
     def get_default_policy(self, chain: FirewallChainType) -> FirewallPolicy:
         return self._chains[chain].default_policy
 
-    def evaluate(self, src_ip: IPAddress, dst_ip: IPAddress, dst_service: str) -> Tuple[bool, Duration]:
-        local_src = src_ip in self._local_ips
-        local_dst = dst_ip in self._local_ips
-
-        # By convention allow all communication between local IPs (usually loopback)
-        chain = None
-        if local_src and local_dst:
-            return True, secs(0)
-        elif local_src:
-            chain = FirewallChainType.OUTPUT
-        elif local_dst:
-            chain = FirewallChainType.INPUT
-        else:
-            chain = FirewallChainType.FORWARD
-
+    def evaluate(self, chain: FirewallChainType, src_ip: IPAddress, dst_ip: IPAddress,
+                 dst_service: str) -> Tuple[bool, Duration]:
         return self._chains[chain].evaluate(src_ip, dst_ip, dst_service)
 
     async def process_message(self, message: Message) -> Tuple[bool, Duration]:
-        # Firewalls are active services, so they receive signals as well. We just ignore them.
-        if isinstance(message, Signal):
+        return True, secs(0)
+
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
+        # Stateful: a response is let back; a session is established regardless of firewalls on its way
+        if message.type != MessageType.REQUEST or MessageImpl.cast_from(message).transit.in_tunnel:
             return True, secs(0)
 
-        result, processing_time = self.evaluate(message.src_ip, message.dst_ip, message.dst_service)
+        chain = _CHAINS[control.point]
+        # The router switches a request between two hosts of the network it arrived from
+        if chain == FirewallChainType.FORWARD and control.ingress is not None:
+            ingress = next(port for port in control.ports if port.index == control.ingress)
+            if ingress.net is not None and message.dst_ip in ingress.net:
+                return True, secs(0)
 
-        # Sending a response that the message did not arrive
-        if not result:
-            assert(isinstance(message, Request))
-            response = self._msg.create_response(message, Status(StatusOrigin.NETWORK, StatusValue.FAILURE),
-                                                 f"Destination {message.dst_ip}:{message.dst_service} unreachable",
-                                                 session=message.session, auth=message.auth)
-            self._msg.send_message(response, processing_time)
+        return self.evaluate(chain, message.src_ip, message.dst_ip, message.dst_service)
 
-        return result, processing_time
+
+# The chain for the requests at each traffic point
+_CHAINS = {
+    TrafficPoint.INCOMING: FirewallChainType.INPUT,
+    TrafficPoint.OUTGOING: FirewallChainType.OUTPUT,
+    TrafficPoint.FORWARDED: FirewallChainType.FORWARD,
+}
 
 
 def create_firewall(msg: EnvironmentMessaging, res: EnvironmentResources, id: str, args: Optional[Dict[str, Any]]) -> ActiveService:

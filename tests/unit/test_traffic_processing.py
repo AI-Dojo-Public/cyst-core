@@ -274,13 +274,12 @@ class PlainProcessor(ActiveService):
     """An active service in `traffic_processors` that isn't a TrafficProcessor."""
 
     def __init__(self, msg, res, id, args):
-        self.processed: List[Message] = []
+        pass
 
     async def run(self) -> None:
         pass
 
     async def process_message(self, message: Message) -> Tuple[bool, Duration]:
-        self.processed.append(message)
         return True, secs(0)
 
 
@@ -808,18 +807,17 @@ class SessionTest(TrafficTestCase):
 
 
 # ----------------------------------------------------------------------------------------------------------------------
-# Compatibility
+# Processors that aren't TrafficProcessors
 # ----------------------------------------------------------------------------------------------------------------------
-class PlainProcessorTest(TrafficTestCase):
+class PlainProcessorTest(unittest.TestCase):
 
-    def setUp(self) -> None:
-        self.configure({"backend": [processor("test_plain", "backend", "plain")]})
+    def test_0000_is_refused(self):
+        env = Environment.create()
+        for description in TEST_SERVICES:
+            env._service_store.add_service(description)
 
-    def test_0000_gets_process_message(self):
-        request = self.send(BACKEND_IP, "web")
-
-        self.assertEqual(self.response().status.value, StatusValue.SUCCESS)
-        self.assertIn(request.id, [m.id for m in self.processor("backend.plain").processed])
+        with self.assertRaisesRegex(RuntimeError, "isn't a TrafficProcessor"):
+            env.configure(*create_configuration({"backend": [processor("test_plain", "backend", "plain")]}))
 
 
 if __name__ == '__main__':
