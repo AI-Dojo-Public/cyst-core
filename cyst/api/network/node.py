@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import List, Union, Optional, Tuple, Dict
+from typing import List, Optional, Dict
 from netaddr import IPAddress
 
 from cyst.api.host.service import Service
@@ -9,17 +9,9 @@ from cyst.api.network.elements import Interface
 class Node(ABC):
     """
     A network node is a main building block of simulation topology. It is modelled as a collection of services and a
-    set of network interfaces.
+    set of network interfaces. What a node does with the traffic passing through it, e.g., whether it routes or
+    switches, is given by its traffic processors.
     """
-
-    @property
-    @abstractmethod
-    def type(self) -> str:
-        """
-        Returns the type of the node. Currently, only two types are supported - "node" and "router".
-
-        :rtype: str
-        """
 
     @property
     @abstractmethod
@@ -55,17 +47,4 @@ class Node(ABC):
         Returns a list of IP addresses, which are set across all interfaces of the node.
 
         :rtype: List[IPAddress]
-        """
-
-    @abstractmethod
-    def gateway(self, ip: Union[str, IPAddress] = "") -> Optional[Tuple[IPAddress, int]]:
-        """
-        Calculates, which gateway would be used by the node, if a message was sent to a given destination IP address.
-        The gateway is selected according to the routing rules.
-
-        :param ip: The destination IP address.
-        :type ip: Union[str, IPAddress]
-
-        :return: A gateway IP address together with port index (if one is found).
-        :rtype: Optional[Tuple[IPAddress, int]]
         """

@@ -25,3 +25,10 @@ cyst.api.network.session
 .. automodule:: cyst.api.network.session
     :members:
     :show-inheritance:
+
+cyst.api.network.traffic
+------------------------
+
+.. automodule:: cyst.api.network.traffic
+    :members:
+    :show-inheritance:

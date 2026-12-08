@@ -591,12 +591,12 @@ class TestSessions(unittest.TestCase):
 
         assert None not in [router1, router2]
 
-        env.configuration.node.add_routing_rule(router1,
-                                                FirewallRule(IPNetwork("192.168.1.0/24"), IPNetwork("192.168.0.0/24"),
-                                                             "*", FirewallPolicy.ALLOW))
-        env.configuration.node.add_routing_rule(router2,
-                                                FirewallRule(IPNetwork("192.168.0.0/24"), IPNetwork("192.168.1.0/24"),
-                                                             "*", FirewallPolicy.ALLOW))
+        env.configuration.node.add_firewall_rule(router1, FirewallChainType.FORWARD,
+                                                 FirewallRule(IPNetwork("192.168.1.0/24"), IPNetwork("192.168.0.0/24"),
+                                                              "*", FirewallPolicy.ALLOW))
+        env.configuration.node.add_firewall_rule(router2, FirewallChainType.FORWARD,
+                                                 FirewallRule(IPNetwork("192.168.0.0/24"), IPNetwork("192.168.1.0/24"),
+                                                              "*", FirewallPolicy.ALLOW))
 
         env.control.init()
 
@@ -944,7 +944,7 @@ class TestRouting(unittest.TestCase):
 
         add_route = env.configuration.node.add_route
 
-        router1 = env.configuration.node.create_router("router1", env.messaging)
+        router1 = env.configuration.node.create_router("router1")
         router1_port = env.configuration.node.add_interface(router1, env.configuration.node.create_interface("10.0.0.0",
                                                                                                              "255.255.0.0"))
 
@@ -978,14 +978,14 @@ class TestRouting(unittest.TestCase):
         add_interface = env.configuration.node.add_interface
 
         # Router connected to attacker and router2
-        router1 = create_router("router1", env.messaging)
+        router1 = create_router("router1")
         # attacker-facing port
         router1_port1 = add_interface(router1, create_interface("10.0.0.1", "255.255.0.0"))
         # router2-facing port
         router1_port2 = add_interface(router1, create_interface())
 
         # Router connected only to router1
-        router2 = create_router("router2", env.messaging)
+        router2 = create_router("router2")
         # router1-facing port
         router2_port1 = add_interface(router2, create_interface())
 
@@ -1039,7 +1039,7 @@ class TestRouting(unittest.TestCase):
         add_interface = env.configuration.node.add_interface
 
         # Router connected to attacker and router2
-        router1 = create_router("router1", env.messaging)
+        router1 = create_router("router1")
         # attacker-facing port
         router1_port1 = add_interface(router1, create_interface("10.0.0.1", "255.255.0.0"))
         # router2-facing port
@@ -1050,7 +1050,7 @@ class TestRouting(unittest.TestCase):
         last_router = router1
         # Make a chain of 70 routers
         for i in range(2, 70):
-            router = create_router("router{}".format(i), env.messaging)
+            router = create_router("router{}".format(i))
             add_interface(router, create_interface())  # port 0
             add_interface(router, create_interface())  # port 1
 

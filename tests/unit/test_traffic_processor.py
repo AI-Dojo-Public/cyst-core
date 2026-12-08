@@ -38,7 +38,6 @@ class ActionTests(unittest.TestCase):
         create_vulnerable_service = env.configuration.exploit.create_vulnerable_service
         create_exploit_parameter = env.configuration.exploit.create_exploit_parameter
         set_shell = env.configuration.node.set_shell
-        add_routing_rule = env.configuration.node.add_routing_rule
 
         # Attacker
         attacker_node = create_node("attacker_node")

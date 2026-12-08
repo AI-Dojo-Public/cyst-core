@@ -1,5 +1,5 @@
 from netaddr import IPAddress
-from typing import List, Union, Optional, Tuple, Dict
+from typing import List, Union, Optional, Dict
 
 from cyst.api.host.service import Service, ActiveService
 from cyst.api.network.node import Node
@@ -13,9 +13,8 @@ from cyst.platform.host.service import ServiceImpl
 
 
 class NodeImpl(Node):
-    def __init__(self, id: str, type: str = "Node", ip: Union[str, IPAddress] = "", mask: str = "", shell: Service = None):
+    def __init__(self, id: str, ip: Union[str, IPAddress] = "", mask: str = "", shell: Service = None):
         self._id: str = id
-        self._type: str = type
         # Interfaces of an end node, which know their gateway, or ports of a router, which is the gateway; by their index
         self._ports: Dict[int, PortImpl] = {}
         self._services: Dict[str, ServiceImpl] = {}
@@ -33,10 +32,6 @@ class NodeImpl(Node):
     # ------------------------------------------------------------------------------------------------------------------
     # Node interface
     @property
-    def type(self) -> str:
-        return self._type
-
-    @property
     def interfaces(self) -> List[Interface]:
         return [self._ports[index] for index in sorted(self._ports)]
 
@@ -44,24 +39,6 @@ class NodeImpl(Node):
     def services(self) -> Dict[str, Service]:
         return self._services
 
-    # Gateway returns both the IP address of the gateway and the port index
-    def gateway(self, ip: Union[str, IPAddress] = "") -> Optional[Tuple[IPAddress, int]]:
-        # If no IP is specified the the first gateway is used as a default gateway
-        interfaces = self.interfaces
-        if not interfaces:
-            return None
-
-        # Explicit query for default gateway
-        if not ip:
-            return interfaces[0].gateway, interfaces[0].index
-
-        # Checking all available routes for exact one
-        for iface in interfaces:
-            if iface.routes(ip):
-                return iface.gateway, iface.index
-
-        # Using a default one
-        return interfaces[0].gateway, interfaces[0].index
     # ------------------------------------------------------------------------------------------------------------------
 
     @property

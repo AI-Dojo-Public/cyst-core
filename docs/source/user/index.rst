@@ -344,13 +344,14 @@ The infrastructure created so far exists as a fully isolated machine. So, the re
 impenetrable as it sits behind an air gap. In this section we start building a simple network to enable different
 machines to communicate between each other.
 
-Networks in CYST are realized through the use of routers. They are a simplified representation of all types of network
-active devices. Therefore, you use routers also in place of switches and hubs. Routers enable a rather complex network
-configuration, but in this section we will create a simple one, which uses DHCP to assign addresses and lets connected
-machines talk to each other without limitation.
+Networks in CYST are made of routers and switches. A router forwards messages between networks and is the gateway
+of the machines connected to it; a switch links the machines of one network. In this section we will create a simple
+network with one router, which uses DHCP to assign addresses and lets connected machines talk to each other without
+limitation.
 
-For more details see :class:`cyst.api.configuration.network.router.RouterConfig` and
-:class:`cyst.api.configuration.network.elements`, or jump to advanced topics in user's documentation.
+For more details see :class:`cyst.api.configuration.network.router.RouterConfig`,
+:class:`cyst.api.configuration.network.switch.SwitchConfig` and :class:`cyst.api.configuration.network.elements`,
+or jump to advanced topics in user's documentation.
 
 Here is the router configuration:
 

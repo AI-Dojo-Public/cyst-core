@@ -1,5 +1,5 @@
-New developer's guide
-*********************
+Developer's guide
+*****************
 
 Code management
 ===============

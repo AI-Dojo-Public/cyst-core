@@ -1,5 +1,4 @@
 import logging.config
-import uuid
 import collections
 
 from copy import deepcopy
@@ -8,7 +7,6 @@ from typing import List, Union, Optional, Dict, Any, Type, Tuple, Callable
 
 from cyst.api.configuration import AuthenticationTokenConfig
 from cyst.api.environment.configuration import GeneralConfiguration, ObjectType, ConfigurationObjectType
-from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.platform import Platform
 from cyst.api.host.service import ActiveService, PassiveService, Service
 from cyst.api.configuration.configuration import ConfigItem
@@ -370,20 +368,8 @@ class Configurator:
 
             self._platform.configuration.network.add_node(n)
 
-        # TODO, HACK: Any source of messages has to be an active service, so that it is registered in the system
-        #             and passed the correct EnvironmentMessaging, i.e., we can't just pass the platform one.
-        #             Therefore, in this case we just create a dummy active service and access the underlying
-        #             environment's messaging. It is unholy, but it will change when the router is turned into
-        #             a correct active service. I don't be rewriting the documentation and network API though,
-        #             that will be a major pain in the ass.
-        dummy_service = self._platform.configuration.service.create_active_service("scripted_actor", "__dummy", "__dummy",
-                                                                                   NodeImpl(str(uuid.uuid4())),
-                                                                                   AccessLevel.LIMITED,
-                                                                                   None, str(uuid.uuid4()))
-        platform_messaging: EnvironmentMessaging = dummy_service.active_service._messaging
-
         for router in self._routers:
-            r = self._platform.configuration.node.create_router(router.id, platform_messaging)
+            r = self._platform.configuration.node.create_router(router.id)
             # TODO: This one complains that it is the List of Interface configs, while, after config processing it is
             #       a list of strings. This should probably be fixed to keep it type-happy.
             for iface_cfg in router.interfaces:

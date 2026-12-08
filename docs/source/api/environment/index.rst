@@ -86,12 +86,6 @@ cyst.api.environment.platform_specification
     :members:
     :show-inheritance:
 
-cyst.api.environment.policy
----------------------------
-.. automodule:: cyst.api.environment.policy
-    :members:
-    :show-inheritance:
-
 cyst.api.environment.resources
 ------------------------------
 .. automodule:: cyst.api.environment.resources

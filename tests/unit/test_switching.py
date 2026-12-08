@@ -248,7 +248,7 @@ class SwitchTest(unittest.TestCase):
         node = env.configuration.node
         network = env.configuration.network
 
-        router = node.create_router("router", env.messaging)
+        router = node.create_router("router")
         node.add_interface(router, node.create_interface("10.0.9.1", "255.255.255.0"))
         switch = node.create_switch("switch")
         host = node.create_node("host")

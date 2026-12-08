@@ -200,11 +200,10 @@ class TunnelTestCase(unittest.TestCase):
 
         # The tunnels between the gateways, and one that starts at the wrong gateway
         network = self._env.configuration.network
-        self._tunnels = {id: network.create_session("__system", ["gw_a", "transit", "gw_b"], src_service="router",
-                                                     dst_service="router", id=id, kind=SessionKind.ROUTED)
+        self._tunnels = {id: network.create_session("__system", ["gw_a", "transit", "gw_b"], id=id,
+                                                     kind=SessionKind.ROUTED)
                          for id in ("ipsec", "l2tp")}
-        network.create_session("__system", ["gw_b", "transit", "gw_a"], src_service="router", dst_service="router",
-                               id="backwards", kind=SessionKind.ROUTED)
+        network.create_session("__system", ["gw_b", "transit", "gw_a"], id="backwards", kind=SessionKind.ROUTED)
 
         service = self._env.configuration.general.get_object_by_id("client.attacker", Service)
         self._attacker = self._env.configuration.service.get_service_interface(service.active_service,

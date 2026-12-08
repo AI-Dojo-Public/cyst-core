@@ -191,11 +191,6 @@ class PortImpl(Port):
     def set_connection(self, value: Connection) -> None:
         self._connection = value
 
-    # Returns true if given ip belongs to the network
-    def routes(self, ip: Union[str, IPAddress] = ""):
-        ip = ip if isinstance(ip, IPAddress) else IPAddress(ip)
-        return self._net and ip in self._net
-
     def id(self) -> str:
         return self._id
 

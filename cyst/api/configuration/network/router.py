@@ -12,29 +12,26 @@ from cyst.api.configuration.network.firewall import FirewallConfig
 @serialize(type_check=coerce)
 @dataclass
 class RouterConfig(ConfigItem):
-    """ Configuration of a network router
+    """ Configuration of a network router.
 
-    Router models an active network device that forwards messages over the network according to rules. At the conceptual
-    level it conflates the concept of switch and router to one device.
+    A router is a node that forwards messages between networks. It gets the routing processor, which forwards the
+    traffic passing through the router by the networks of its ports and by its routing table. A router is the gateway
+    of the hosts linked to it, and gives an address to those that don't have one. Hosts linked to the router's ports
+    of one network reach each other through the router; to link many nodes of one network, use a switch (see
+    :class:`cyst.api.configuration.network.switch.SwitchConfig`).
 
-    Currently, a router is implemented as a special type of node, with distinct code paths, in the future it is expected
-    that a router would be implemented as an active service on a node. This will enable better logical separation
-    between its routing, firewalling, and IDS/IPS activities. It will also be more fit for SDN modelling.
+    Without a firewall, a router lets all traffic pass. With one, its chains decide: FORWARD the traffic the router
+    forwards, INPUT the traffic to the router, OUTPUT the traffic from it (see :class:`cyst.api.network.firewall.Firewall`).
 
-    :param interfaces: A list of network interfaces.
+    :param interfaces: The router's ports.
     :type interfaces: List[Union[InterfaceConfig, str]]
 
-    :param traffic_processors: A list of either active services that are acting as traffic processors, or at most one
-        firewall. Firewall is used as a mechanism for router to do inter-network routing, by means of a FORWARD chain.
-    :type traffic_processors: Optional[List[Union[FirewallConfig, ActiveServiceConfig, str]]]
+    :param traffic_processors: Active services acting as traffic processors, and at most one firewall. They process
+        the traffic after the routing processor, in their order.
+    :type traffic_processors: List[Union[FirewallConfig, ActiveServiceConfig, str]]
 
-    :param routing_table: A routing configuration for inter-router communication. Routing to end devices is arranged
-        automatically when creating connections between end devices and the router. Networks are inferred from
-        interface configurations.
+    :param routing_table: Static routes to networks that aren't on the router's ports, which are routed without them.
     :type routing_table: List[RouteConfig]
-
-    :param firewall: A configuration of firewall rules.
-    :type firewall: Optional[FirewallConfig]
     """
     interfaces: List[Union[InterfaceConfig, str]]
     traffic_processors: List[Union[FirewallConfig, ActiveServiceConfig, str]]

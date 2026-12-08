@@ -5,6 +5,7 @@ Provides configuration mechanisms to control creation of network topology and se
     * Configuration of nodes within network (cyst.api.configuration.network.node)
     * Configuration of firewalls (cyst.api.configuration.network.firewall)
     * Configuration of routers (cyst.api.configuration.network.router)
+    * Configuration of switches (cyst.api.configuration.network.switch)
     * Whole network configuration (cyst.api.configuration.network.network)
 
 cyst.api.configuration.network.elements
@@ -30,6 +31,12 @@ TODO: Firewall configuration should be moved into host configuration
 cyst.api.configuration.network.router
 -------------------------------------
 .. automodule:: cyst.api.configuration.network.router
+    :members:
+    :show-inheritance:
+
+cyst.api.configuration.network.switch
+-------------------------------------
+.. automodule:: cyst.api.configuration.network.switch
     :members:
     :show-inheritance:
 

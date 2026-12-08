@@ -7,7 +7,6 @@ from netaddr import IPAddress, IPNetwork
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration import ServiceParameter
-from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.message import Message
 from cyst.api.environment.physical import PhysicalAccess, PhysicalLocation, PhysicalConnection
 from cyst.api.host.service import Service, PassiveService, ActiveService
@@ -17,7 +16,7 @@ from cyst.api.logic.access import Authorization, AccessLevel, AuthenticationToke
 from cyst.api.logic.data import Data, DataAccess, Mount, Volume
 from cyst.api.logic.exploit import VulnerableService, ExploitCategory, ExploitLocality, ExploitParameter, ExploitParameterType, Exploit
 from cyst.api.network.elements import Connection, Interface, Route
-from cyst.api.network.firewall import FirewallRule, FirewallPolicy
+from cyst.api.network.firewall import FirewallChainType, FirewallRule, FirewallPolicy
 from cyst.api.network.session import Session, SessionKind
 from cyst.api.network.node import Node
 from cyst.api.utils.duration import Duration
@@ -48,7 +47,7 @@ class EnvironmentConfiguration(ABC):
     @abstractmethod
     def node(self) -> 'NodeConfiguration':
         """
-        Node configuration enables creation and manipulation with nodes and routers.
+        Node configuration enables creation and manipulation with nodes, including routers and switches.
 
         :rtype: NodeConfiguration
         """
@@ -206,7 +205,7 @@ class GeneralConfiguration(ABC):
 
 class NodeConfiguration(ABC):
     """
-    Node configuration enables creation and manipulation with nodes and routers.
+    Node configuration enables creation and manipulation with nodes, including routers and switches.
     """
     @abstractmethod
     def create_node(self, id: str, ip: Union[str, IPAddress] = "", mask: str = "", shell: Service = None) -> Node:
@@ -234,17 +233,15 @@ class NodeConfiguration(ABC):
         """
 
     @abstractmethod
-    def create_router(self, id: str, messaging: EnvironmentMessaging) -> Node:
+    def create_router(self, id: str) -> Node:
         """
-        Create a router within simulation. The router is a special type of node, which enables message forwarding and
-        network partitioning.
+        Create a router within simulation: a node with the routing processor, which forwards the traffic passing
+        through it between networks, by the networks of its ports and its routes (see :func:`add_route`). A router is
+        the gateway of the hosts linked to it. Without a firewall, it lets all traffic pass.
 
         :param id: A unique identification of the node within simulation.  Setting a duplicate ID would result in
             an exception.
         :type id: str
-
-        :param messaging: A reference to EnvironmentMessaging
-        :type messaging: EnvironmentMessaging
 
         :return: An instance of a router in the simulation.
         """
@@ -421,13 +418,13 @@ class NodeConfiguration(ABC):
     @abstractmethod
     def add_traffic_processor(self, node: Node, processor: ActiveService) -> None:
         """
-        Add a service to a traffic processor queue. Traffic processors process messages incoming into a node before any
-        evaluation takes place. There can be multiple traffic processors on one node and their order depends on the
-        order of add_traffic_processor calls. The first one added, processes the traffic first, and so on...
+        Add a service to a traffic processor queue. Traffic processors see the messages coming to the node, leaving
+        it, and passing through it (see :class:`cyst.api.network.traffic.TrafficProcessor`). There can be multiple
+        traffic processors on one node and their order depends on the order of add_traffic_processor calls. The first
+        one added, processes the traffic first, and so on...
 
-        Any active service can be set as a traffic processor. Traffic processors are free to change the contents of
-        messages and unless they return False from their process_message() function that message is passed to next
-        processors or to the node.
+        Only a TrafficProcessor can be added. A processor that forwards must be a
+        :class:`cyst.api.network.traffic.ForwardingProcessor`, and a node can't both switch and forward.
 
         :param node: An instance of the node where traffic processor should be added.
         :type node: Node
@@ -435,76 +432,74 @@ class NodeConfiguration(ABC):
         :param processor: An instance of an active service which will act as a traffic processor.
         :type processor: ActiveService
 
+        :raises RuntimeError: If the processor can't be added to the node.
+
         :return: None
         """
 
     @abstractmethod
     def add_route(self, node: Node, *route: Route) -> None:
         """
-        Add a network route to a router.
+        Add static routes to a node that routes, i.e., has the routing processor, as a router does. The networks of
+        the node's ports are routed without them.
 
-        :param node: An instance of the router. Although the type is set as a Node here, this function can only be
-            called on routers. Trying to assign a route to an ordinary node would do nothing.
+        :param node: The node to add the routes to.
         :type node: Node
 
-        :param route: On or more network routes to add.
+        :param route: One or more network routes to add.
         :type route: Route
 
-        :return: None
-        """
-
-    @abstractmethod
-    def add_routing_rule(self, node: Node, rule: FirewallRule) -> None:
-        """
-        Adds a rule for source-destination routing. This effectively bypasses the routing rules and enables custom
-        port forwarding.
-
-        TODO
-            This is only temporary - first, it is leaking implementation detail to outside and second, it is
-            completely stupid, as router should be a designated active service and should provide configuration
-            interface.
-
-        :param node: An instance of a router. Although the type is set as a Node here, this function can only be
-            called on routers. Trying to add a routing rule to an ordinary node would do nothing.
-        :type node: Node
-
-        :param rule: A firewall rule, which coincidentally has all the necessary ingredients for implementation of
-            source-destination routing. See the TODO on why this is a stupid idea.
-        :type rule: FirewallRule
-
-        :return: None
-        """
-
-    @abstractmethod
-    def set_routing_policy(self, node: Node, policy: FirewallPolicy) -> None:
-        """
-        Sets a default routing policy for source-destination routing.
-
-        The same comment regarding the stupidity of this interface applies as an function add_routing_rule().
-
-        :param node: An instance of a router. Although the type is set as a Node here, this function can only be
-            called on routers. Trying to assign a routing policy to an ordinary node would do nothing.
-
-        :param policy: A firewall policy, which coincidentally has all the necessary ingredients for implementation of
-            source-destination routing policy. See the add_routing_rule() on why this is a stupid idea.
-        :type policy: FirewallPolicy
-
-        :return: None
+        :raises RuntimeError: If the node doesn't route, or a route without a gateway leads to a switched segment with
+            more than one other router.
         """
 
     @abstractmethod
     def list_routes(self, node: Node) -> List[Route]:
         """
-        List all the routes currently set at a router.
+        List the static routes of a node that routes, in the order they are tried.
 
-        TODO
-            This will be changed in the future, after router is implemented as an active service with its own interface.
-
-        :param node: The router to get routes from. Although the type is set as a Node here, this function can only be
-            called on routers. Trying to list routes from an ordinary node would do nothing.
+        :param node: The node to get the routes from.
         :type node: Node
 
         :return: A list of routes.
+
+        :raises RuntimeError: If the node doesn't route.
+        """
+
+    @abstractmethod
+    def add_firewall_rule(self, node: Node, chain: FirewallChainType, rule: FirewallRule) -> None:
+        """
+        Add a rule to a chain of a node's firewall. Which traffic each chain evaluates is described at
+        :class:`cyst.api.network.firewall.Firewall`; for a router, the FORWARD chain decides the traffic it forwards.
+
+        :param node: The node whose firewall gets the rule.
+        :type node: Node
+
+        :param chain: The chain to add the rule to.
+        :type chain: FirewallChainType
+
+        :param rule: The rule.
+        :type rule: FirewallRule
+
+        :raises RuntimeError: If the node doesn't have a firewall.
+        """
+
+    @abstractmethod
+    def set_firewall_policy(self, node: Node, chain: FirewallChainType, policy: FirewallPolicy) -> None:
+        """
+        Set the default policy of a chain of a node's firewall: what happens to traffic that no rule of the chain
+        matches.
+
+        :param node: The node whose firewall gets the policy.
+        :type node: Node
+
+        :param chain: The chain to set the policy of.
+        :type chain: FirewallChainType
+
+        :param policy: The policy.
+        :type policy: FirewallPolicy
+
+        :raises RuntimeError: If the node doesn't have a firewall.
         """
 
 
