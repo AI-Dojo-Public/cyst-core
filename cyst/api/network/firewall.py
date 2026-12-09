@@ -4,8 +4,6 @@ from enum import Enum
 from typing import List, Optional, Tuple
 from netaddr import IPAddress, IPNetwork
 
-from cyst.api.utils.duration import Duration
-
 
 class FirewallPolicy(Enum):
     """
@@ -134,7 +132,7 @@ class Firewall(ABC):
 
     @abstractmethod
     def evaluate(self, chain: FirewallChainType, src_ip: IPAddress, dst_ip: IPAddress,
-                 dst_service: str) -> Tuple[bool, Duration]:
+                 dst_service: str) -> bool:
         """
         Evaluates, whether a traffic with given source and destination will pass through or not, according to the rules
         of the chain.
@@ -151,5 +149,5 @@ class Firewall(ABC):
         :param dst_service: The destination service of the traffic.
         :type dst_service: str
 
-        :return: A tuple indicating if the traffic should pass and how long the processing took.
+        :return: True if the traffic passes, False otherwise.
         """

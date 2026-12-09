@@ -40,18 +40,15 @@ class FirewallImpl(TrafficProcessor, Firewall):
         def list_rules(self) -> List[FirewallRule]:
             return self._rules
 
-        def evaluate(self, src_ip: IPAddress, dst_ip: IPAddress, dst_service: str) -> Tuple[bool, Duration]:
+        def evaluate(self, src_ip: IPAddress, dst_ip: IPAddress, dst_service: str) -> bool:
             for rule in self._rules:
                 if src_ip in rule.src_net and dst_ip in rule.dst_net and (rule.service == "*" or dst_service == rule.service):
                     if rule.policy == FirewallPolicy.ALLOW:
-                        return True, secs(0)
+                        return True
                     elif rule.policy == FirewallPolicy.DENY:
-                        return False, secs(0)
+                        return False
 
-            if self._default_policy == FirewallPolicy.ALLOW:
-                return True, secs(0)
-
-            return False, secs(0)
+            return self._default_policy == FirewallPolicy.ALLOW
 
     def __init__(self, env: EnvironmentMessaging = None, args: Optional[Dict[str, Any]] = None) -> None:
         """
@@ -95,7 +92,7 @@ class FirewallImpl(TrafficProcessor, Firewall):
         return self._chains[chain].default_policy
 
     def evaluate(self, chain: FirewallChainType, src_ip: IPAddress, dst_ip: IPAddress,
-                 dst_service: str) -> Tuple[bool, Duration]:
+                 dst_service: str) -> bool:
         return self._chains[chain].evaluate(src_ip, dst_ip, dst_service)
 
     async def process_message(self, message: Message) -> None:
@@ -113,7 +110,7 @@ class FirewallImpl(TrafficProcessor, Firewall):
             if ingress.net is not None and message.dst_ip in ingress.net:
                 return True, secs(0)
 
-        return self.evaluate(chain, message.src_ip, message.dst_ip, message.dst_service)
+        return self.evaluate(chain, message.src_ip, message.dst_ip, message.dst_service), secs(0)
 
 
 # The chain for the requests at each traffic point
