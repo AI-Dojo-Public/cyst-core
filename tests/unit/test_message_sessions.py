@@ -79,8 +79,8 @@ class Probe(TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
-        return True, secs(0)
+    async def process_message(self, message: Message) -> None:
+        pass
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         TRACE.append(Sighting(self._node, control.point, message.type, message.src_ip, message.src_service,
@@ -202,12 +202,11 @@ class SessionTestCase(unittest.TestCase):
     def opens_sessions(self, id: str, reverse_direction: bool = False) -> None:
         """Makes the actor answer each request with a session opened from it."""
         def open_session_and_respond(messaging: EnvironmentMessaging, resources: EnvironmentResources,
-                                     message: Message) -> Tuple[bool, Duration]:
+                                     message: Message) -> None:
             request = message.cast_to(Request)
             session = messaging.open_session(request, reverse_direction)
             messaging.send_message(messaging.create_response(request, Status(StatusOrigin.SERVICE,
                                                                               StatusValue.SUCCESS), session=session))
-            return True, secs(0)
 
         self.actor(id).set_request_callback(open_session_and_respond)
 

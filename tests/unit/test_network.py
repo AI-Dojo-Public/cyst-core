@@ -2,7 +2,7 @@ import unittest
 import uuid
 
 from netaddr import IPAddress, IPNetwork
-from typing import List, Tuple
+from typing import List
 
 from cyst.api.configuration import AuthenticationProviderConfig, PassiveServiceConfig, AccessSchemeConfig, \
     AuthorizationDomainConfig, AuthorizationDomainType, AuthorizationConfig, NodeConfig, InterfaceConfig, \
@@ -21,7 +21,7 @@ from cyst.api.network.elements import Route
 from cyst.api.network.firewall import FirewallRule, FirewallPolicy
 from cyst.api.network.node import Node
 from cyst.api.network.traffic import NextHop, TrafficPort
-from cyst.api.utils.duration import Duration, secs
+from cyst.api.utils.duration import secs
 
 from cyst.platform.network.network import Network
 from cyst.platform.network.routing import RoutingProcessor, route_by_table
@@ -757,12 +757,11 @@ class TestSessions(unittest.TestCase):
             ScriptedActorControl)
 
         # A function to open a session as a reaction to an incoming request
-        def open_session_and_respond(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> Tuple[bool, Duration]:
+        def open_session_and_respond(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> None:
             request = message.cast_to(Request)
             session = messaging.open_session(request)
             res = messaging.create_response(request, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS), session=session)
             messaging.send_message(res)
-            return True, secs(1)
 
         actor2.set_request_callback(open_session_and_respond)
 

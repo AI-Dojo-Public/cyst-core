@@ -82,8 +82,8 @@ class RoutingProcessor(ForwardingProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
-        return True, secs(0)
+    async def process_message(self, message: Message) -> None:
+        pass
 
     def route(self, dst: IPAddress, ports: List[TrafficPort]) -> Optional[NextHop]:
         return route_by_table(dst, ports, self._routes)

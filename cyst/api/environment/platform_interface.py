@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import Any, Mapping, Tuple, Optional, Type, Union
+from typing import Any, Mapping, Optional, Type, Union
 
 from cyst.api.environment.message import Request, Response, Message, MessageType
 from cyst.api.host.service import Service
@@ -96,7 +96,7 @@ class PlatformInterface(ABC):
 
     @abstractmethod
     def execute_task(self, task: Message, service: Optional[Service] = None, node: Optional[Node] = None,
-                     delay: Duration = secs(0)) -> Tuple[bool, Duration]:
+                     delay: Duration = secs(0)) -> None:
         """
         Instruct the core to execute included action with the appropriate behavioral model. The function signature
         follows the signature of :func:`cyst.api.logic.behavioral_model.action_effect`.
@@ -117,12 +117,22 @@ class PlatformInterface(ABC):
         :param delay: A delay before the execution of the action.
         :type delay: Duration
 
-        :return: A tuple indicating whether the action was successfully executed and how long the execution took.
+        :return: None
         """
 
     @abstractmethod
-    def process_response(self, response: Response, delay: Duration = secs(0)) -> Tuple[bool, Duration]:
-        pass
+    def process_response(self, response: Response, delay: Duration = secs(0)) -> None:
+        """
+        Sends a response that a behavioral model produced.
+
+        :param response: The response to send.
+        :type response: Response
+
+        :param delay: A delay before the response is sent.
+        :type delay: Duration
+
+        :return: None
+        """
 
     @abstractmethod
     def create_metadata(self, parent: Optional[Message] = None,

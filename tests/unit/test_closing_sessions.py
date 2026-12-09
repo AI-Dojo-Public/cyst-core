@@ -53,8 +53,8 @@ class Closer(ActiveService):
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
-        return True, secs(0)
+    async def process_message(self, message: Message) -> None:
+        pass
 
     def close(self, session: Session) -> None:
         self._msg.close_session(session)
@@ -71,8 +71,8 @@ class Trigger(TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
-        return True, secs(0)
+    async def process_message(self, message: Message) -> None:
+        pass
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         TRACE.append((self._node, control.point, message.type))

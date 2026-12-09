@@ -105,8 +105,8 @@ class Probe(TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
-        return True, secs(0)
+    async def process_message(self, message: Message) -> None:
+        pass
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         seen = Seen(self._name, control.point, message.type, message.id, message.src_ip, message.src_service,
@@ -148,8 +148,8 @@ class LoadBalancer(TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
-        return True, secs(0)
+    async def process_message(self, message: Message) -> None:
+        pass
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         if isinstance(message, Request) and (message.dst_ip, message.dst_service) == self._frontend:
@@ -167,10 +167,9 @@ class Terminated:
     """Remembers why the run was terminated, from the environment's signal."""
     termination = ""
 
-    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
+    async def process_message(self, message: Message) -> None:
         if isinstance(message, Signal) and message.state == ComponentState.TERMINATED:
             self.termination = message.effect_description
-        return True, secs(0)
 
 
 class Rogue(Terminated, TrafficProcessor):
@@ -279,8 +278,8 @@ class PlainProcessor(ActiveService):
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
-        return True, secs(0)
+    async def process_message(self, message: Message) -> None:
+        pass
 
 
 TEST_SERVICES = [

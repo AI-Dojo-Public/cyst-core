@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 from datetime import datetime
 from deprecated.sphinx import versionadded, versionchanged
-from typing import Any, Union, Callable, Tuple
+from typing import Any, Union, Callable
 
 from cyst.api.environment.message import Message
 from cyst.api.host.service import ActiveService
@@ -33,7 +33,7 @@ class Clock(ABC):
 
     @versionchanged(version="0.6.0", reason="Changed delay type to float and added support for generic callbacks.")
     @abstractmethod
-    def timeout(self, callback: Union[ActiveService, Callable[[Message], Tuple[bool, Duration]]], delay: Duration,
+    def timeout(self, callback: Union[ActiveService, Callable[[Message], None]], delay: Duration,
                 parameter: Any = None) -> None:
         """ Schedule a timeout message. This acts like a time callback and enables inclusion of any kind of data.
 

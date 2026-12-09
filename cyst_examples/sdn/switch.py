@@ -74,21 +74,20 @@ class SdnSwitch(ForwardingProcessor):
 
     # ------------------------------------------------------------------------------------------------------------------
     # Talking to the controller
-    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
+    async def process_message(self, message: Message) -> None:
         if message.type != MessageType.REQUEST:
-            return True, secs(0)
+            return
 
         request = message.cast_to(Request)
         if request.action.id != FLOW_MOD:
             self._messaging.send_message(self._messaging.create_response(
                 request, Status(StatusOrigin.SERVICE, StatusValue.ERROR), f"Unsupported action {request.action.id}",
                 session=request.session))
-            return True, secs(0)
+            return
 
         self._flows = list(request.action.parameters["flows"].value)
         self._messaging.send_message(self._messaging.create_response(
             request, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS), len(self._flows), session=request.session))
-        return True, secs(0)
 
 
 def create_switch(msg: EnvironmentMessaging, res: EnvironmentResources, id: str,

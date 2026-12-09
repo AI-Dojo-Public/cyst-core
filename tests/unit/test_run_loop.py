@@ -83,12 +83,11 @@ class Scripted(ActiveService):
         self.run_returned = True
         self.trace.append("run returned")
 
-    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
+    async def process_message(self, message: Message) -> None:
         self.received.append(message)
         self.trace.append(f"message {message.type.name}")
         if self.on_message:
             await self.on_message(self, message)
-        return True, secs(0)
 
     # Helpers for the scripts
     def now(self) -> float:
@@ -289,11 +288,10 @@ class TimeTest(RunLoopTestCase):
             def at_one(m):
                 fired.append(("at one", s.now()))
                 # Scheduled for now: still before time moves on.
-                clock.timeout(lambda m: (fired.append(("zero delay", s.now())), (True, secs(0)))[1], secs(0))
-                return True, secs(0)
+                clock.timeout(lambda m: fired.append(("zero delay", s.now())), secs(0))
 
             clock.timeout(at_one, secs(1))
-            clock.timeout(lambda m: (fired.append(("also at one", s.now())), (True, secs(0)))[1], secs(1))
+            clock.timeout(lambda m: fired.append(("also at one", s.now())), secs(1))
             clock.timeout(lambda m: (fired.append(("at two", s.now())), (True, secs(0)))[1], secs(2))
 
         self.configure(agent={"run": run})
@@ -678,7 +676,6 @@ class ServiceRunTest(RunLoopTestCase):
             service = configuration.service.create_active_service("test_scripted", "late", "late", node,
                                                                   configuration={"run": late_run}, id="b.late")
             configuration.node.add_service(node, service)
-            return True, secs(0)
 
         async def run(s: Scripted):
             s.res.clock.timeout(create, secs(1))

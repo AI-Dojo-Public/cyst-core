@@ -1,7 +1,7 @@
 import asyncio
 import logging
 
-from typing import Callable, Coroutine, Dict, Optional, Tuple
+from typing import Callable, Coroutine, Dict, Optional
 from uuid import uuid4
 
 from cyst.api.environment.message import Request, Message, Timeout
@@ -26,7 +26,7 @@ class CompositeActionManagerImpl(CompositeActionManager):
     def __init__(self, tasks: Tasks, spawn: Callable[[Coroutine], asyncio.Task],
                  behavioral_models: Dict[str, BehavioralModel],
                  messaging: EnvironmentMessagingImpl, resources: EnvironmentResources, general: GeneralConfiguration,
-                 execute_task: Callable[[Message, Optional[Service], Optional[Node], Duration], Tuple[bool, Duration]]):
+                 execute_task: Callable[[Message, Optional[Service], Optional[Node], Duration], None]):
         self._tasks = tasks
         self._spawn = spawn
         self._futures = {}
@@ -73,8 +73,6 @@ class CompositeActionManagerImpl(CompositeActionManager):
     def _process_timeout(self, message: Message):
         if isinstance(message, Timeout):
             self._futures.pop(message.parameter).set_result(message.start_time + message.duration.to_float())
-        # Timeout is processed instantly
-        return True, secs(0)
 
     def is_composite(self, id: int) -> bool:
         return id in self._messages

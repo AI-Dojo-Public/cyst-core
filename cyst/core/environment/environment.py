@@ -439,16 +439,13 @@ class _Environment(Environment, PlatformInterface):
     # ------------------------------------------------------------------------------------------------------------------
     # An interface between the environment and a platform
     def execute_task(self, task: Message, service: Optional[Service] = None, node: Optional[Node] = None,
-                     delay: Duration = secs(0)) -> Tuple[bool, Duration]:
+                     delay: Duration = secs(0)) -> None:
         heappush(self._executables, (self._platform.clock.current_time() + delay.to_float(), Counter().get("msg"), task,
                                      service, node))
         self._tasks.activity()
 
-        return True, secs(0)
-
-    def process_response(self, response: Response, delay: Duration = secs(0)) -> Tuple[bool, Duration]:
+    def process_response(self, response: Response, delay: Duration = secs(0)) -> None:
         self.messaging.send_message(response, delay)
-        return True, secs(0)
 
     def create_metadata(self, parent: Optional[Message] = None,
                         message_type: Optional[MessageType] = None) -> PlatformMetadata:
@@ -483,7 +480,6 @@ class _Environment(Environment, PlatformInterface):
         self.process_response(response, delay)
 
     def _finalize_process_message(self, message: Message, caller_id: str, task: asyncio.Task) -> None:
-        # The return value of process_message() has no meaning for a receiving service.
         if task.cancelled() or self._retrieve_fault(task):
             return
 

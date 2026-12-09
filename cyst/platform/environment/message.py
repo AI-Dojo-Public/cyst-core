@@ -1,5 +1,5 @@
 from copy import deepcopy
-from typing import Any, List, Optional, Union, Type, Dict, Callable, Tuple
+from typing import Any, List, Optional, Union, Type, Dict, Callable
 from netaddr import *
 
 from cyst.api.environment.message import MessageType, Message, Request, Response, Status, Timeout, T, Resource, Signal, ComponentState
@@ -302,7 +302,7 @@ class ResponseImpl(MessageImpl, Response):
 
 class TimeoutImpl(MessageImpl, Timeout):
 
-    def __init__(self, callback: Union[ActiveService, Callable[[Message], Tuple[bool, Duration]]], start_time: float,
+    def __init__(self, callback: Union[ActiveService, Callable[[Message], None]], start_time: float,
                  duration: Duration, parameter: Optional[Any],
                  *, metadata: Metadata):
         super(TimeoutImpl, self).__init__(MessageType.TIMEOUT, metadata=metadata)
@@ -330,7 +330,7 @@ class TimeoutImpl(MessageImpl, Timeout):
         return self._callback if isinstance(self._callback, ActiveService) else None
 
     @property
-    def callback(self) -> Optional[Callable[[Message], Tuple[bool, Duration]]]:
+    def callback(self) -> Optional[Callable[[Message], None]]:
         """The callable the timeout is for, if it isn't for an active service."""
         return None if isinstance(self._callback, ActiveService) else self._callback
 

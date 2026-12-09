@@ -945,10 +945,10 @@ existing.
             def __init__(self, env: EnvironmentMessaging = None, res: EnvironmentResources = None, args: Optional[Dict[str, Any]] = None) -> None:
                 pass
 
-            def run(self) -> None:
+            async def run(self) -> None:
                 pass
 
-            def process_message(self, message: Message) -> Tuple[bool, Duration]:
+            async def process_message(self, message: Message) -> None:
                 pass
 
 Once you have this service stub, you need to prepare the entry point, which is a structure that describes the service
@@ -1014,7 +1014,7 @@ awesome:punch action and deliver a weak one to a target that, for the sake of th
 
     .. code-block:: python
 
-        def run(self) -> None:
+        async def run(self) -> None:
 
             action = self._res.action_store.get("awesome:punch")  # A weak punch is a default one
             request = self._env.create_request("192.168.0.2", "punchable_service", action)
@@ -1032,7 +1032,7 @@ possibility of multiple active service communicating between each other). Let's 
 
     .. code-block:: python
 
-        def process_message(self, message: Message) -> Tuple[bool, Duration]:
+        async def process_message(self, message: Message) -> None:
             # In the real code, you would have different processing for requests and responses, and error checks and stuff...
             response = message.cast_to(Response)
             if response.status.value == StatusValue.FAILURE:
@@ -1040,11 +1040,9 @@ possibility of multiple active service communicating between each other). Let's 
                 action = self._res.action_store.get("awesome:punch")
                 action.parameters["punch_strength"].value = "super strong"
                 request = self._env.create_request("192.168.0.2", "punchable_service", action)
-                self._env.send_message(request)
-                return True, secs(1)  # This just indicates that the processing went ok and that it took 1 second of the platform's time
-            else:
-                # We succeeded, let's call it a day
-                return True, secs(1)
+                # Sent after 1 second of the platform's time, as if the service took that long to think it over
+                self._env.send_message(request, secs(1))
+            # If we succeeded, we call it a day
 
 This implementation will repeat the action that was chosen in the run call, but this time it sets the parameter for
 stronger punch to which it will finally receives a SUCCESS. After that, it will not add any new message to the stack
@@ -1063,17 +1061,13 @@ Here we append the complete code:
 
     .. code-block:: python
 
-        from abc import ABC, abstractmethod
-        from typing import Tuple, Optional, Dict, Any, Union
+        from typing import Optional, Dict, Any
 
-        from cyst.api.logic.action import Action
-        from cyst.api.logic.access import Authorization, AuthenticationToken
-        from cyst.api.environment.environment import EnvironmentMessaging
-        from cyst.api.environment.message import Request, Response, MessageType, Message
+        from cyst.api.environment.messaging import EnvironmentMessaging
+        from cyst.api.environment.message import Response, Message, StatusValue
         from cyst.api.environment.resources import EnvironmentResources
-        from cyst.api.network.session import Session
-        from cyst.api.host.service import ActiveService, ActiveServiceDescription, Service
-        from cyst.api.utils.duration import Duration, secs
+        from cyst.api.host.service import ActiveService, ActiveServiceDescription
+        from cyst.api.utils.duration import secs
 
         class AwesomeService(ActiveService):
 
@@ -1082,24 +1076,22 @@ Here we append the complete code:
                 self._res = res
                 self._level = args["level"]
 
-            def run(self) -> None:
+            async def run(self) -> None:
                 action = self._res.action_store.get("awesome:punch")  # A weak punch is a default one
                 request = self._env.create_request("192.168.0.2", "punchable_service", action)
                 self._env.send_message(request)
 
-            def process_message(self, message: Message) -> Tuple[bool, Duration]:
+            async def process_message(self, message: Message) -> None:
                 # In the real code, you would have different processing for requests and responses, and error checks and stuff...
                 response = message.cast_to(Response)
                 if response.status.value == StatusValue.FAILURE:
                     # We failed, let's punch harder
                     action = self._res.action_store.get("awesome:punch")
-                    action.parameters["punch_strength"] = "super strong"
+                    action.parameters["punch_strength"].value = "super strong"
                     request = self._env.create_request("192.168.0.2", "punchable_service", action)
-                    self._env.send_message(request)
-                    return True, secs(1)  # This just indicates that the processing went ok and that it took 1 second of the platform's time
-                else:
-                    # We succeeded, let's call it a day
-                    return True, secs(1)
+                    # Sent after 1 second of the platform's time, as if the service took that long to think it over
+                    self._env.send_message(request, secs(1))
+                # If we succeeded, we call it a day
 
         def create_awesome_service(msg: EnvironmentMessaging, res: EnvironmentResources, args: Optional[Dict[str, Any]]) -> ActiveService:
             actor = AwesomeService(msg, res, args)

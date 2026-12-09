@@ -1,12 +1,11 @@
 import logging
 
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional
 
 from cyst.api.environment.message import Message, MessageType, Request, Status, StatusOrigin, StatusValue
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import ActiveService, ActiveServiceDescription
-from cyst.api.utils.duration import Duration, secs
 
 
 class ForwardShell(ActiveService):
@@ -29,11 +28,11 @@ class ForwardShell(ActiveService):
     async def run(self) -> None:
         self._log.info("Launched a forward shell service")
 
-    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
+    async def process_message(self, message: Message) -> None:
         self._log.debug(f"Processing message {message.id} : {message}")
 
         if message.type is not MessageType.REQUEST:
-            return False, secs(0)
+            return
 
         request = message.cast_to(Request)
 
@@ -46,12 +45,10 @@ class ForwardShell(ActiveService):
                 self._send_success_to_origin()
                 self._success_sent = True
 
-            return True, secs(1)
+            return
 
         if not self._ignore_requests:
             self._respond_with_error(request, f"Invalid action {request.action.id}")
-
-        return False, secs(1)
 
     def _respond_with_session(self, request: Request) -> None:
         self._session = self._messaging.open_session(request)

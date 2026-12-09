@@ -98,8 +98,8 @@ class FirewallImpl(TrafficProcessor, Firewall):
                  dst_service: str) -> Tuple[bool, Duration]:
         return self._chains[chain].evaluate(src_ip, dst_ip, dst_service)
 
-    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
-        return True, secs(0)
+    async def process_message(self, message: Message) -> None:
+        pass
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         # Stateful: a response is let back; a session is established regardless of firewalls on its way

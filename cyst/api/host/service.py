@@ -3,11 +3,10 @@ from dataclasses import dataclass
 from deprecated.sphinx import versionchanged
 from enum import IntEnum
 from semver import VersionInfo
-from typing import Set, Tuple, Callable, Dict, Any, Optional
+from typing import Set, Callable, Dict, Any, Optional
 
 from cyst.api.environment.message import Message
 from cyst.api.logic.access import AccessLevel
-from cyst.api.utils.duration import Duration
 from cyst.api.utils.tag import Tag
 
 
@@ -80,18 +79,16 @@ class ActiveService(ABC):
         """
 
     @abstractmethod
-    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
+    async def process_message(self, message: Message) -> None:
         """
-        This function is called by the environment whenever a message arrives at the service.
+        This function is called by the environment whenever a message arrives at the service. The service creates and
+        sends any responses itself. To model the time the processing takes, it sends them with a delay, or waits using
+        the :class:`cyst.api.environment.clock.Clock`. An exception raised here is a fault of the run.
 
         :param message: The message to process.
         :type message: Message
 
-        :return: A tuple indicating, whether the processing was successful and eventually, how long the processing took.
-            The value currently does not play a role: a traffic processor decides on the traffic passing its node in
-            :func:`cyst.api.network.traffic.TrafficProcessor.process_traffic`. Services are expected to create and send
-            an appropriate response. TODO: This should have the same result as the behavioral models and return a
-            Response. That way, there can be a failsafe built-in.
+        :return: None
         """
 
 

@@ -13,7 +13,6 @@ from cyst.api.environment.message import Message, MessageType, Response
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import ActiveService, ActiveServiceDescription
-from cyst.api.utils.duration import Duration, secs
 
 from cyst_examples.sdn.flows import FLOW_MOD, Flow, register_flow_mod
 
@@ -61,13 +60,12 @@ class SdnController(ActiveService):
             self._pending[request.id] = switch
             self._messaging.send_message(request)
 
-    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
+    async def process_message(self, message: Message) -> None:
         if message.type == MessageType.RESPONSE:
             response = message.cast_to(Response)
             switch = self._pending.pop(response.id, None)
             if switch:
                 self.answers.append((switch, str(response.status), response.content))
-        return True, secs(0)
 
 
 def create_controller(msg: EnvironmentMessaging, res: EnvironmentResources, id: str,

@@ -98,7 +98,7 @@ class ResourceTests(unittest.TestCase):
         async def run_callback_1(messaging: EnvironmentMessaging, resources: EnvironmentResources):
             resources.external.send(self._test_file.as_uri(), "hello", params={"mode":"w"}, callback_service=self._attacker_service)
 
-        def resource_callback_1(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> Tuple[bool, Duration]:
+        def resource_callback_1(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> None:
             self.assertTrue(pathlib.Path.exists(self._test_file), "File was written.")
             self.assertTrue(message.type == MessageType.RESOURCE, "Resource callback correctly fired")
 
@@ -106,9 +106,8 @@ class ResourceTests(unittest.TestCase):
 
             self._attacker_control.set_message_callback(MessageType.RESOURCE, resource_callback_2)
             resources.external.fetch(self._test_file.as_uri(), callback_service=self._attacker_service)
-            return True, secs(1)
 
-        def resource_callback_2(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> Tuple[bool, Duration]:
+        def resource_callback_2(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> None:
             if isinstance(message, Resource):  # Just for the sake of code inspection
                 data = message.data
                 self.assertEqual(data, "hello", "Resource correctly read.")
@@ -117,9 +116,8 @@ class ResourceTests(unittest.TestCase):
 
             self._attacker_control.set_message_callback(MessageType.RESOURCE, resource_callback_3)
             resources.external.fetch(self._test_file.as_uri(), timeout=secs(2), callback_service=self._attacker_service)
-            return True, secs(1)
 
-        def resource_callback_3(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> Tuple[bool, Duration]:
+        def resource_callback_3(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> None:
             if isinstance(message, Resource):  # Just for the sake of code inspection
                 data = message.data
                 self.assertEqual(data, "hello", "Resource correctly read.")
@@ -127,7 +125,6 @@ class ResourceTests(unittest.TestCase):
             self.assertGreaterEqual(resources.clock.current_time(), 2.0, "Timeout for synchronous operation was correctly applied.")
 
             self._test_count += 2
-            return True, secs(1)
 
         self._attacker_control.set_run_callback(run_callback_1)
         self._attacker_control.set_message_callback(MessageType.RESOURCE, resource_callback_1)

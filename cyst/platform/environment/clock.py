@@ -5,7 +5,7 @@ import math
 import time
 
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Callable, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Union
 
 from cyst.api.environment.clock import Clock
 from cyst.api.environment.message import Message
@@ -48,7 +48,7 @@ class PlatformClock(Clock):
             return datetime.fromtimestamp(self.current_time())
         return datetime.fromtimestamp(self._start + self._time)
 
-    def timeout(self, callback: Union[ActiveService, Callable[[Message], Tuple[bool, Duration]]], delay: Duration,
+    def timeout(self, callback: Union[ActiveService, Callable[[Message], None]], delay: Duration,
                 parameter: Any = None) -> None:
         timeout = TimeoutImpl(callback, self.current_time(), delay, parameter,
                               metadata=self._platform._platform_interface.create_metadata())

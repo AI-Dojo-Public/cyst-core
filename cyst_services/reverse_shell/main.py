@@ -46,7 +46,7 @@ class ReverseShell(ActiveService):
         self._log.debug(f"Sending intial request to {self._target}")
         self._request_open_session(delay=secs(0))
 
-    async def process_message(self, message: Message) -> Tuple[bool, Duration]:
+    async def process_message(self, message: Message) -> None:
         self._log.debug(f"Processing message {message.id} : {message}")
 
         is_from_target = (message.src_ip, message.src_service) == self._target
@@ -63,12 +63,10 @@ class ReverseShell(ActiveService):
 
             self._log.debug(f"Sending another open session request to {self._target}")
             self._request_open_session(self._delay)
-            return True, secs(1)
+            return
 
         if message.type is MessageType.REQUEST and not self._ignore_requests:
             self._respond_with_error(message.cast_to(Request), "Service doesn't accept requests")
-
-        return False, secs(1)
 
     def _request_open_session(self, delay: Duration) -> None:
         dst_address, dst_service = self._target
