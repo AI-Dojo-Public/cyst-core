@@ -6,11 +6,12 @@ from uuid import uuid4
 
 from netaddr import IPAddress
 from serde import serialize, coerce
-from serde.compat import typename
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.logic.access import AccessLevel, AuthenticationTokenSecurity, AuthenticationTokenType, \
                                   AuthenticationProviderType
+from cyst.api.utils.duration import Duration, secs
+from cyst.api.utils.serialization import duration_field
 
 
 @serialize(type_check=coerce)
@@ -114,14 +115,16 @@ class AuthenticationProviderConfig(ConfigItem):
     :param ip: An optional IP address, which is intended for remote or federated providers. It represents an IP address
         where this provider can be accessed.
     :type ip: Optional[IPAddress]
+
+    :param timeout: How long, in the platform's time, an authentication exchange can take from its initiation before
+        the attempt is discarded as unsuccessful.
+    :type timeout: Duration
     """
     provider_type: AuthenticationProviderType
     token_type: AuthenticationTokenType
     token_security: AuthenticationTokenSecurity
-    ip: Optional[IPAddress] = field(default=None, metadata={
-        'serde_serializer': lambda x: {"cls_type": typename(type(x)), "value": str(x)},
-    })
-    timeout: int = 0
+    ip: Optional[IPAddress] = None
+    timeout: Duration = duration_field(default=secs(0))
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__authentication_provider"
     id: str = ""
@@ -166,7 +169,7 @@ class AccessSchemeConfig(ConfigItem):
             provider_type=AuthenticationProviderType.LOCAL,
             token_type=AuthenticationTokenType.PASSWORD,
             token_security=AuthenticationTokenSecurity.SEALED,
-            timeout=30
+            timeout=secs(30)
         )
 
         PassiveServiceConfig(

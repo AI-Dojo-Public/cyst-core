@@ -1,35 +1,26 @@
-import logging.config
-import uuid
-import collections
-
 from copy import deepcopy
-from dataclasses import dataclass, field
-from typing import List, Union, Optional, Dict, Any, Type, Tuple, Callable
+from typing import List, Union, Optional, Dict, Any, Type
 
 from cyst.api.configuration import AuthenticationTokenConfig
-from cyst.api.environment.configuration import GeneralConfiguration, ObjectType, ConfigurationObjectType
-from cyst.api.environment.messaging import EnvironmentMessaging
+from cyst.api.environment.configuration import ObjectType
 from cyst.api.environment.platform import Platform
 from cyst.api.host.service import ActiveService, PassiveService, Service
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration.host.service import ActiveServiceConfig, PassiveServiceConfig
-from cyst.api.configuration.infrastructure.infrastructure import InfrastructureConfig
-from cyst.api.configuration.infrastructure.log import LogConfig, LogSource, log_defaults
 from cyst.api.configuration.logic.access import AuthorizationConfig, AuthenticationProviderConfig, AccessSchemeConfig, \
     AuthorizationDomainConfig, FederatedAuthorizationConfig
 from cyst.api.configuration.logic.data import DataConfig, VolumeConfig, MountConfig
-from cyst.api.configuration.logic.exploit import VulnerableServiceConfig, ExploitParameterConfig, ExploitConfig
-from cyst.api.configuration.network.elements import PortConfig, InterfaceConfig, ConnectionConfig, RouteConfig, SessionConfig
-from cyst.api.configuration.network.firewall import FirewallChainConfig, FirewallConfig, FirewallPolicy, FirewallChainType
+from cyst.api.configuration.logic.exploit import ExploitConfig
+from cyst.api.configuration.network.elements import PortConfig, InterfaceConfig, ConnectionConfig, SessionConfig
+from cyst.api.configuration.network.firewall import FirewallConfig
 from cyst.api.configuration.network.network import NetworkConfig
 from cyst.api.configuration.network.router import RouterConfig
+from cyst.api.configuration.network.switch import SwitchConfig
 from cyst.api.configuration.network.node import NodeConfig
-from cyst.api.environment.environment import Environment
 from cyst.api.host.service import AccessLevel
 from cyst.api.logic.access import AuthenticationTokenSecurity, AuthenticationProviderType
 from cyst.api.network.node import Node
 
-from cyst.platform.network.firewall import FirewallImpl
 from cyst.platform.network.elements import ConnectionImpl
 from cyst.platform.network.node import NodeImpl
 from cyst.platform.host.service import ServiceImpl, PassiveServiceImpl, ServiceState
@@ -49,6 +40,7 @@ class Configurator:
         self._sessions: List[SessionConfig] = []
         self._nodes: List[NodeConfig] = []
         self._routers: List[RouterConfig] = []
+        self._switches: List[SwitchConfig] = []
         self._active_services: List[ActiveServiceConfig] = []
         self._passive_services: List[PassiveServiceConfig] = []
         self._firewalls: List[FirewallConfig] = []
@@ -92,11 +84,33 @@ class Configurator:
     def add_object(self, id: str, obj: Any) -> None:
         self._obj_refs[id] = obj
 
+    def _add_traffic_processors(self, node: Node, processors: List[Union[ActiveServiceConfig, FirewallConfig]],
+                                firewall_id: str = "") -> None:
+        """Creates the traffic processors of a node."""
+        for processor_cfg in processors:
+            if isinstance(processor_cfg, ActiveServiceConfig):
+                s = self._platform.configuration.service.create_active_service(processor_cfg.type, processor_cfg.owner,
+                                                                               processor_cfg.name, node,
+                                                                               processor_cfg.access_level,
+                                                                               processor_cfg.configuration,
+                                                                               processor_cfg.id)
+            else:
+                # TODO: Owner/name/access_level not in the config. It should probably be there. Otherwise we have
+                #       to hardcode.
+                s = self._platform.configuration.service.create_active_service("firewall", "root", "firewall", node,
+                                                                               AccessLevel.ELEVATED,
+                                                                               {"default_policy": processor_cfg.default_policy,
+                                                                                "chains": processor_cfg.chains},
+                                                                               firewall_id)  # TODO: Default ID not known
+
+            self._platform.configuration.node.add_traffic_processor(node, s.active_service)
+
     def process_cfg_item(self, item: ConfigItem):
         mapping = {
             ConnectionConfig: self._connections,
             SessionConfig: self._sessions,
             RouterConfig: self._routers,
+            SwitchConfig: self._switches,
             NodeConfig: self._nodes,
             InterfaceConfig: self._interfaces,
             ActiveServiceConfig: self._active_services,
@@ -150,15 +164,10 @@ class Configurator:
         # 1) Authorizations, Data and Exploits
         # 2) Passive Services
         # 3) Interfaces
-        # 4) Nodes and routers
-        # 5) Connections
+        # 4) Nodes, routers and switches
+        # 5) Connections, then what needs the whole topology (addresses behind switches)
 
         # 1) Authorizations, Data and Exploits
-        # for auth in self._authorizations:
-        #    a = self._env.policy.create_authorization(auth.identity, auth.nodes, auth.services, auth.access_level, auth.id)
-        #    self._env.policy.add_authorization(a)
-        #    self._obj_refs[auth.id] = a
-
         # Building authentication and authorization infrastructure
         # Prepare authentication tokens based on the authorizations in access schemes
         for scheme in self._access_schemes:
@@ -316,10 +325,9 @@ class Configurator:
             if isinstance(iface, PortConfig):
                 self._platform.configuration.node.create_port(iface.ip, str(iface.net.netmask), iface.index, iface.id)
             else:
-                # TODO: Missing a setting of a gateway (Really todo?)
                 self._platform.configuration.node.create_interface(iface.ip, str(iface.net.netmask), iface.index, iface.id)
 
-        # 4) Nodes
+        # 4) Nodes, routers and switches
         for node in self._nodes:
             n = self._platform.configuration.node.create_node(node.id)
             for i in node.interfaces:
@@ -340,49 +348,15 @@ class Configurator:
                                                                                service_cfg.id)
                 self._platform.configuration.node.add_service(n, s)
             
-            for processor_cfg in node.traffic_processors:
-                if isinstance(processor_cfg, ActiveServiceConfig):
-                    s = self._platform.configuration.service.create_active_service(processor_cfg.type, processor_cfg.owner,
-                                                                                   processor_cfg.name, n, processor_cfg.access_level,
-                                                                                   processor_cfg.configuration,
-                                                                                   processor_cfg.id)
-                else:
-                    # TODO: Owner/name/access_level not in the config. It should probably be there. Otherwise we have
-                    #       to hardcode.
-                    s = self._platform.configuration.service.create_active_service("firewall", "root",
-                                                                                   "firewall", n, AccessLevel.ELEVATED,
-                                                                                   None,
-                                                                                   node.id + ".firewall_0")  # TODO: This is definitely wrong in the new naming scheme
-
-                    # This is not very pretty. But coding around it would require unnecessary expansion of the API.
-                    if isinstance(s.active_service, FirewallImpl):
-                        impl: FirewallImpl = s.active_service
-
-                        for chain in processor_cfg.chains:
-                            impl.set_default_policy(chain.type, chain.policy)
-                            for rule in chain.rules:
-                                impl.add_rule(chain.type, rule)
-
-                self._platform.configuration.node.add_traffic_processor(n, s.active_service)
+            # TODO: The firewall's ID is definitely wrong in the new naming scheme
+            self._add_traffic_processors(n, node.traffic_processors, node.id + ".firewall_0")
 
             self._platform.configuration.node.set_shell(n, n.services.get(node.shell, None))
 
             self._platform.configuration.network.add_node(n)
 
-        # TODO, HACK: Any source of messages has to be an active service, so that it is registered in the system
-        #             and passed the correct EnvironmentMessaging, i.e., we can't just pass the platform one.
-        #             Therefore, in this case we just create a dummy active service and access the underlying
-        #             environment's messaging. It is unholy, but it will change when the router is turned into
-        #             a correct active service. I don't be rewriting the documentation and network API though,
-        #             that will be a major pain in the ass.
-        dummy_service = self._platform.configuration.service.create_active_service("scripted_actor", "__dummy", "__dummy",
-                                                                                   NodeImpl(str(uuid.uuid4())),
-                                                                                   AccessLevel.LIMITED,
-                                                                                   None, str(uuid.uuid4()))
-        platform_messaging: EnvironmentMessaging = dummy_service.active_service._messaging
-
         for router in self._routers:
-            r = self._platform.configuration.node.create_router(router.id, platform_messaging)
+            r = self._platform.configuration.node.create_router(router.id)
             # TODO: This one complains that it is the List of Interface configs, while, after config processing it is
             #       a list of strings. This should probably be fixed to keep it type-happy.
             for iface_cfg in router.interfaces:
@@ -390,73 +364,38 @@ class Configurator:
                 self._platform.configuration.node.add_interface(r, iface, iface.index)
 
             for route in router.routing_table:
-                route_obj = self._platform.configuration.node.create_route(route.network, route.port, route.metric)
+                route_obj = self._platform.configuration.node.create_route(route.network, route.port, route.metric,
+                                                                           gateway=route.gateway)
                 self._platform.configuration.node.add_route(r, route_obj)
 
-            # TODO: Code duplication... this is one of the things to fix once routers and nodes are combined together
-
-            # HACK: To have a sensible default, we add a permissive firewall that enables forwarding on the router if
-            # there are no traffic processors specified. The implementation is not pretty.
-            have_fw = False
-            for processor_cfg in router.traffic_processors:
-                if isinstance(processor_cfg, FirewallConfig):
-                    have_fw = True
-
-            if not have_fw:
-                fw_id = str(uuid.uuid4())
-                cfg = FirewallConfig(
-                                        default_policy=FirewallPolicy.DENY,
-                                        chains=[
-                                            FirewallChainConfig(
-                                                type=FirewallChainType.FORWARD,
-                                                policy=FirewallPolicy.ALLOW,
-                                                rules=[]
-                                            )
-                                        ]
-                                    )
-                self._refs[fw_id] = cfg
-                router.traffic_processors.append(cfg)
-
-            for processor_cfg in router.traffic_processors:
-                if isinstance(processor_cfg, ActiveServiceConfig):
-                    s = self._platform.configuration.service.create_active_service(processor_cfg.type, processor_cfg.owner,
-                                                                              processor_cfg.name, r, processor_cfg.access_level,
-                                                                              processor_cfg.configuration,
-                                                                              processor_cfg.id)
-                else:
-                    # TODO: Owner/name/access_level not in the config. It should probably be there. Otherwise we have
-                    #       to hardcode.
-                    s = self._platform.configuration.service.create_active_service("firewall", "root",
-                                                                              "firewall", r, AccessLevel.ELEVATED,
-                                                                              {"default_policy": processor_cfg.default_policy}) # TODO: Default ID not known
-
-                    # This is not very pretty. But coding around it would require unnecessary expansion of the API.
-                    if isinstance(s.active_service, FirewallImpl):
-                        impl: FirewallImpl = s.active_service
-
-                        for chain in processor_cfg.chains:
-                            impl.set_default_policy(chain.type, chain.policy)
-                            for rule in chain.rules:
-                                impl.add_rule(chain.type, rule)
-
-                self._platform.configuration.node.add_traffic_processor(r, s.active_service)
+            self._add_traffic_processors(r, router.traffic_processors)
 
             self._platform.configuration.network.add_node(r)
 
+        for switch in self._switches:
+            sw = self._platform.configuration.node.create_switch(switch.id)
+            self._add_traffic_processors(sw, switch.traffic_processors)
+            self._platform.configuration.network.add_node(sw)
+
         # 5) Connections
+        connections = []
         for conn_config in self._connections:
             src: NodeImpl = self._obj_refs[self._refs[conn_config.src_ref].id]
             dst: NodeImpl = self._obj_refs[self._refs[conn_config.dst_ref].id]
 
             conn = self._platform.configuration.network.add_connection(src, dst, conn_config.src_port, conn_config.dst_port)
-            conn = ConnectionImpl.cast_from(conn)
+            connections.append((conn_config, src, dst, ConnectionImpl.cast_from(conn)))
 
-            # Propagate new interfaces back into the configuration
+        # The addresses behind switches are assigned once everything is linked
+        self._platform._network.finalize()
+
+        for conn_config, src, dst, conn in connections:
+            # Propagate new interfaces back into the configuration; a switch's ports aren't configured
             src_config = self._refs[conn_config.src_ref]
             src_port_id = conn.hop.src.port
-            src_iface = src.interfaces[src_port_id]
+            src_iface = src.port(src_port_id)
 
-            if conn_config.src_port == -1:
+            if conn_config.src_port == -1 and not isinstance(src_config, SwitchConfig):
                 if isinstance(src_config, RouterConfig):
                     iface_cfg = PortConfig(ip=src_iface.ip, net=src_iface.net, index=src_port_id)
                 else:
@@ -464,18 +403,13 @@ class Configurator:
 
                 src_config.interfaces.append(iface_cfg)
                 self._refs[iface_cfg.ref] = iface_cfg
-                conn_config.src_port = src_port_id
-
-            # Fix interfaces without explicit index (i.e., taken from a list)
-            # At this point, ..._config contains only references to other objects, so the complaint about type mismatch
-            # is not valid
-            self._refs[src_config.interfaces[src_port_id].ref].index = src_port_id
+            conn_config.src_port = src_port_id
 
             dst_port_id = conn.hop.dst.port
-            dst_iface = dst.interfaces[dst_port_id]
+            dst_iface = dst.port(dst_port_id)
             dst_config = self._refs[conn_config.dst_ref]
 
-            if conn_config.dst_port == -1:
+            if conn_config.dst_port == -1 and not isinstance(dst_config, SwitchConfig):
                 if isinstance(dst_config, RouterConfig):
                     iface_cfg = PortConfig(ip=dst_iface.ip, net=dst_iface.net, index=dst_port_id)
                 else:
@@ -483,17 +417,7 @@ class Configurator:
 
                 dst_config.interfaces.append(iface_cfg.ref)
                 self._refs[iface_cfg.ref] = iface_cfg
-                conn_config.dst_port = dst_port_id
-
-            # Fix interfaces without explicit index (i.e., taken from a list)
-            # At this point, ..._config contains only references to other objects, so the complaint about type mismatch
-            # is not valid
-            # TODO: I am fixing it to just shut it up. I am not currently sure, what is the reason why only id and not
-            #       the config is present here.
-            if isinstance(dst_config.interfaces[dst_port_id], str):
-                self._refs[dst_config.interfaces[dst_port_id]].index = dst_port_id
-            else:
-                self._refs[dst_config.interfaces[dst_port_id].ref].index = dst_port_id
+            conn_config.dst_port = dst_port_id
 
         # Sessions
         for session_cfg in self._sessions:
@@ -503,7 +427,7 @@ class Configurator:
             for waypoint in session_cfg.waypoints:
                 if isinstance(waypoint, str) and waypoint in self._refs:
                     waypoints.append(self._refs[waypoint].id)
-                elif isinstance(waypoint, NodeConfig) or isinstance(waypoint, RouterConfig):
+                elif isinstance(waypoint, (NodeConfig, RouterConfig, SwitchConfig)):
                     waypoints.append(waypoint.id)
                 else:
                     waypoints.append(waypoint)
@@ -524,4 +448,5 @@ class Configurator:
                                                                 parent=None,
                                                                 defer=True,
                                                                 reverse=session_cfg.reverse,
-                                                                id=session_cfg.id)
+                                                                id=session_cfg.id,
+                                                                kind=session_cfg.kind)

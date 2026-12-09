@@ -115,7 +115,7 @@ class PassiveServiceConfig(ConfigItem):
                 provider_type=AuthenticationProviderType.LOCAL,
                 token_type=AuthenticationTokenType.PASSWORD,
                 token_security=AuthenticationTokenSecurity.SEALED,
-                timeout=30
+                timeout=secs(30)
             )
 
             c = PassiveServiceConfig(

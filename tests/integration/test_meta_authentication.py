@@ -8,6 +8,7 @@ from cyst.api.host.service import Service
 from cyst.api.logic.access import AuthenticationProviderType, AuthenticationTokenType, AuthenticationTokenSecurity
 
 from cyst.api.logic.access import AuthenticationToken, Authorization, AuthenticationTarget
+from cyst.api.utils.duration import secs
 from cyst_services.scripted_actor.main import ScriptedActorControl
 
 from cyst.platform.logic.access import AuthenticationTokenImpl
@@ -19,7 +20,7 @@ local_password_auth = AuthenticationProviderConfig(
     provider_type=AuthenticationProviderType.LOCAL,
     token_type=AuthenticationTokenType.PASSWORD,
     token_security=AuthenticationTokenSecurity.SEALED,
-    timeout=30
+    timeout=secs(30)
 )
 
 remote_email_auth = AuthenticationProviderConfig(
@@ -27,7 +28,7 @@ remote_email_auth = AuthenticationProviderConfig(
     token_type=AuthenticationTokenType.PASSWORD,
     token_security=AuthenticationTokenSecurity.SEALED,
     ip=IPAddress("192.168.0.2"),
-    timeout=60
+    timeout=secs(60)
 )
 
 proxy_sso = AuthenticationProviderConfig(
@@ -35,7 +36,7 @@ proxy_sso = AuthenticationProviderConfig(
     token_type=AuthenticationTokenType.PASSWORD,
     token_security=AuthenticationTokenSecurity.SEALED,
     ip=IPAddress("192.168.0.3"),
-    timeout=30
+    timeout=secs(30)
 )
 
 ssh_service = PassiveServiceConfig(

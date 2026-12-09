@@ -30,6 +30,7 @@ from cyst.api.configuration.network.elements import PortConfig, InterfaceConfig,
 from cyst.api.configuration.network.firewall import FirewallChainConfig, FirewallConfig, FirewallPolicy, FirewallChainType
 from cyst.api.configuration.network.network import NetworkConfig
 from cyst.api.configuration.network.router import RouterConfig
+from cyst.api.configuration.network.switch import SwitchConfig
 from cyst.api.configuration.network.node import NodeConfig
 from cyst.api.utils.counter import Counter
 
@@ -72,6 +73,7 @@ class Configurator:
         self._sessions: List[SessionConfig] = []
         self._nodes: List[NodeConfig] = []
         self._routers: List[RouterConfig] = []
+        self._switches: List[SwitchConfig] = []
         self._active_services: List[ActiveServiceConfig] = []
         self._passive_services: List[PassiveServiceConfig] = []
         self._firewalls: List[FirewallConfig] = []
@@ -150,6 +152,13 @@ class Configurator:
         cfg.traffic_processors = traffic_processor_refs
 
         self._routers.append(cfg)
+        self._refs[cfg.ref] = cfg
+        return cfg.ref
+
+    def _process_SwitchConfig(self, cfg: SwitchConfig) -> str:
+        cfg.traffic_processors = [processor if isinstance(processor, str) else self._process_cfg_item(processor)
+                                  for processor in cfg.traffic_processors]
+        self._switches.append(cfg)
         self._refs[cfg.ref] = cfg
         return cfg.ref
 
@@ -528,6 +537,18 @@ class Configurator:
             set_config_parameters(item)
     # --------------------------------------------------------------------------------------------------------------
 
+    def _index_interfaces(self, cfg: Union[NodeConfig, RouterConfig]) -> None:
+        """Gives the interfaces of a node or a router that have no index the lowest free one, in their order."""
+        interfaces = [self._refs[ref] for ref in cfg.interfaces]
+        taken = {interface.index for interface in interfaces if interface.index != -1}
+        free = 0
+        for interface in interfaces:
+            if interface.index == -1:
+                while free in taken:
+                    free += 1
+                interface.index = free
+                taken.add(free)
+
     def preprocess(self,
                    parameters: dict[str, Any],
                   *configs: Union[NetworkConfig, ConnectionConfig, RouterConfig, NodeConfig,
@@ -545,8 +566,15 @@ class Configurator:
         if self._config_parametrization:
             self.combine_config_items_with_parameters(parameters, self._refs.values())
 
+        # Interfaces without an index get the next free one, so that ports are found by their index from now on
+        for cfg in [*self._nodes, *self._routers]:
+            self._index_interfaces(cfg)
+
         # Create interface configurations for connections with one -1 port id
         for connection_cfg in self._connections:
+            # A switch's ports, and the interfaces of nodes linked to it, are the platform's
+            if any(isinstance(self._refs[ref], SwitchConfig) for ref in (connection_cfg.src_ref, connection_cfg.dst_ref)):
+                continue
             if connection_cfg.dst_port == -1 or connection_cfg.src_port == -1:
                 if connection_cfg.dst_port == -1:
                     target_ref = connection_cfg.dst_ref
@@ -560,10 +588,14 @@ class Configurator:
                 target_config = self._refs[target_ref]
                 source_config = self._refs[source_ref]
 
-                new_interface_index = len(target_config.interfaces)
+                new_interface_index = max((self._refs[ref].index for ref in target_config.interfaces), default=-1) + 1
                 new_interface_ref = str(uuid4())
 
-                source_net = self._refs[source_config.interfaces[source_port]].net
+                source_interface = next((self._refs[ref] for ref in source_config.interfaces
+                                         if self._refs[ref].index == source_port), None)
+                if not source_interface:
+                    raise RuntimeError(f"Attempting to connect a nonexistent port {source_port} of {source_config.id}.")
+                source_net = source_interface.net
 
                 # The port is on the leaf, use the first free address from the router
                 if isinstance(target_config, NodeConfig):
@@ -855,7 +887,7 @@ class Configurator:
     def get_configuration(self) -> List[ConfigItem]:
         # Tokens are passed on too, because they can be configured without being stored anywhere in the infrastructure.
         # So are volumes, which can exist without being mounted.
-        top_level = [*self._nodes, *self._routers, *self._connections, *self._exploits, *self._sessions,
+        top_level = [*self._nodes, *self._routers, *self._switches, *self._connections, *self._exploits, *self._sessions,
                      *self._authentication_tokens, *self._volumes]
         result = []
         for item in top_level:

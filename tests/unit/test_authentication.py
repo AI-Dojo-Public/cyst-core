@@ -5,6 +5,7 @@ from cyst.api.environment.environment import Environment
 from cyst.api.logic.access import AuthenticationProvider, AuthenticationToken, Authorization, AuthenticationTarget
 from cyst.api.logic.access import AuthenticationProviderType, AuthenticationTokenType, AuthenticationTokenSecurity
 from cyst.api.network.node import Node
+from cyst.api.utils.duration import secs
 
 from cyst.platform.logic.access import AuthenticationTokenImpl
 
@@ -14,7 +15,7 @@ local_password_auth = AuthenticationProviderConfig \
         provider_type=AuthenticationProviderType.LOCAL,
         token_type=AuthenticationTokenType.PASSWORD,
         token_security=AuthenticationTokenSecurity.SEALED,
-        timeout=30
+        timeout=secs(30)
     )
 
 remote_email_auth = AuthenticationProviderConfig \
@@ -23,7 +24,7 @@ remote_email_auth = AuthenticationProviderConfig \
         token_type=AuthenticationTokenType.PASSWORD,
         token_security=AuthenticationTokenSecurity.SEALED,
         ip=IPAddress("192.168.0.2"),
-        timeout=60
+        timeout=secs(60)
     )
 
 proxy_sso = AuthenticationProviderConfig \
@@ -32,7 +33,7 @@ proxy_sso = AuthenticationProviderConfig \
         token_type=AuthenticationTokenType.PASSWORD,
         token_security=AuthenticationTokenSecurity.SEALED,
         ip=IPAddress("192.168.0.3"),
-        timeout=30
+        timeout=secs(30)
     )
 
 # authentication_providers = [local_password_auth, remote_email_auth, proxy_sso]

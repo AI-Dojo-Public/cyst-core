@@ -9,7 +9,6 @@ from cyst.api.environment.physical import PhysicalAccess, PhysicalLocation, Phys
 from cyst.api.network.node import Node
 from cyst.api.utils.duration import Duration
 from cyst.core.environment.physical import PhysicalAccessImpl, PhysicalConnectionImpl, PhysicalLocationImpl
-from cyst.platform.network.router import Router
 
 
 class PhysicalConfigurationImpl(PhysicalConfiguration):
@@ -132,15 +131,12 @@ class PhysicalConfigurationImpl(PhysicalConfiguration):
         if asset not in self._locations[origin].assets:
             return False, "", "Asset not in origin location"
 
+        # A router is a node too
         try:
             self.env.configuration.general.get_object_by_id(asset, Node)
             asset_type = "Node"
         except KeyError or AttributeError:
-            try:
-                self.env.configuration.general.get_object_by_id(asset, Router)
-                asset_type = "Router"
-            except KeyError or AttributeError:
-                asset_type = "User"
+            asset_type = "User"
 
         # TODO determine if the asset is user by asking user manager, instead of this try-except block
         if asset_type == "User":

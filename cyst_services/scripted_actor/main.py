@@ -2,7 +2,7 @@ import inspect
 import logging
 
 from abc import ABC, abstractmethod
-from typing import List, Tuple, Optional, Dict, Any, Union, Callable, Awaitable
+from typing import List, Optional, Dict, Any, Union, Callable, Awaitable
 
 from cyst.api.logic.action import Action
 from cyst.api.logic.access import Authorization, AuthenticationToken
@@ -47,15 +47,15 @@ class ScriptedActorControl(ABC):
         pass
 
     @abstractmethod
-    def set_request_callback(self, fn: Callable[[EnvironmentMessaging, EnvironmentResources, Message], Tuple[bool, int]]):
+    def set_request_callback(self, fn: Callable[[EnvironmentMessaging, EnvironmentResources, Message], None]):
         pass
 
     @abstractmethod
-    def set_response_callback(self, fn: Callable[[EnvironmentMessaging, EnvironmentResources, Message], Tuple[bool, int]]):
+    def set_response_callback(self, fn: Callable[[EnvironmentMessaging, EnvironmentResources, Message], None]):
         pass
 
     @abstractmethod
-    def set_message_callback(self, message_type: MessageType, fn: Callable[[EnvironmentMessaging, EnvironmentResources, Message], Tuple[bool, int]]):
+    def set_message_callback(self, message_type: MessageType, fn: Callable[[EnvironmentMessaging, EnvironmentResources, Message], None]):
         pass
 
 
@@ -103,7 +103,7 @@ class ScriptedActor(ActiveService, ScriptedActorControl):
         self._messaging.send_message(request)
         return request
 
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
+    async def process_message(self, message: Message) -> None:
         self._last_message_type = message.type
 
         type_map = {
@@ -123,9 +123,7 @@ class ScriptedActor(ActiveService, ScriptedActorControl):
             self._responses.append(message)
 
         if message.type in self._callbacks:
-            return self._callbacks[message.type](self._messaging, self._resources, message)
-
-        return True, 1
+            self._callbacks[message.type](self._messaging, self._resources, message)
 
     def get_last_message_type(self) -> Optional[MessageType]:
         return self._last_message_type
@@ -144,13 +142,13 @@ class ScriptedActor(ActiveService, ScriptedActorControl):
             return self._responses[-1]
         return self._responses[:-count-1:-1]
 
-    def set_request_callback(self, fn: Callable[[EnvironmentMessaging, EnvironmentResources, Message], Tuple[bool, int]]):
+    def set_request_callback(self, fn: Callable[[EnvironmentMessaging, EnvironmentResources, Message], None]):
         self._callbacks[MessageType.REQUEST] = fn
 
-    def set_response_callback(self, fn: Callable[[EnvironmentMessaging, EnvironmentResources, Message], Tuple[bool, int]]):
+    def set_response_callback(self, fn: Callable[[EnvironmentMessaging, EnvironmentResources, Message], None]):
         self._callbacks[MessageType.RESPONSE] = fn
 
-    def set_message_callback(self, message_type: MessageType, fn: Callable[[EnvironmentMessaging, EnvironmentResources, Message], Tuple[bool, int]]):
+    def set_message_callback(self, message_type: MessageType, fn: Callable[[EnvironmentMessaging, EnvironmentResources, Message], None]):
         self._callbacks[message_type] = fn
 
     def set_run_callback(self, fn: Callable[[EnvironmentMessaging, EnvironmentResources], Awaitable[Any]]):

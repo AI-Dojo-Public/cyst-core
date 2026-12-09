@@ -47,6 +47,7 @@ from cyst.api.host.service import Service
 from cyst.api.logic.metadata import Metadata, MetadataExtensionDescription, ExtensionInfo, Visibility, Inheritance, \
     FlowMetadata
 from cyst.api.network.firewall import FirewallPolicy, FirewallChainType
+from cyst.api.utils.duration import secs
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
 
@@ -620,12 +621,11 @@ class MessageLifecycleTest(EnvironmentTestCase):
     def test_0005_timeout_carries_metadata(self):
         received: List[Message] = []
 
-        def on_timeout(message: Message) -> Tuple[bool, int]:
+        def on_timeout(message: Message) -> None:
             received.append(message)
-            return True, 0
 
         async def run(messaging: EnvironmentMessaging, resources: EnvironmentResources) -> None:
-            resources.clock.timeout(on_timeout, 1)
+            resources.clock.timeout(on_timeout, secs(1))
 
         self._attacker.set_run_callback(run)
         self._env.control.run()

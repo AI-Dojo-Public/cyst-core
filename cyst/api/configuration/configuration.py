@@ -62,7 +62,7 @@ class ConfigItem:
                 provider_type=AuthenticationProviderType.LOCAL,
                 token_type=AuthenticationTokenType.PASSWORD,
                 token_security=AuthenticationTokenSecurity.SEALED,
-                timeout=30
+                timeout=secs(30)
             )
 
             ssh_provider = local_password_auth(name="openssh_local_pwd_auth")

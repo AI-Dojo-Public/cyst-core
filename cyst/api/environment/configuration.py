@@ -7,7 +7,6 @@ from netaddr import IPAddress, IPNetwork
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration import ServiceParameter
-from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.message import Message
 from cyst.api.environment.physical import PhysicalAccess, PhysicalLocation, PhysicalConnection
 from cyst.api.host.service import Service, PassiveService, ActiveService
@@ -17,8 +16,8 @@ from cyst.api.logic.access import Authorization, AccessLevel, AuthenticationToke
 from cyst.api.logic.data import Data, DataAccess, Mount, Volume
 from cyst.api.logic.exploit import VulnerableService, ExploitCategory, ExploitLocality, ExploitParameter, ExploitParameterType, Exploit
 from cyst.api.network.elements import Connection, Interface, Route
-from cyst.api.network.firewall import FirewallRule, FirewallPolicy
-from cyst.api.network.session import Session
+from cyst.api.network.firewall import FirewallChainType, FirewallRule, FirewallPolicy
+from cyst.api.network.session import Session, SessionKind
 from cyst.api.network.node import Node
 from cyst.api.utils.duration import Duration
 
@@ -48,7 +47,7 @@ class EnvironmentConfiguration(ABC):
     @abstractmethod
     def node(self) -> 'NodeConfiguration':
         """
-        Node configuration enables creation and manipulation with nodes and routers.
+        Node configuration enables creation and manipulation with nodes, including routers and switches.
 
         :rtype: NodeConfiguration
         """
@@ -206,7 +205,7 @@ class GeneralConfiguration(ABC):
 
 class NodeConfiguration(ABC):
     """
-    Node configuration enables creation and manipulation with nodes and routers.
+    Node configuration enables creation and manipulation with nodes, including routers and switches.
     """
     @abstractmethod
     def create_node(self, id: str, ip: Union[str, IPAddress] = "", mask: str = "", shell: Service = None) -> Node:
@@ -234,19 +233,30 @@ class NodeConfiguration(ABC):
         """
 
     @abstractmethod
-    def create_router(self, id: str, messaging: EnvironmentMessaging) -> Node:
+    def create_router(self, id: str) -> Node:
         """
-        Create a router within simulation. The router is a special type of node, which enables message forwarding and
-        network partitioning.
+        Create a router within simulation: a node with the routing processor, which forwards the traffic passing
+        through it between networks, by the networks of its ports and its routes (see :func:`add_route`). A router is
+        the gateway of the hosts linked to it. Without a firewall, it lets all traffic pass.
 
         :param id: A unique identification of the node within simulation.  Setting a duplicate ID would result in
             an exception.
         :type id: str
 
-        :param messaging: A reference to EnvironmentMessaging
-        :type messaging: EnvironmentMessaging
-
         :return: An instance of a router in the simulation.
+        """
+
+    @abstractmethod
+    def create_switch(self, id: str) -> Node:
+        """
+        Create a switch within simulation: a node that links the nodes of one network into a switched segment. Its
+        ports have no addresses; they are created as the switch is connected (see :class:`cyst.api.configuration.network.switch.SwitchConfig`).
+
+        :param id: A unique identification of the node within simulation.  Setting a duplicate ID would result in
+            an exception.
+        :type id: str
+
+        :return: An instance of a switch in the simulation.
         """
 
     @abstractmethod
@@ -299,7 +309,8 @@ class NodeConfiguration(ABC):
         """
 
     @abstractmethod
-    def create_route(self, net: IPNetwork, port: int, metric: int, id: str = "") -> Route:
+    def create_route(self, net: IPNetwork, port: int, metric: int, id: str = "",
+                     gateway: Optional[IPAddress] = None) -> Route:
         """
         Create a route, which determines through which port messages directed to particular network get sent.
 
@@ -317,6 +328,10 @@ class NodeConfiguration(ABC):
         :param id: A unique identification of the route within the simulation. If no value is provided, the system
                    will generate a unique one.
         :type id: str
+
+        :param gateway: The address of the next router on the port's link. Needed only if the port leads to a switched
+            segment with more than one other router.
+        :type gateway: Optional[IPAddress]
 
         :return: A route to be used in router.
         """
@@ -403,13 +418,13 @@ class NodeConfiguration(ABC):
     @abstractmethod
     def add_traffic_processor(self, node: Node, processor: ActiveService) -> None:
         """
-        Add a service to a traffic processor queue. Traffic processors process messages incoming into a node before any
-        evaluation takes place. There can be multiple traffic processors on one node and their order depends on the
-        order of add_traffic_processor calls. The first one added, processes the traffic first, and so on...
+        Add a service to a traffic processor queue. Traffic processors see the messages coming to the node, leaving
+        it, and passing through it (see :class:`cyst.api.network.traffic.TrafficProcessor`). There can be multiple
+        traffic processors on one node and their order depends on the order of add_traffic_processor calls. The first
+        one added, processes the traffic first, and so on...
 
-        Any active service can be set as a traffic processor. Traffic processors are free to change the contents of
-        messages and unless they return False from their process_message() function that message is passed to next
-        processors or to the node.
+        Only a TrafficProcessor can be added. A processor that forwards must be a
+        :class:`cyst.api.network.traffic.ForwardingProcessor`, and a node can't both switch and forward.
 
         :param node: An instance of the node where traffic processor should be added.
         :type node: Node
@@ -417,76 +432,74 @@ class NodeConfiguration(ABC):
         :param processor: An instance of an active service which will act as a traffic processor.
         :type processor: ActiveService
 
+        :raises RuntimeError: If the processor can't be added to the node.
+
         :return: None
         """
 
     @abstractmethod
     def add_route(self, node: Node, *route: Route) -> None:
         """
-        Add a network route to a router.
+        Add static routes to a node that routes, i.e., has the routing processor, as a router does. The networks of
+        the node's ports are routed without them.
 
-        :param node: An instance of the router. Although the type is set as a Node here, this function can only be
-            called on routers. Trying to assign a route to an ordinary node would do nothing.
+        :param node: The node to add the routes to.
         :type node: Node
 
-        :param route: On or more network routes to add.
+        :param route: One or more network routes to add.
         :type route: Route
 
-        :return: None
-        """
-
-    @abstractmethod
-    def add_routing_rule(self, node: Node, rule: FirewallRule) -> None:
-        """
-        Adds a rule for source-destination routing. This effectively bypasses the routing rules and enables custom
-        port forwarding.
-
-        TODO
-            This is only temporary - first, it is leaking implementation detail to outside and second, it is
-            completely stupid, as router should be a designated active service and should provide configuration
-            interface.
-
-        :param node: An instance of a router. Although the type is set as a Node here, this function can only be
-            called on routers. Trying to add a routing rule to an ordinary node would do nothing.
-        :type node: Node
-
-        :param rule: A firewall rule, which coincidentally has all the necessary ingredients for implementation of
-            source-destination routing. See the TODO on why this is a stupid idea.
-        :type rule: FirewallRule
-
-        :return: None
-        """
-
-    @abstractmethod
-    def set_routing_policy(self, node: Node, policy: FirewallPolicy) -> None:
-        """
-        Sets a default routing policy for source-destination routing.
-
-        The same comment regarding the stupidity of this interface applies as an function add_routing_rule().
-
-        :param node: An instance of a router. Although the type is set as a Node here, this function can only be
-            called on routers. Trying to assign a routing policy to an ordinary node would do nothing.
-
-        :param policy: A firewall policy, which coincidentally has all the necessary ingredients for implementation of
-            source-destination routing policy. See the add_routing_rule() on why this is a stupid idea.
-        :type policy: FirewallPolicy
-
-        :return: None
+        :raises RuntimeError: If the node doesn't route, or a route without a gateway leads to a switched segment with
+            more than one other router.
         """
 
     @abstractmethod
     def list_routes(self, node: Node) -> List[Route]:
         """
-        List all the routes currently set at a router.
+        List the static routes of a node that routes, in the order they are tried.
 
-        TODO
-            This will be changed in the future, after router is implemented as an active service with its own interface.
-
-        :param node: The router to get routes from. Although the type is set as a Node here, this function can only be
-            called on routers. Trying to list routes from an ordinary node would do nothing.
+        :param node: The node to get the routes from.
         :type node: Node
 
         :return: A list of routes.
+
+        :raises RuntimeError: If the node doesn't route.
+        """
+
+    @abstractmethod
+    def add_firewall_rule(self, node: Node, chain: FirewallChainType, rule: FirewallRule) -> None:
+        """
+        Add a rule to a chain of a node's firewall. Which traffic each chain evaluates is described at
+        :class:`cyst.api.network.firewall.Firewall`; for a router, the FORWARD chain decides the traffic it forwards.
+
+        :param node: The node whose firewall gets the rule.
+        :type node: Node
+
+        :param chain: The chain to add the rule to.
+        :type chain: FirewallChainType
+
+        :param rule: The rule.
+        :type rule: FirewallRule
+
+        :raises RuntimeError: If the node doesn't have a firewall.
+        """
+
+    @abstractmethod
+    def set_firewall_policy(self, node: Node, chain: FirewallChainType, policy: FirewallPolicy) -> None:
+        """
+        Set the default policy of a chain of a node's firewall: what happens to traffic that no rule of the chain
+        matches.
+
+        :param node: The node whose firewall gets the policy.
+        :type node: Node
+
+        :param chain: The chain to set the policy of.
+        :type chain: FirewallChainType
+
+        :param policy: The policy.
+        :type policy: FirewallPolicy
+
+        :raises RuntimeError: If the node doesn't have a firewall.
         """
 
 
@@ -852,7 +865,8 @@ class NetworkConfiguration(ABC):
     @abstractmethod
     def create_session(self, owner: str, waypoints: List[Union[str, Node]], src_service: Optional[str] = None,
                        dst_service: Optional[str] = None, parent: Optional[Session] = None, defer: bool = False,
-                       reverse: bool = False, id: Optional[str] = None) -> Optional[Session]:
+                       reverse: bool = False, id: Optional[str] = None,
+                       kind: SessionKind = SessionKind.PROXY) -> Optional[Session]:
         """
         Creates a fixed session in the simulated infrastructure. This session ignores the routing limitations imposed
         by router configuration. However, the creation mechanism checks if there exists a connection between each of
@@ -889,7 +903,24 @@ class NetworkConfiguration(ABC):
         :param id: An explicit ID of the session. If none is provided, it is autogenerated.
         :type id: str
 
+        :param kind: What kind of tunnel the session is: whether its end forwards messages as itself (a proxy), or
+            routes them on (a VPN).
+        :type kind: SessionKind
+
         :return: An instance of a created session (unless deferred, than it always return null)
+        """
+
+    @abstractmethod
+    def close_session(self, session: Session) -> None:
+        """
+        Closes a session, and with it every session running inside it, e.g., when an administrator kills a connection or
+        revokes a VPN peer. Unlike closing through messaging, which only the services at the session's ends can do, the
+        environment can close any session.
+
+        :param session: The session to close.
+        :type session: Session
+
+        :return: None
         """
 
     @abstractmethod
@@ -909,7 +940,8 @@ class NetworkConfiguration(ABC):
         """
 
     @abstractmethod
-    def create_session_from_message(self, message: Message, reverse_direction: bool = False) -> Session:
+    def create_session_from_message(self, message: Message, reverse_direction: bool = False,
+                                    kind: SessionKind = SessionKind.PROXY) -> Session:
         """
         Establishes a new session from the path the message travelled. This function is mostly used by behavioral models
         to create new sessions in response to messages coming from attackers.
@@ -918,6 +950,9 @@ class NetworkConfiguration(ABC):
         :type message: Message
         :param reverse_direction: Whether the direction of the shell is reversed or not.
         :type reverse_direction: bool
+        :param kind: What kind of tunnel the session is: whether its end forwards messages as itself (a proxy), or
+            routes them on (a VPN).
+        :type kind: SessionKind
 
         :return: A new session.
         """
@@ -1077,7 +1112,8 @@ class AccessConfiguration(ABC):
     @abstractmethod
     def create_authentication_provider(self, provider_type: AuthenticationProviderType,
                                        token_type: AuthenticationTokenType, security: AuthenticationTokenSecurity,
-                                       ip: Optional[IPAddress], timeout: int, id: str = "") -> AuthenticationProvider:
+                                       ip: Optional[IPAddress], timeout: Duration,
+                                       id: str = "") -> AuthenticationProvider:
         """
         Authentication provider represents an authentication mechanism that can be employed in services via the access
         scheme mechanism.
@@ -1095,9 +1131,9 @@ class AccessConfiguration(ABC):
             address where this provider can be accessed.
         :type ip: Optional[IPAddress]
 
-        :param timeout: A number of simulated time units that can elapse from the initiation of authentication exchange
+        :param timeout: How long, in the platform's time, an authentication exchange can take from its initiation
             before the attempt is discarded as unsuccessful.
-        :type timeout: int
+        :type timeout: Duration
 
         :param id: A unique identification of the provider within the simulation. If no value is provided, the system
                    will generate a unique one.
@@ -1295,7 +1331,7 @@ class AccessConfiguration(ABC):
     @abstractmethod
     def disable_authentication_token(self, provider: AuthenticationProvider, token: AuthenticationToken, time: int) -> None:
         """
-        Disables given token until given simulation time.
+        Disables given token until given time of the platform.
 
         :param provider: An authentication provider that contains token to be disabled.
         :type provider: AuthenticationProvider
@@ -1303,7 +1339,7 @@ class AccessConfiguration(ABC):
         :param token: An authentication token to be disabled.
         :type token: AuthenticationToken
 
-        :param time: Simulation time
+        :param time: A time of the platform.
         :type time: int
 
         :return: None

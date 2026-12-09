@@ -12,6 +12,7 @@ from cyst.api.logic.access import AuthenticationToken, Authorization, Authentica
     AuthenticationProvider, AccessLevel, AuthenticationTokenType, AuthenticationTokenSecurity, \
     AuthenticationProviderType
 from cyst.api.network.node import Node
+from cyst.api.utils.duration import Duration
 
 from cyst.platform.host.service import PassiveServiceImpl
 from cyst.platform.logic.access import AuthenticationTokenImpl, AuthenticationProviderImpl, AccessSchemeImpl, \
@@ -28,7 +29,7 @@ class AccessConfigurationImpl(AccessConfiguration):
 
     def create_authentication_provider(self, provider_type: AuthenticationProviderType,
                                        token_type: AuthenticationTokenType, security: AuthenticationTokenSecurity,
-                                       ip: Optional[IPAddress], timeout: int, id: str = "") -> AuthenticationProvider:
+                                       ip: Optional[IPAddress], timeout: Duration, id: str = "") -> AuthenticationProvider:
         return _create_authentication_provider(self._platform, provider_type, token_type, security, ip, timeout, id)
 
     def create_authentication_token(self, type: AuthenticationTokenType, security: AuthenticationTokenSecurity,
@@ -148,7 +149,7 @@ class AccessConfigurationImpl(AccessConfiguration):
 # Access configuration
 def _create_authentication_provider(self: CYSTPlatform, provider_type: AuthenticationProviderType,
                                    token_type: AuthenticationTokenType, security: AuthenticationTokenSecurity,
-                                   ip: Optional[IPAddress], timeout: int, id: str = "") -> AuthenticationProvider:
+                                   ip: Optional[IPAddress], timeout: Duration, id: str = "") -> AuthenticationProvider:
     if not id:
         id = str(uuid.uuid4())
     a = AuthenticationProviderImpl(provider_type, token_type, security, ip, timeout, id)

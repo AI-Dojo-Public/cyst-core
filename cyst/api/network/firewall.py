@@ -43,12 +43,13 @@ class FirewallRule:
 class FirewallChainType(Enum):
     """
     A firewall chain represents a set of rules that are applied to a network traffic. The type depends on the direction
-    of the traffic.
+    of the traffic, i.e., on where it is relative to the firewall's node (see
+    :class:`cyst.api.network.traffic.TrafficPoint`).
 
     Possible values:
-        :INPUT: The traffic originates at the same node as the firewall.
-        :OUTPUT: The traffic is destined to the same node as the firewall.
-        :FORWARD: The traffic is passing through the same node as the firewall.
+        :INPUT: The traffic is destined to the firewall's node (it is incoming there).
+        :OUTPUT: The traffic originates at the firewall's node (it is outgoing from there).
+        :FORWARD: The traffic is passing through the firewall's node.
     """
     INPUT = 0,
     OUTPUT = 1,
@@ -59,6 +60,16 @@ class Firewall(ABC):
     """
     Firewall is represented as a collection of chains, with a default policy that is applied, unless specified
     otherwise.
+
+    As a traffic processor, a firewall evaluates the requests at its node by the chain of where they are: INPUT for
+    those addressed to the node, OUTPUT for those the node sends, FORWARD for those passing through it. A request is
+    evaluated as it is on the wire at the node, with the rewrites of the traffic processors before the firewall. A
+    denied request is dropped.
+
+    The firewall is stateful: responses aren't evaluated, as the response to a request that was let through is always
+    let back. Neither are messages travelling in a session, which is established regardless of firewalls on its way.
+    Until switches are modelled, a request passing a router between two hosts of one network doesn't meet the FORWARD
+    chain: the router switches it.
     """
     @abstractmethod
     def list_rules(self, chain: Optional[FirewallChainType] = None) -> List[Tuple[FirewallChainType, FirewallPolicy,
@@ -70,24 +81,6 @@ class Firewall(ABC):
         :type chain: Optional[FirewallChainType]
 
         :return: A collection of rules with associated chain and the default policy.
-        """
-
-    @abstractmethod
-    def add_local_ip(self, ip: IPAddress) -> None:
-        """
-        Add an IP address that is considered local for the purpose of determining the chain of processed traffic.
-
-        :param ip: The IP address to add.
-        :type ip: IPAddress
-        """
-
-    @abstractmethod
-    def remove_local_ip(self, ip: IPAddress) -> None:
-        """
-        Remove an IP address that is considered local for the purpose of determining the chain of processed traffic.
-
-        :param ip: The IP address to remove.
-        :type ip: IPAddress
         """
 
     @abstractmethod
@@ -138,9 +131,14 @@ class Firewall(ABC):
         """
 
     @abstractmethod
-    def evaluate(self, src_ip: IPAddress, dst_ip: IPAddress, dst_service: str) -> Tuple[bool, int]:
+    def evaluate(self, chain: FirewallChainType, src_ip: IPAddress, dst_ip: IPAddress,
+                 dst_service: str) -> bool:
         """
-        Evaluates, whether a traffic with given source and destination will pass through or not, according to the rules.
+        Evaluates, whether a traffic with given source and destination will pass through or not, according to the rules
+        of the chain.
+
+        :param chain: The chain to evaluate the traffic by.
+        :type chain: FirewallChainType
 
         :param src_ip: The source IP of the traffic.
         :type src_ip: IPAddress
@@ -151,5 +149,5 @@ class Firewall(ABC):
         :param dst_service: The destination service of the traffic.
         :type dst_service: str
 
-        :return: A tuple indicating if the traffic should pass and how long the processing took.
+        :return: True if the traffic passes, False otherwise.
         """

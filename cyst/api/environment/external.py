@@ -5,6 +5,7 @@ from urllib.parse import ParseResult
 
 
 from cyst.api.host.service import ActiveService
+from cyst.api.utils.duration import Duration, secs
 
 class ResourcePersistence(Enum):
     """
@@ -186,7 +187,7 @@ class ExternalResources(ABC):
         """
 
     @abstractmethod
-    async def send_async(self, resource: Union[str, Resource], data: str, params: Optional[dict[str, str]] = None, timeout: float = 0.0) -> int:
+    async def send_async(self, resource: Union[str, Resource], data: str, params: Optional[dict[str, str]] = None, timeout: Duration = secs(0)) -> int:
         """
         Asynchronously send data to a resource. This function is intended to be used by behavioral models and platforms.
         The agents currently must use the synchronous option.
@@ -204,17 +205,17 @@ class ExternalResources(ABC):
         :type params: Optional[dict[str, str]]
 
         :param timeout: A maximum time given for the operation to finish. The semantic differs for simulated and
-            emulated environments. For simulated ones, the timeout represents the actual length in virtual time units,
+            emulated environments. For simulated ones, the timeout represents the actual length in the platform's time,
             whereas for emulated ones, the timeout is the maximum time to finish. That is, simulated send will always
-            take timeout number of time units, and emulated will take up-to timeout time units.
-        :type timeout: float
+            take the timeout, and emulated will take up to the timeout.
+        :type timeout: Duration
 
         :return: The number of bytes written. However, the sending operation is expected to write all of its contents.
             In case of some error an exception should be thrown.
         """
 
     @abstractmethod
-    def send(self, resource: Union[str, Resource], data: str, params: Optional[dict[str, str]] = None, timeout: float = 0.0, callback_service: Optional[ActiveService] = None) -> None:
+    def send(self, resource: Union[str, Resource], data: str, params: Optional[dict[str, str]] = None, timeout: Duration = secs(0), callback_service: Optional[ActiveService] = None) -> None:
         """
         Synchronously send data to a resource. This function is expected to be used by agents, but it can be with a
         bit of over-engineering used by behavioral models and platforms as well. The main difference is that the
@@ -233,10 +234,10 @@ class ExternalResources(ABC):
         :type params: Optional[dict[str, str]]
 
         :param timeout: A maximum time given for the operation to finish. The semantic differs for simulated and
-            emulated environments. For simulated ones, the timeout represents the actual length in virtual time units,
+            emulated environments. For simulated ones, the timeout represents the actual length in the platform's time,
             whereas for emulated ones, the timeout is the maximum time to finish. That is, simulated send will always
-            take timeout number of time units, and emulated will take up-to timeout time units.
-        :type timeout: float
+            take the timeout, and emulated will take up to the timeout.
+        :type timeout: Duration
 
         :param callback_service: A reference to an active service that will receive the result of the call within
             a resource message.
@@ -247,7 +248,7 @@ class ExternalResources(ABC):
         """
 
     @abstractmethod
-    async def fetch_async(self, resource: Union[str, Resource], params: Optional[dict[str, str]] = None, timeout: float = 0.0) -> Optional[str]:
+    async def fetch_async(self, resource: Union[str, Resource], params: Optional[dict[str, str]] = None, timeout: Duration = secs(0)) -> Optional[str]:
         """
         Asynchronously reads data from a resource. This function is intended to be used by behavioral models and
         platforms. The agents currently must use the synchronous option.
@@ -260,17 +261,17 @@ class ExternalResources(ABC):
         :type params: Optional[dict[str, str]]
 
         :param timeout: A maximum time given for the operation to finish. The semantic differs for simulated and
-            emulated environments. For simulated ones, the timeout represents the actual length in virtual time units,
+            emulated environments. For simulated ones, the timeout represents the actual length in the platform's time,
             whereas for emulated ones, the timeout is the maximum time to finish. That is, simulated send will always
-            take timeout number of time units, and emulated will take up-to timeout time units.
-        :type timeout: float
+            take the timeout, and emulated will take up to the timeout.
+        :type timeout: Duration
 
         :return: The data read from the resource. It may return none and still be correct, such as the HEAD HTML
             request.
         """
 
     @abstractmethod
-    def fetch(self, resource: Union[str, Resource], params: Optional[dict[str, str]] = None, timeout: float = 0.0, callback_service: Optional[ActiveService] = None) -> None:
+    def fetch(self, resource: Union[str, Resource], params: Optional[dict[str, str]] = None, timeout: Duration = secs(0), callback_service: Optional[ActiveService] = None) -> None:
         """
         Synchronously reads data from a resource. This function is expected to be used by agents, but it can be with a
         bit of over-engineering used by behavioral models and platforms as well. The main difference is that the
@@ -284,10 +285,10 @@ class ExternalResources(ABC):
         :type params: Optional[dict[str, str]]
 
         :param timeout: A maximum time given for the operation to finish. The semantic differs for simulated and
-            emulated environments. For simulated ones, the timeout represents the actual length in virtual time units,
+            emulated environments. For simulated ones, the timeout represents the actual length in the platform's time,
             whereas for emulated ones, the timeout is the maximum time to finish. That is, simulated send will always
-            take timeout number of time units, and emulated will take up-to timeout time units.
-        :type timeout: float
+            take the timeout, and emulated will take up to the timeout.
+        :type timeout: Duration
 
         :param callback_service: A reference to an active service that will receive the result of the call within
             a resource message.

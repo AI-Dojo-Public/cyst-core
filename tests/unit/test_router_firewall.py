@@ -1,12 +1,14 @@
 """
-The router's firewall and the source address of messages.
+The firewall: its chains, and the source address of messages at a router.
+
+- a firewall evaluates requests by the chain of where they are: INPUT at their destination, OUTPUT at their sender,
+  FORWARD on the way; responses get back,
 
 - the router's firewall evaluates the source address of the message as it is on the wire, i.e., `message.src_ip`,
   including a rewrite by a traffic processor, not the address of the message's first hop,
 - traffic within one subnet passes the router without the firewall; between subnets, the firewall decides,
-- on the wire, a message forwarded at the end of a session leaves from the address of the session end's outgoing
-  interface, as from a pivot, and the router's firewall evaluates that address. The receiver still sees the session's
-  originator as the source; changing that is part of the message-handling cleanup.
+- a message forwarded at the end of a (proxy) session leaves from the address of the session end's outgoing interface,
+  as from a pivot: the router's firewall evaluates that address, and the receiver sees it as the source.
 """
 import unittest
 from typing import Any, Dict, List, Optional, Tuple
@@ -23,6 +25,7 @@ from cyst.api.host.service import ActiveServiceDescription, Service
 from cyst.api.network.firewall import FirewallRule, FirewallPolicy, FirewallChainType
 from cyst.api.network.session import Session
 from cyst.api.network.traffic import TrafficProcessor, TrafficControl, TrafficPoint, TrafficOperation
+from cyst.api.utils.duration import Duration, secs
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
 
@@ -48,16 +51,16 @@ class SourceNat(TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
-        return True, 0
+    async def process_message(self, message: Message) -> None:
+        pass
 
-    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, float]:
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         if isinstance(message, Request) and control.point == TrafficPoint.OUTGOING:
             self._connections[message.id] = message.src_ip
             control.rewrite(src_ip=self._address)
         elif isinstance(message, Response) and message.id in self._connections:
             control.rewrite(dst_ip=self._connections.pop(message.id))
-        return True, 0
+        return True, secs(0)
 
 
 class SourceProbe(TrafficProcessor):
@@ -69,13 +72,13 @@ class SourceProbe(TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
-        return True, 0
+    async def process_message(self, message: Message) -> None:
+        pass
 
-    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, float]:
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         if isinstance(message, Request) and control.point == TrafficPoint.INCOMING:
             self.sources.append(message.src_ip)
-        return True, 0
+        return True, secs(0)
 
 
 TEST_SERVICES = [
@@ -101,11 +104,14 @@ def allow(src: str, dst: str) -> FirewallRule:
     return FirewallRule(IPNetwork(src), IPNetwork(dst), "*", FirewallPolicy.ALLOW)
 
 
-def create_configuration(rules: List[FirewallRule], client_nat: bool = False) -> List:
+def create_configuration(rules: List[FirewallRule], client_nat: bool = False,
+                         firewalls: Optional[Dict[str, FirewallConfig]] = None, router_input: bool = False) -> List:
     """
     A client, its neighbour in the same subnet, a pivot, and a server, each in its own port of one router, whose
-    firewall denies forwarding unless a rule allows it.
+    firewall denies forwarding unless a rule allows it, and denies traffic to or from the router unless `router_input`.
+    A node in `firewalls` has the firewall as its first traffic processor.
     """
+    firewalls = firewalls or {}
     attacker = ActiveServiceConfig(type="scripted_actor", name="attacker", owner="attacker",
                                    access_level=AccessLevel.LIMITED, id="client.attacker")
     nat = [ActiveServiceConfig(type="test_source_nat", name="nat", owner="root", access_level=AccessLevel.ELEVATED,
@@ -113,10 +119,17 @@ def create_configuration(rules: List[FirewallRule], client_nat: bool = False) ->
     probe = ActiveServiceConfig(type="test_source_probe", name="probe", owner="root",
                                 access_level=AccessLevel.ELEVATED, id="server.probe")
 
-    client = node("client", CLIENT_IP, "10.0.0.0/24", active=[attacker], processors=nat)
+    def first(id: str) -> List:
+        return [firewalls[id]] if id in firewalls else []
+
+    client = node("client", CLIENT_IP, "10.0.0.0/24", active=[attacker], processors=first("client") + nat)
     neighbour = node("neighbour", NEIGHBOUR_IP, "10.0.0.0/24", passive=[service("web")])
     pivot = node("pivot", PIVOT_IP, "10.0.1.0/24", passive=[service("ssh")])
-    server = node("server", SERVER_IP, "10.0.2.0/24", passive=[service("web")], processors=[probe])
+    server = node("server", SERVER_IP, "10.0.2.0/24", passive=[service("web")], processors=first("server") + [probe])
+
+    chains = [FirewallChainConfig(type=FirewallChainType.FORWARD, policy=FirewallPolicy.DENY, rules=rules)]
+    if router_input:
+        chains.append(FirewallChainConfig(type=FirewallChainType.INPUT, policy=FirewallPolicy.ALLOW, rules=[]))
 
     router = RouterConfig(
         interfaces=[
@@ -125,10 +138,7 @@ def create_configuration(rules: List[FirewallRule], client_nat: bool = False) ->
             InterfaceConfig(IPAddress("10.0.1.1"), IPNetwork("10.0.1.0/24"), index=2),
             InterfaceConfig(IPAddress("10.0.2.1"), IPNetwork("10.0.2.0/24"), index=3),
         ],
-        traffic_processors=[FirewallConfig(
-            default_policy=FirewallPolicy.DENY,
-            chains=[FirewallChainConfig(type=FirewallChainType.FORWARD, policy=FirewallPolicy.DENY, rules=rules)],
-        )],
+        traffic_processors=[FirewallConfig(default_policy=FirewallPolicy.DENY, chains=chains)],
         id="router",
     )
 
@@ -141,12 +151,13 @@ def create_configuration(rules: List[FirewallRule], client_nat: bool = False) ->
 
 class RouterFirewallTestCase(unittest.TestCase):
 
-    def configure(self, rules: List[FirewallRule], client_nat: bool = False) -> None:
+    def configure(self, rules: List[FirewallRule], client_nat: bool = False,
+                  firewalls: Optional[Dict[str, FirewallConfig]] = None, router_input: bool = False) -> None:
         self._env = Environment.create()
         # Bypassing private guards, like test_traffic_processing.py does.
         for description in TEST_SERVICES:
             self._env._service_store.add_service(description)
-        self._env.configure(*create_configuration(rules, client_nat))
+        self._env.configure(*create_configuration(rules, client_nat, firewalls, router_input))
         self._env.control.init()
 
         attacker = self._env.configuration.general.get_object_by_id("client.attacker", Service)
@@ -230,12 +241,58 @@ class SessionEndTest(RouterFirewallTestCase):
         self.assertPassed(response)
         self.assertEqual((response.src_ip, response.src_service), (SERVER_IP, "web"))
         self.assertEqual(response.dst_ip, CLIENT_IP)
+        self.assertEqual(self.server_saw(), [PIVOT_IP])
 
     def test_0001_rule_for_the_session_start_does_not_apply(self):
         self.configure([allow("10.0.0.2/32", "10.0.2.0/24")])
 
         self.assertBlocked(self.send(SERVER_IP, "web", session=self.session()))
         self.assertEqual(self.server_saw(), [])
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# The chains by where the traffic is
+# ----------------------------------------------------------------------------------------------------------------------
+def firewall(chain: FirewallChainType, policy: FirewallPolicy) -> FirewallConfig:
+    """A firewall that lets everything pass, except by the chain."""
+    return FirewallConfig(default_policy=FirewallPolicy.ALLOW,
+                          chains=[FirewallChainConfig(type=chain, policy=policy, rules=[])])
+
+
+class ChainTest(RouterFirewallTestCase):
+    """INPUT at the destination, OUTPUT at the sender, FORWARD on the way; requests only."""
+
+    def test_0000_input_of_the_destination(self):
+        self.configure([allow("10.0.0.0/24", "10.0.2.0/24")],
+                       firewalls={"server": firewall(FirewallChainType.INPUT, FirewallPolicy.DENY)})
+
+        self.assertBlocked(self.send(SERVER_IP, "web"))
+        self.assertEqual(self.server_saw(), [])
+
+    def test_0001_output_of_the_sender(self):
+        self.configure([allow("10.0.0.0/24", "10.0.2.0/24")],
+                       firewalls={"client": firewall(FirewallChainType.OUTPUT, FirewallPolicy.DENY)})
+
+        self.assertBlocked(self.send(SERVER_IP, "web"))
+        self.assertEqual(self.server_saw(), [])
+
+    def test_0002_responses_pass(self):
+        # The server's firewall denies everything it sends, but the response to a request it let in gets back
+        self.configure([allow("10.0.0.0/24", "10.0.2.0/24")],
+                       firewalls={"server": firewall(FirewallChainType.OUTPUT, FirewallPolicy.DENY)})
+
+        self.assertPassed(self.send(SERVER_IP, "web"))
+
+    def test_0003_input_of_a_router(self):
+        # The router's default policy denies the traffic addressed to the router, too
+        self.configure([])
+
+        self.assertBlocked(self.send(IPAddress("10.0.0.1"), ""))
+
+    def test_0004_input_of_a_router_allowed(self):
+        self.configure([], router_input=True)
+
+        self.assertPassed(self.send(IPAddress("10.0.0.1"), ""))
 
 
 if __name__ == '__main__':

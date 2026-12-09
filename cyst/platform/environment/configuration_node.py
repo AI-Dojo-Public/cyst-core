@@ -2,23 +2,22 @@ from __future__ import annotations
 
 import uuid
 
-from functools import partial
-from typing import TYPE_CHECKING, List, Union
+from typing import TYPE_CHECKING, List, Optional, Union
 
 from netaddr import IPAddress, IPNetwork
 
 from cyst.api.environment.configuration import NodeConfiguration
-from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.host.service import ActiveService, Service
 from cyst.api.network.elements import Route, Interface, Port
-from cyst.api.network.firewall import FirewallPolicy, FirewallRule
+from cyst.api.logic.access import AccessLevel
+from cyst.api.network.firewall import FirewallChainType, FirewallPolicy, FirewallRule
 from cyst.api.network.node import Node
 
-from cyst.platform.environment.traffic import process_traffic
 from cyst.platform.host.service import ServiceImpl
 from cyst.platform.network.elements import InterfaceImpl, PortImpl
+from cyst.platform.network.firewall import FirewallImpl
 from cyst.platform.network.node import NodeImpl
-from cyst.platform.network.router import Router
+from cyst.platform.network.routing import RoutingProcessor
 
 if TYPE_CHECKING:
     from cyst.platform.main import CYSTPlatform
@@ -31,8 +30,11 @@ class NodeConfigurationImpl(NodeConfiguration):
     def create_node(self, id: str, ip: Union[str, IPAddress] = "", mask: str = "", shell: Service = None) -> Node:
         return _create_node(self._platform, id, ip, mask, shell)
 
-    def create_router(self, id: str, messaging: EnvironmentMessaging) -> Node:
-        return _create_router(self._platform, id, messaging)
+    def create_router(self, id: str) -> Node:
+        return _create_router(self._platform, id)
+
+    def create_switch(self, id: str) -> Node:
+        return _create_switch(self._platform, id)
 
     def create_port(self, ip: Union[str, IPAddress] = "", mask: str = "", index: int = 0,
                     id: str = "") -> Port:
@@ -42,14 +44,17 @@ class NodeConfigurationImpl(NodeConfiguration):
                          id: str = "") -> Interface:
         return _create_interface(self._platform, ip, mask, index, id)
 
-    def create_route(self, net: IPNetwork, port: int, metric: int, id: str = "") -> Route:
-        return _create_route(self._platform, net, port, metric, id)
+    def create_route(self, net: IPNetwork, port: int, metric: int, id: str = "",
+                     gateway: Optional[IPAddress] = None) -> Route:
+        return _create_route(self._platform, net, port, metric, id, gateway)
 
     def add_interface(self, node: Node, interface: Interface, index: int = -1) -> int:
-        if node.type == "Router":
-            return Router.cast_from(node).add_port(interface.ip, interface.mask, index)
+        node = NodeImpl.cast_from(node)
+        # A router has ports, not interfaces: it is the gateway
+        if node.forwards:
+            return node.add_port(interface.ip, interface.mask, index)
         else:
-            return NodeImpl.cast_from(node).add_interface(InterfaceImpl.cast_from(interface))
+            return node.add_interface(InterfaceImpl.cast_from(interface), index)
 
     def set_interface(self, interface: Interface, ip: Union[str, IPAddress] = "", mask: str = "") -> None:
         iface = InterfaceImpl.cast_from(interface)
@@ -70,6 +75,9 @@ class NodeConfigurationImpl(NodeConfiguration):
         node = NodeImpl.cast_from(node)
 
         for srv in service:
+            # The sessions that start or end at the service end with it
+            for session in list(ServiceImpl.cast_from(srv).sessions.values()):
+                self._platform.configuration.network.close_session(session)
             node.remove_service(ServiceImpl.cast_from(srv))
 
     def set_shell(self, node: Node, service: Service) -> None:
@@ -81,43 +89,62 @@ class NodeConfigurationImpl(NodeConfiguration):
         node.add_traffic_processor(processor)
 
     def add_route(self, node: Node, *route: Route) -> None:
-        if node.type != "Router":
-            raise RuntimeError("Attempting to add route to non-router node")
-
+        routing = _routing(node, "add a route to")
         for r in route:
-            Router.cast_from(node).add_route(r)
-
-    def add_routing_rule(self, node: Node, rule: FirewallRule) -> None:
-        if node.type != "Router":
-            raise RuntimeError("Attempting to add route to non-router node")
-
-        Router.cast_from(node).add_routing_rule(rule)
-
-    def set_routing_policy(self, node: Node, policy: FirewallPolicy) -> None:
-        if node.type != "Router":
-            raise RuntimeError("Attempting to set routing policy to non-router node")
-
-        Router.cast_from(node).set_default_routing_policy(policy)
+            self._platform._network.check_route(NodeImpl.cast_from(node), r)
+            routing.add_route(r)
 
     def list_routes(self, node: Node) -> List[Route]:
-        if node.type != "Router":
-            raise RuntimeError("Attempting to add route to non-router node")
+        return _routing(node, "list the routes of").routes
 
-        return Router.cast_from(node).list_routes()
+    def add_firewall_rule(self, node: Node, chain: FirewallChainType, rule: FirewallRule) -> None:
+        _firewall(node, "add a firewall rule to").add_rule(chain, rule)
+
+    def set_firewall_policy(self, node: Node, chain: FirewallChainType, policy: FirewallPolicy) -> None:
+        _firewall(node, "set a firewall policy of").set_default_policy(chain, policy)
 
 
 # ------------------------------------------------------------------------------------------------------------------
 # NodeConfiguration
 def _create_node(self: CYSTPlatform, id: str, ip: Union[str, IPAddress] = "", mask: str = "", shell: Service = None) -> Node:
-    n = NodeImpl(id, "Node", ip, mask, shell)
+    n = NodeImpl(id, ip, mask, shell)
     self._general_configuration.add_object(id, n)
     return n
 
 
-def _create_router(self: CYSTPlatform, id: str, messaging: EnvironmentMessaging) -> Node:
-    r = Router(id, messaging, partial(process_traffic, self))
+def _firewall(node: Node, attempt: str) -> FirewallImpl:
+    node = NodeImpl.cast_from(node)
+    if not node.firewall:
+        raise RuntimeError(f"Attempting to {attempt} a node that doesn't have a firewall: {node.id}")
+    return node.firewall
+
+
+def _routing(node: Node, attempt: str) -> RoutingProcessor:
+    node = NodeImpl.cast_from(node)
+    routing = next((p for p in node.traffic_processors if isinstance(p, RoutingProcessor)), None)
+    if not routing:
+        raise RuntimeError(f"Attempting to {attempt} a node that doesn't route: {node.id}")
+    return routing
+
+
+def _create_router(self: CYSTPlatform, id: str) -> Node:
+    # A router is a node that forwards by a routing table
+    r = NodeImpl(id)
+    routing = self.configuration.service.create_active_service("routing", "root", "routing", r, AccessLevel.ELEVATED,
+                                                               id=f"{id}.routing")
+    r.add_traffic_processor(routing.active_service)
     self._general_configuration.add_object(id, r)
     return r
+
+
+def _create_switch(self: CYSTPlatform, id: str) -> Node:
+    # A switch is a node that switches
+    s = NodeImpl(id)
+    switching = self.configuration.service.create_active_service("switching", "root", "switching", s,
+                                                                 AccessLevel.ELEVATED, id=f"{id}.switching")
+    s.add_traffic_processor(switching.active_service)
+    self._general_configuration.add_object(id, s)
+    return s
 
 
 def _create_port(self: CYSTPlatform, ip: Union[str, IPAddress] = "", mask: str = "", index: int = 0, id: str = "") -> Port:
@@ -136,9 +163,10 @@ def _create_interface(self: CYSTPlatform, ip: Union[str, IPAddress] = "", mask: 
     return i
 
 
-def _create_route(self: CYSTPlatform, net: IPNetwork, port: int, metric: int, id: str = "") -> Route:
+def _create_route(self: CYSTPlatform, net: IPNetwork, port: int, metric: int, id: str = "",
+                  gateway: Optional[IPAddress] = None) -> Route:
     if not id:
         id = str(uuid.uuid4())
-    r = Route(net, port, metric, id)
+    r = Route(net, port, metric, id, gateway)
     self._general_configuration.add_object(id, r)
     return r

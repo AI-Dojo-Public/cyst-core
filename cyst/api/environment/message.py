@@ -10,6 +10,7 @@ from cyst.api.network.session import Session
 from cyst.api.logic.access import Authorization, AuthenticationToken, AuthenticationTarget
 from cyst.api.logic.action import Action
 from cyst.api.logic.metadata import Metadata
+from cyst.api.utils.duration import Duration
 
 
 class MessageType(Enum):
@@ -91,6 +92,8 @@ class StatusDetail(Flags):
 
     NETWORK.FAILURE:
         :RESPONSE_NOT_RECEIVED: The request or its response was dropped on the way, and no response came.
+        :SESSION_CLOSED: The request was sent in a closed session, or the session it or its response traveled in was
+            closed on the way.
 
     NODE.FAILURE:
         :PRIVILEGES_NOT_APPLICABLE: A wrong authentication/authorization used.
@@ -158,6 +161,7 @@ class StatusDetail(Flags):
 
     # NETWORK.FAILURE
     RESPONSE_NOT_RECEIVED = ()
+    SESSION_CLOSED = ()
 
 
 @dataclass
@@ -379,18 +383,18 @@ class Timeout(Message, ABC):
     @abstractmethod
     def start_time(self) -> float:
         """
-        A simulation time when the timeout was requested.
+        The platform's time when the timeout was requested.
 
-        :rtype: int
+        :return: The time of the request.
         """
 
     @property
     @abstractmethod
-    def duration(self) -> float:
+    def duration(self) -> Duration:
         """
-        A duration of the timeout in simulated time units.
+        A duration of the timeout in the platform's time.
 
-        :rtype: int
+        :return: The duration of the timeout.
         """
 
     @property

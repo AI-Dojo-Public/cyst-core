@@ -39,7 +39,8 @@ class FirewallConfig(ConfigItem):
     Firewall is represented as a collection of chains, with a default policy that is applied, unless specified
     otherwise.
 
-    :param default_policy: A default policy applied to a traffic, which is not handled by a chain with its own policy.
+    :param default_policy: The policy of the chains the configuration doesn't list. Which traffic each chain
+        evaluates is described at :class:`cyst.api.network.firewall.Firewall`.
     :type default_policy: FirewallPolicy
 
     :param chains: A list of firewall chain configurations.

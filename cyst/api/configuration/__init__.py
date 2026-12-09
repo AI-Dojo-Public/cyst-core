@@ -10,6 +10,7 @@ from cyst.api.configuration.network.network import NetworkConfig
 from cyst.api.configuration.network.node import NodeConfig
 from cyst.api.configuration.network.elements import IPAddress, IPNetwork, ConnectionConfig, PortConfig, InterfaceConfig, RouteConfig, SessionConfig
 from cyst.api.configuration.network.router import RouterConfig
+from cyst.api.configuration.network.switch import SwitchConfig
 from cyst.api.configuration.network.firewall import FirewallRule, FirewallChainType, FirewallChainConfig, FirewallPolicy, FirewallConfig
 
 __all__ = ["ActiveServiceConfig", "PassiveServiceConfig", "AccessLevel", "AuthorizationConfig", "DataConfig", "ExploitLocality",
@@ -20,4 +21,4 @@ __all__ = ["ActiveServiceConfig", "PassiveServiceConfig", "AccessLevel", "Author
            "FederatedAuthorizationConfig", "RouteConfig", "ConfigItem", "ConfigParameter", "ConfigParametrization", "ConfigParameterGroupEntry",
            "ConfigParameterGroupType", "ConfigParameterSingle", "ConfigParameterGroup", "ConfigParameterValueType", "SessionConfig",
            "AuthenticationTokenConfig", "AuthenticationProviderType", "AuthenticationTokenType", "AuthenticationTokenSecurity",
-           "MetadataConfig", "MetadataExtensionConfig", "VolumeConfig", "MountConfig"]
+           "MetadataConfig", "MetadataExtensionConfig", "VolumeConfig", "MountConfig", "SwitchConfig"]

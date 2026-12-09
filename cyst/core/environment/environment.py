@@ -23,6 +23,7 @@ from cyst.api.environment.environment import Environment
 from cyst.api.environment.control import EnvironmentState, EnvironmentControl
 from cyst.api.environment.configuration import EnvironmentConfiguration, GeneralConfiguration, RuntimeConfiguration
 from cyst.api.environment.data_model import ActionModel
+from cyst.core.environment.action_records import record_response
 from cyst.api.environment.infrastructure import EnvironmentInfrastructure
 from cyst.api.environment.interpreter import ActionInterpreterDescription
 from cyst.api.environment.messaging import EnvironmentMessaging
@@ -39,7 +40,7 @@ from cyst.api.network.node import Node
 from cyst.api.host.service import Service
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.utils.counter import Counter
-from cyst.api.utils.duration import Duration
+from cyst.api.utils.duration import Duration, secs
 
 from cyst.core.environment.configuration import GeneralConfigurationImpl
 from cyst.core.environment.configuration_action import ActionConfigurationImpl
@@ -57,7 +58,6 @@ from cyst.core.environment.stores import ServiceStoreImpl
 from cyst.core.environment.external_resources import ExternalResourcesImpl
 from cyst.core.logic.composite_action import CompositeActionManagerImpl
 from cyst.core.logic.metadata import MetadataExtensionRegistry, RegisteredMetadataProvider
-# from cyst.platform.environment.message import MessageImpl  # TODO: is this the correct import?
 
 
 # Environment is unlike other core implementation given an underscore-prefixed name to let python complain about
@@ -190,7 +190,7 @@ class _Environment(Environment, PlatformInterface):
         self._cam = CompositeActionManagerImpl(self._tasks, self._spawn, self._behavioral_models,
                                                self._environment_messaging,
                                                self._environment_resources, self._general_configuration,
-                                               self._data_store, self._active_actions)
+                                               self.execute_task)
         ExternalResourcesImpl.cast_from(self._environment_resources.external).attach(self._tasks, self._spawn)
 
         # Services and actions depend on platform being initialized
@@ -438,15 +438,14 @@ class _Environment(Environment, PlatformInterface):
 
     # ------------------------------------------------------------------------------------------------------------------
     # An interface between the environment and a platform
-    def execute_task(self, task: Message, service: Optional[Service] = None, node: Optional[Node] = None, delay: float = 0.0) -> Tuple[bool, int]:
-        heappush(self._executables, (self._platform.clock.current_time() + delay, Counter().get("msg"), task, service, node))
+    def execute_task(self, task: Message, service: Optional[Service] = None, node: Optional[Node] = None,
+                     delay: Duration = secs(0)) -> None:
+        heappush(self._executables, (self._platform.clock.current_time() + delay.to_float(), Counter().get("msg"), task,
+                                     service, node))
         self._tasks.activity()
 
-        return True, 0
-
-    def process_response(self, response: Response, delay: float = 0.0) -> Tuple[bool, int]:
+    def process_response(self, response: Response, delay: Duration = secs(0)) -> None:
         self.messaging.send_message(response, delay)
-        return True, 0
 
     def create_metadata(self, parent: Optional[Message] = None,
                         message_type: Optional[MessageType] = None) -> PlatformMetadata:
@@ -478,20 +477,16 @@ class _Environment(Environment, PlatformInterface):
         if task.cancelled() or self._retrieve_fault(task):
             return
         delay, response = task.result()
-        # TODO: Leaving this here, until Duration is everywhere
-        if isinstance(delay, Duration):
-            delay = delay.to_float()
         self.process_response(response, delay)
 
     def _finalize_process_message(self, message: Message, caller_id: str, task: asyncio.Task) -> None:
-        # The return value of process_message() has no meaning for a receiving service.
         if task.cancelled() or self._retrieve_fault(task):
             return
 
         if message.type == MessageType.RESPONSE:
             if message.id in self._active_actions:
                 active_action = self._active_actions[message.id]
-                active_action.set_response(message)
+                record_response(active_action, message)
                 self._data_store.add_action(active_action)
                 del self._active_actions[message.id]
 
@@ -650,9 +645,6 @@ class _Environment(Environment, PlatformInterface):
                 print("Service with name {} already registered, skipping...".format(service_description.name))
             else:
                 self._service_store.add_service(service_description)
-
-        # Explicit addition of built-in active services
-        # self._service_store.add_service(firewall_service_description)
 
     def _register_actions(self) -> None:
 

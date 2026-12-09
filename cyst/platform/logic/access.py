@@ -8,6 +8,7 @@ from cyst.api.configuration.logic.access import AccessLevel
 from cyst.api.logic.access import Authorization, AuthenticationToken, AuthenticationTokenSecurity, \
     AuthenticationTokenType, AuthenticationProvider, AuthenticationTarget, AuthenticationProviderType, AccessScheme
 from cyst.api.logic.data import Data
+from cyst.api.utils.duration import Duration
 
 from cyst.platform.logic.data import DataImpl
 
@@ -25,7 +26,7 @@ class AuthorizationImpl(Authorization):
         self._services = services
         self._access_level = access_level
         self._token = token
-        self._expiration = -1  # TODO
+        self._expiration: Optional[Duration] = None  # TODO
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, AuthorizationImpl):
@@ -115,7 +116,7 @@ class AuthorizationImpl(Authorization):
             raise ValueError("Malformed underlying object passed with the Authorization interface")
 
     @property
-    def expiration(self) -> int:
+    def expiration(self) -> Optional[Duration]:
         return self._expiration
 
 
@@ -339,7 +340,7 @@ class AuthenticationProviderImpl(AuthenticationProvider):
             return self._enabled
 
     def __init__(self, provider_type: AuthenticationProviderType, token_type: AuthenticationTokenType,
-                 security: AuthenticationTokenSecurity, ip: Optional[IPAddress], timeout: int, id: str):
+                 security: AuthenticationTokenSecurity, ip: Optional[IPAddress], timeout: Duration, id: str):
 
         self._provider_type = provider_type
         self._token_type = token_type

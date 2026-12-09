@@ -18,6 +18,7 @@ from cyst.api.logic.action import Action, ActionDescription, ActionType
 from cyst.api.logic.composite_action import CompositeActionManager
 from cyst.api.logic.behavioral_model import BehavioralModel, BehavioralModelDescription
 from cyst.api.network.node import Node
+from cyst.api.utils.duration import Duration, secs
 
 from cyst_services.scripted_actor.main import ScriptedActorControl, ScriptedActor
 
@@ -40,12 +41,12 @@ class DummyBehavioralModel(BehavioralModel):
             )
         )
 
-    async def action_flow(self, message: Request) -> Tuple[int, Response]:
-        data = await self._resources.external.fetch_async(self._test_file.as_uri(), timeout=3)
+    async def action_flow(self, message: Request) -> Tuple[Duration, Response]:
+        data = await self._resources.external.fetch_async(self._test_file.as_uri(), timeout=secs(3))
         response = self._messaging.create_response(message, Status(StatusOrigin.SYSTEM, StatusValue.SUCCESS), content=data)
-        return 0, response
+        return secs(0), response
 
-    async def action_effect(self, message: Request, node: Node) -> Tuple[int, Response]:
+    async def action_effect(self, message: Request, node: Node) -> Tuple[Duration, Response]:
         pass
 
     def action_components(self, message: Union[Request, Response]) -> List[Action]:
@@ -97,7 +98,7 @@ class ResourceTests(unittest.TestCase):
         async def run_callback_1(messaging: EnvironmentMessaging, resources: EnvironmentResources):
             resources.external.send(self._test_file.as_uri(), "hello", params={"mode":"w"}, callback_service=self._attacker_service)
 
-        def resource_callback_1(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> Tuple[bool, int]:
+        def resource_callback_1(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> None:
             self.assertTrue(pathlib.Path.exists(self._test_file), "File was written.")
             self.assertTrue(message.type == MessageType.RESOURCE, "Resource callback correctly fired")
 
@@ -105,9 +106,8 @@ class ResourceTests(unittest.TestCase):
 
             self._attacker_control.set_message_callback(MessageType.RESOURCE, resource_callback_2)
             resources.external.fetch(self._test_file.as_uri(), callback_service=self._attacker_service)
-            return True, 1
 
-        def resource_callback_2(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> Tuple[bool, int]:
+        def resource_callback_2(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> None:
             if isinstance(message, Resource):  # Just for the sake of code inspection
                 data = message.data
                 self.assertEqual(data, "hello", "Resource correctly read.")
@@ -115,10 +115,9 @@ class ResourceTests(unittest.TestCase):
             self._test_count += 1
 
             self._attacker_control.set_message_callback(MessageType.RESOURCE, resource_callback_3)
-            resources.external.fetch(self._test_file.as_uri(), timeout=2, callback_service=self._attacker_service)
-            return True, 1
+            resources.external.fetch(self._test_file.as_uri(), timeout=secs(2), callback_service=self._attacker_service)
 
-        def resource_callback_3(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> Tuple[bool, int]:
+        def resource_callback_3(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> None:
             if isinstance(message, Resource):  # Just for the sake of code inspection
                 data = message.data
                 self.assertEqual(data, "hello", "Resource correctly read.")
@@ -126,7 +125,6 @@ class ResourceTests(unittest.TestCase):
             self.assertGreaterEqual(resources.clock.current_time(), 2.0, "Timeout for synchronous operation was correctly applied.")
 
             self._test_count += 2
-            return True, 1
 
         self._attacker_control.set_run_callback(run_callback_1)
         self._attacker_control.set_message_callback(MessageType.RESOURCE, resource_callback_1)

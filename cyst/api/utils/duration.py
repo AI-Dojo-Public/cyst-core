@@ -1,3 +1,4 @@
+import copy
 import datetime
 from typing import Self
 
@@ -29,6 +30,13 @@ class Duration:
 
     For fractions of microseconds (such as hectonanoseconds) just use the appropriate fractional value of any available
     duration.
+
+    Durations are values: the chained methods return a new duration, and never change the one they are called on.
+    Durations can be added, subtracted, multiplied by a number and compared, as timedeltas can.
+
+    Example:
+        > print(secs(1) + msecs(500) > secs(1))
+        > True
     """
 
     def __init__(self):
@@ -40,82 +48,124 @@ class Duration:
         self._msecs = 0.0
         self._usecs = 0.0
 
+    # Durations are values: each of these returns a new duration with the part set, so that a shared duration, such as a
+    # constant, can't be changed through it.
+    def _with(self, part: str, value: float) -> Self:
+        duration = copy.copy(self)
+        setattr(duration, part, value)
+        return duration
+
     def weeks(self, value: float) -> Self:
-        self._weeks = value
-        return self
+        return self._with("_weeks", value)
 
     def days(self, value: float) -> Self:
-        self._days = value
-        return self
+        return self._with("_days", value)
 
     def hours(self, value: float) -> Self:
-        self._hours = value
-        return self
+        return self._with("_hours", value)
 
     def mins(self, value: float) -> Self:
-        self._mins = value
-        return self
+        return self._with("_mins", value)
 
     def secs(self, value: float) -> Self:
-        self._secs = value
-        return self
+        return self._with("_secs", value)
 
     def msecs(self, value: float) -> Self:
-        self._msecs = value
-        return self
+        return self._with("_msecs", value)
 
     def usecs(self, value: float) -> Self:
-        self._usecs = value
-        return self
+        return self._with("_usecs", value)
 
-    def to_float(self) -> float:
-        return self.__repr__().total_seconds()
-
-    def __str__(self):
-        return str(self.__repr__())
-
-    def __repr__(self):
+    def to_timedelta(self) -> datetime.timedelta:
         return datetime.timedelta(weeks=self._weeks, days=self._days, hours=self._hours, minutes=self._mins,
                                   seconds=self._secs, milliseconds=self._msecs, microseconds=self._usecs)
 
+    def to_float(self) -> float:
+        return self.to_timedelta().total_seconds()
+
+    @staticmethod
+    def from_timedelta(delta: datetime.timedelta) -> 'Duration':
+        return Duration().days(delta.days).secs(delta.seconds).usecs(delta.microseconds)
+
+    # Arithmetic and comparison, as of timedelta
+    def __add__(self, other: 'Duration') -> 'Duration':
+        if not isinstance(other, Duration):
+            return NotImplemented
+        return Duration.from_timedelta(self.to_timedelta() + other.to_timedelta())
+
+    def __sub__(self, other: 'Duration') -> 'Duration':
+        if not isinstance(other, Duration):
+            return NotImplemented
+        return Duration.from_timedelta(self.to_timedelta() - other.to_timedelta())
+
+    def __mul__(self, factor: float) -> 'Duration':
+        if not isinstance(factor, (int, float)):
+            return NotImplemented
+        return Duration.from_timedelta(self.to_timedelta() * factor)
+
+    __rmul__ = __mul__
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Duration):
+            return NotImplemented
+        return self.to_timedelta() == other.to_timedelta()
+
+    def __lt__(self, other: 'Duration') -> bool:
+        if not isinstance(other, Duration):
+            return NotImplemented
+        return self.to_timedelta() < other.to_timedelta()
+
+    def __le__(self, other: 'Duration') -> bool:
+        if not isinstance(other, Duration):
+            return NotImplemented
+        return self.to_timedelta() <= other.to_timedelta()
+
+    def __gt__(self, other: 'Duration') -> bool:
+        if not isinstance(other, Duration):
+            return NotImplemented
+        return self.to_timedelta() > other.to_timedelta()
+
+    def __ge__(self, other: 'Duration') -> bool:
+        if not isinstance(other, Duration):
+            return NotImplemented
+        return self.to_timedelta() >= other.to_timedelta()
+
+    def __hash__(self) -> int:
+        return hash(self.to_timedelta())
+
+    def __bool__(self) -> bool:
+        return bool(self.to_timedelta())
+
+    def __str__(self):
+        return str(self.to_timedelta())
+
+    def __repr__(self):
+        return f"Duration({self.to_timedelta()})"
+
 
 def weeks(value: float) -> Duration:
-    duration = Duration()
-    duration.weeks(value)
-    return duration
+    return Duration().weeks(value)
 
 
 def days(value: float) -> Duration:
-    duration = Duration()
-    duration.days(value)
-    return duration
+    return Duration().days(value)
 
 
 def hours(value: float) -> Duration:
-    duration = Duration()
-    duration.hours(value)
-    return duration
+    return Duration().hours(value)
 
 
 def mins(value: float) -> Duration:
-    duration = Duration()
-    duration.mins(value)
-    return duration
+    return Duration().mins(value)
 
 
 def secs(value: float) -> Duration:
-    duration = Duration()
-    duration.secs(value)
-    return duration
+    return Duration().secs(value)
 
 
 def msecs(value: float) -> Duration:
-    duration = Duration()
-    duration.msecs(value)
-    return duration
+    return Duration().msecs(value)
 
 
 def usecs(value: float) -> Duration:
-    duration = Duration()
-    duration.usecs(value)
-    return duration
+    return Duration().usecs(value)

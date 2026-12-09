@@ -5,7 +5,7 @@ from typing import List, Tuple, Optional
 from netaddr import IPAddress
 
 from cyst.api.network.node import Node
-from cyst.api.network.session import Session
+from cyst.api.network.session import Session, SessionKind
 
 from cyst.platform.network.elements import Hop, Endpoint, Resolver
 
@@ -14,13 +14,13 @@ from cyst.platform.network.elements import Hop, Endpoint, Resolver
 class SessionImpl(Session):
     def __init__(self, owner: str, parent: Optional[Session] = None, path: Optional[List[Hop]] = None,
                  src_service: str = "", dst_service: str = "", resolver: Optional[Resolver] = None,
-                 id: Optional[str] = None) -> None:
+                 id: Optional[str] = None, kind: SessionKind = SessionKind.PROXY) -> None:
         if not id:
             self._id = str(uuid.uuid4())
         else:
             self._id = id
 
-        self._enabled = True
+        self._closed = False
 
         # TODO Remove owners. They don't work and the are not needed
         if not owner:
@@ -42,6 +42,7 @@ class SessionImpl(Session):
 
         self._src_service = src_service
         self._dst_service = dst_service
+        self._kind = kind
 
         # Resolve all IP addresses if possible
         for hop in self._path:
@@ -161,14 +162,23 @@ class SessionImpl(Session):
             return self._path[0].src.ip, self._src_service
 
     @property
-    def enabled(self) -> bool:
-        return self._enabled
+    def kind(self) -> SessionKind:
+        return self._kind
 
-    def disable(self) -> None:
-        self._enabled = False
+    @property
+    def src_service(self) -> str:
+        return self._src_service
 
-    def enable(self) -> None:
-        self._enabled = True
+    @property
+    def dst_service(self) -> str:
+        return self._dst_service
+
+    @property
+    def closed(self) -> bool:
+        return self._closed or (self._parent is not None and self._parent.closed)
+
+    def close(self) -> None:
+        self._closed = True
 
     def terminates_at(self, node: Node) -> bool:
         end_ip = self.end
@@ -254,6 +264,9 @@ class SessionImpl(Session):
 
         # If their source or destination services don't match, they are not the same
         if self._src_service != other._src_service or self._dst_service != other._dst_service:
+            return False
+
+        if self._kind != other._kind:
             return False
 
         return True

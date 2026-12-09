@@ -4,9 +4,9 @@ from netaddr import IPAddress, IPNetwork
 from typing import Union, Optional, List
 from uuid import uuid4
 from serde import serialize, coerce
-from serde.compat import typename
 
 from cyst.api.configuration.configuration import ConfigItem
+from cyst.api.network.session import SessionKind
 
 
 @serialize(type_check=coerce)
@@ -29,12 +29,8 @@ class PortConfig(ConfigItem):
         for correctly setting routing tables. If left at the default value, it is assigned the next free index.
     :type index: int
     """
-    ip: IPAddress = field(metadata={
-        'serde_serializer': lambda x: {"cls_type": typename(type(x)), "value": str(x)},
-    })
-    net: IPNetwork = field(metadata={
-        'serde_serializer': lambda x: {"cls_type": typename(type(x)), "value": str(x)},
-    })
+    ip: IPAddress
+    net: IPNetwork
     index: int = field(default=-1)
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__port"
@@ -59,12 +55,8 @@ class InterfaceConfig(ConfigItem):
         left at the default value, it is assigned the next free index.
     :type index: int
     """
-    ip: IPAddress = field(metadata={
-        'serde_serializer': lambda x: {"cls_type": typename(type(x)), "value": str(x)}
-    })
-    net: IPNetwork = field(metadata={
-        'serde_serializer': lambda x: {"cls_type": typename(type(x)), "value": str(x)}
-    })
+    ip: IPAddress
+    net: IPNetwork
     index: int = field(default=-1)
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__interface"
@@ -79,7 +71,7 @@ class ConnectionConfig(ConfigItem):
     Represents a connection between two network ports/interfaces. A connection will in future support setting of
     connection properties, such as delay or packet drops. While the supporting infrastructure is partially present
     in the code now, it is not propagated into the configuration a so, each connection has a unit speed (in terms of
-    the simulation time) with zero drops.
+    the platform's time) with zero drops.
 
     :param src_ref: Connection source configuration or its ref.
     :type src_ref: ConfigItem | str
@@ -130,6 +122,10 @@ class RouteConfig(ConfigItem):
 
     :param metric: A route metric used for deciding which route to use in case of network overlap.
     :type metric: int
+
+    :param gateway: The address of the next router on the port's link. Needed only if the port leads to a switched
+        segment with more than one other router.
+    :type gateway: Optional[IPAddress]
     """
     network: IPNetwork
     port: int
@@ -137,6 +133,7 @@ class RouteConfig(ConfigItem):
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__route"
     id: str = ""
+    gateway: Optional[IPAddress] = None
 
 
 @serialize(type_check=coerce)
@@ -161,12 +158,17 @@ class SessionConfig(ConfigItem):
         the reverse shell can be the only one that can be established. But, for example, the CYST simulation engine
         tries to construct the session in both ways to see if anything works, so this parameter may be inconsequential.
     :type reverse: bool
+
+    :param kind: What kind of tunnel the session is: whether its end forwards messages as itself (a proxy, the default),
+        or routes them on (a VPN).
+    :type kind: SessionKind
     """
     src_service: str
     dst_service: str
     # TODO: Session configuration does not enable chaining through parent-child relation. This may be wanted in some cases.
     waypoints: List[str]
     reverse: bool = False
+    kind: SessionKind = SessionKind.PROXY
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__session"
     id: str = ""

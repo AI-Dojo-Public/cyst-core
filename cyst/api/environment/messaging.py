@@ -6,7 +6,8 @@ from typing import Any, Optional, Union, Dict
 from cyst.api.environment.message import Message, Request, Response, Status, Signal, ComponentState
 from cyst.api.logic.action import Action
 from cyst.api.logic.access import Authorization, AuthenticationTarget, AuthenticationToken
-from cyst.api.network.session import Session
+from cyst.api.network.session import Session, SessionKind
+from cyst.api.utils.duration import Duration, secs
 
 
 class EnvironmentMessaging(ABC):
@@ -15,7 +16,7 @@ class EnvironmentMessaging(ABC):
     """
 
     @abstractmethod
-    def send_message(self, message: Message, delay: float = 0.0) -> None:
+    def send_message(self, message: Message, delay: Duration = secs(0)) -> None:
         """
         Sends a message into the simulation for processing. The system will attempt to route the message to its
         destination. If there is a problem with delivery, an indication of it will be received in form of another
@@ -24,9 +25,9 @@ class EnvironmentMessaging(ABC):
         :param message: The message to be sent.
         :type message: Message
 
-        :param delay: Simulation time delay between calling of this function and the actual dispatching of the message
-            into the simulated infrastructure.
-        :type delay: float
+        :param delay: A delay, in the platform's time, between calling of this function and the actual dispatching of
+            the message into the simulated infrastructure.
+        :type delay: Duration
 
         :return: None
         """
@@ -132,7 +133,22 @@ class EnvironmentMessaging(ABC):
         """
 
     @abstractmethod
-    def open_session(self, request: Request, reverse_direction: bool = False) -> Session:
+    def close_session(self, session: Session) -> None:
+        """
+        Closes a session, and with it every session running inside it. Only a service at either end of the session can
+        close it, as the user of a shell can exit it, or the server can drop the connection.
+
+        :param session: The session to close.
+        :type session: Session
+
+        :raises RuntimeError: If the calling service isn't at either end of the session.
+
+        :return: None
+        """
+
+    @abstractmethod
+    def open_session(self, request: Request, reverse_direction: bool = False,
+                     kind: SessionKind = SessionKind.PROXY) -> Session:
         """
         Opens a session to the source of the request. If the request already contains a session, it will append the
         session, unless the current node is an endpoint of that session. In that case, the same session is returned.
@@ -141,6 +157,9 @@ class EnvironmentMessaging(ABC):
         :type request: Request
         :param reverse_direction: Whether the direction of the shell is reversed or not.
         :type reverse_direction: bool
+        :param kind: What kind of tunnel the session is: whether its end forwards messages as itself (a proxy), or
+            routes them on (a VPN).
+        :type kind: SessionKind
 
         :return: A session to the request source.
         """

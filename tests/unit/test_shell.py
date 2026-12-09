@@ -12,6 +12,7 @@ from cyst.api.environment.environment import Environment
 from cyst.api.environment.message import Status, StatusOrigin, StatusValue
 from cyst.api.host.service import Service
 from cyst.api.logic.access import AccessLevel
+from cyst.api.utils.duration import secs
 from cyst.api.network.firewall import FirewallPolicy, FirewallChainType
 from cyst.api.network.node import Node
 #from cyst.core.environment.message import MessageImpl
@@ -142,11 +143,8 @@ class TestForwardShell(unittest.TestCase):
 
     @unittest.skip("find out how to send dummy response")
     def test_0003_send_response(self) -> None:
-        # create dummy request and point its origin to attacker
+        # create dummy request; a request that was never sent has no travel, so its response can't be sent either
         request = self.env.messaging.create_request(ATTACKER, "active_service")
-        if isinstance(request, MessageImpl):
-            request.set_origin(Endpoint("foo", 0, IPAddress(TARGET)))
-            request.set_src_ip(IPAddress(TARGET))
         response = self.env.messaging.create_response(request, SUCCESS)
 
         self.env.messaging.send_message(response)
@@ -179,7 +177,7 @@ class TestReverseShell(unittest.TestCase):
         configuration = {
             "ignore_requests": False,
             "target": (IPAddress(ATTACKER), "scripted_attacker"),
-            "delay": 30,  # not useful in this synthetic test
+            "delay": secs(30),  # not useful in this synthetic test
             "origin": request
         }
 

@@ -6,6 +6,7 @@ from typing import Optional, List, Tuple
 from netaddr import IPAddress
 
 from cyst.api.logic.data import Data
+from cyst.api.utils.duration import Duration
 
 
 class AccessLevel(IntEnum):
@@ -193,12 +194,11 @@ class Authorization(ABC):
 
     @property
     @abstractmethod
-    def expiration(self) -> int:
+    def expiration(self) -> Optional[Duration]:
         """
-        A number of simulated time units this authorization will be effective from the time it was created. If the
-        value is -1, then the authorization never expires.
+        How long this authorization will be effective from the time it was created, in the platform's time.
 
-        :rtype:int
+        :return: The duration of the authorization, or None if it never expires.
         """
 
     @property

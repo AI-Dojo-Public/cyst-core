@@ -451,7 +451,7 @@ class TestPhysicalConfiguration(unittest.TestCase):
         self.assertEqual(error, "","Error is not empty")
 
     def test_0003_move_asset_user_succeeds_when_user_has_access_when_time_is_in_access_interval(self) -> None:
-        self.env.resources.clock._init_time = time_inside_access.timestamp()
+        self.env.resources.clock._start = time_inside_access.timestamp()
         self.env.configuration.physical.place_asset(location_1_id, user_1_id)
         user_1_access_to_location_2 = self.env.configuration.physical.create_physical_access(user_1_id, time_from, time_to)
         self.env.configuration.physical.add_physical_access(location_2_id, user_1_access_to_location_2)
@@ -462,7 +462,7 @@ class TestPhysicalConfiguration(unittest.TestCase):
         self.assertEqual(error, "","Error is not empty")
 
     def test_0004_move_asset_user_fails_when_user_has_access_when_time_is_out_of_access(self) -> None:
-        self.env.resources.clock._init_time = time_out_of_access.timestamp()
+        self.env.resources.clock._start = time_out_of_access.timestamp()
 
         self.env.configuration.physical.place_asset(location_1_id, user_1_id)
         user_1_access_to_location_2 = self.env.configuration.physical.create_physical_access(user_1_id, time_from, time_to)

@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import sys
 
 from heapq import heappush
 from netaddr import IPAddress
 from typing import TYPE_CHECKING, Optional, Any, Union, Dict, List
 
-from cyst.api.environment.data_model import ActionModel
+from cyst.core.environment.action_records import action_from_request
 from cyst.api.environment.message import Request, Response, Status, Message, MessageType, StatusValue, StatusOrigin, \
     ComponentState, Signal
 from cyst.api.environment.messaging import EnvironmentMessaging
@@ -16,8 +15,8 @@ from cyst.api.environment.platform_interface import PlatformMetadata
 from cyst.api.logic.access import Authorization, AuthenticationTarget, AuthenticationToken
 from cyst.api.logic.action import Action, ActionType
 from cyst.api.network.node import Node
-from cyst.api.network.session import Session
-from cyst.api.host.service import ActiveService
+from cyst.api.network.session import Session, SessionKind
+from cyst.api.utils.duration import Duration, secs
 
 from cyst.core.environment.run_loop import Stop, StopKind
 from cyst.core.logic.action import ActionImpl
@@ -31,14 +30,19 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
     def __init__(self, env: _Environment):
         self._env = env
 
-    def send_message(self, message: Message, delay: int = 0) -> None:
+    def send_message(self, message: Message, delay: Duration = secs(0)) -> None:
         _send_message(self._env, message, delay)
 
     def create_request(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Optional[Action] = None,
                        session: Optional[Session] = None,
                        auth: Optional[Union[Authorization, AuthenticationToken]] = None,
                        original_request: Optional[Request] = None) -> Request:
-        return self._env.platform.messaging.create_request(dst_ip, dst_service, action, session, auth, original_request)
+        request = self._env.platform.messaging.create_request(dst_ip, dst_service, action, session, auth,
+                                                              original_request)
+        if original_request:
+            # Sent as from the original request's sender; a service sending it sends it as itself (ServiceMessaging)
+            request.platform_specific["caller_id"] = original_request.platform_specific["caller_id"]
+        return request
 
     def create_response(self, request: Request, status: Status, content: Optional[Any] = None,
                         session: Optional[Session] = None,
@@ -52,8 +56,64 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
         return self._env.platform.messaging.create_signal(signal_origin, state, effect_origin, effect_message,
                                                           effect_description, effect_parameters)
 
-    def open_session(self, request: Request, reverse_direction: bool = False) -> Session:
-        return self._env.platform.messaging.open_session(request, reverse_direction)
+    def open_session(self, request: Request, reverse_direction: bool = False,
+                     kind: SessionKind = SessionKind.PROXY) -> Session:
+        return self._env.platform.messaging.open_session(request, reverse_direction, kind)
+
+    def close_session(self, session: Session) -> None:
+        # Not bound to a service, so not limited to the session's ends: see ServiceMessaging.close_session
+        self._env.platform.messaging.close_session(session)
+
+
+class ServiceMessaging(EnvironmentMessaging):
+    """
+    The messaging of one active service, bound to the service's ID when the service is created. A request the service
+    sends is sent as from the service, whatever it carries: also one created from another request, which can't make
+    the service act as that request's sender. The service can close only sessions it is at either end of.
+
+    The environment's own messaging, which composite flows and behavioral models use, isn't bound to anyone: their
+    requests carry their sender from the request they were created from.
+    """
+
+    def __init__(self, messaging: EnvironmentMessagingImpl, service_id: str):
+        self._messaging = messaging
+        self._service_id = service_id
+
+    def send_message(self, message: Message, delay: Duration = secs(0)) -> None:
+        if isinstance(message, Request):
+            message.platform_specific["caller_id"] = self._service_id
+        self._messaging.send_message(message, delay)
+
+    def create_request(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Optional[Action] = None,
+                       session: Optional[Session] = None,
+                       auth: Optional[Union[Authorization, AuthenticationToken]] = None,
+                       original_request: Optional[Request] = None) -> Request:
+        return self._messaging.create_request(dst_ip, dst_service, action, session, auth, original_request)
+
+    def create_response(self, request: Request, status: Status, content: Optional[Any] = None,
+                        session: Optional[Session] = None,
+                        auth: Optional[Union[Authorization, AuthenticationTarget]] = None,
+                        original_response: Optional[Response] = None):
+        return self._messaging.create_response(request, status, content, session, auth, original_response)
+
+    def create_signal(self, signal_origin: str, state: ComponentState, effect_origin: str,
+                      effect_message: Optional[int] = None, effect_description: str = "",
+                      effect_parameters: Optional[Dict[str, Any]] = None) -> Signal:
+        return self._messaging.create_signal(signal_origin, state, effect_origin, effect_message, effect_description,
+                                             effect_parameters)
+
+    def open_session(self, request: Request, reverse_direction: bool = False,
+                     kind: SessionKind = SessionKind.PROXY) -> Session:
+        return self._messaging.open_session(request, reverse_direction, kind)
+
+    def close_session(self, session: Session) -> None:
+        # The service must be at either end of the session: on its node, as the session's service
+        node_id, service_name = self._service_id.split(".")
+        node = self._messaging._env._general_configuration.get_object_by_id(node_id, Node)
+        if not any(ip in node.ips and service == service_name for ip, service in (session.start, session.end)):
+            raise RuntimeError(f"Only a service at either end of a session can close it, which {self._service_id} "
+                               f"isn't.")
+        self._messaging.close_session(session)
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -65,21 +125,9 @@ def extract_metadata_action(action: Action, action_list: List[Action]):
             extract_metadata_action(c, action_list)
 
 
-def _send_message(self: _Environment, message: Message, delay: int = 0) -> None:
-
-    if isinstance(message, Request):
-        # This is a hack that enables getting the caller of the send_message() function.
-        # It is ugly, but better than alternatives.
-
-        # Caller frame is up two places
-        caller_frame = inspect.currentframe().f_back.f_back
-        caller = caller_frame.f_locals["self"]
-
-        if caller and isinstance(caller, ActiveService):
-            caller_id = self._service_store.get_active_service_id(id(caller))
-            message.platform_specific["caller_id"] = caller_id
-            if not caller_id in self._action_counts:
-                self._action_counts[caller_id] = 0
+def _send_message(self: _Environment, message: Message, delay: Duration = secs(0)) -> None:
+    # A request carries its sender: stamped by the sending service's messaging (ServiceMessaging), or taken over from
+    # the request it was created from.
 
     if message.type == MessageType.REQUEST or message.type == MessageType.RESPONSE:
         self._data_store.add_message(message)
@@ -103,14 +151,14 @@ def _send_message(self: _Environment, message: Message, delay: int = 0) -> None:
                 self._cam.execute_request(message, delay)
                 # Top-level composite actions counts towards the action limit
                 caller_id = message.platform_specific["caller_id"]
-                action_count = self._action_counts[caller_id] + 1
+                action_count = self._action_counts.get(caller_id, 0) + 1
                 self._action_counts[caller_id] = action_count
 
                 if action_count > self._highest_action_count:
                     self._highest_action_count = action_count
                     self._highest_action_actor = caller_id
 
-                action_record = ActionModel.from_request(self.infrastructure.statistics.run_id, message)
+                action_record = action_from_request(message)
                 # Composite messages do not have an assigned IP, because they are (in theory) executed locally. So, we
                 # select one "random" IP from nodes IP list and use it as a source IP.
                 node_id, _ = caller_id.split(".")
@@ -129,15 +177,14 @@ def _send_message(self: _Environment, message: Message, delay: int = 0) -> None:
             # Only non-composite-related messages count towards the action limit
             if message.type == MessageType.REQUEST and not self._cam.is_composite(message.id):
                 caller_id = message.platform_specific["caller_id"]
-                action_count = self._action_counts[caller_id] + 1
+                action_count = self._action_counts.get(caller_id, 0) + 1
                 self._action_counts[caller_id] = action_count
 
                 if action_count > self._highest_action_count:
                     self._highest_action_count = action_count
                     self._highest_action_actor = caller_id
 
-                self._active_actions[message.id] = ActionModel.from_request(self.infrastructure.statistics.run_id,
-                                                                            message)
+                self._active_actions[message.id] = action_from_request(message)
 
             # --------------------------------------------------------------------------------------------------------------
             # Call the behavioral model to add components to direct actions

@@ -16,7 +16,7 @@ Traffic processors: active services that act on messages passing through their n
 - every request gets a response: one dropped without a reply gets a NETWORK/FAILURE response, as if from the target
   the sender addressed, delivered directly to the sender, without traffic,
 - traffic in a session passes the processors of every node on its path,
-- an active service in `traffic_processors` that isn't a `TrafficProcessor` keeps getting `process_message`.
+- an active service in `traffic_processors` that isn't a `TrafficProcessor` is refused.
 
 The topology: a client, a load balancer, a backend and a gateway, all connected to one router.
 """
@@ -37,7 +37,11 @@ from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import ActiveService, ActiveServiceDescription, Service
 from cyst.api.logic.metadata import MetadataExtensionDescription, Visibility, FlowMetadata
-from cyst.api.network.traffic import TrafficProcessor, TrafficControl, TrafficPoint, TrafficOperation
+from cyst.api.network.node import Node
+from cyst.api.network.session import SessionKind
+from cyst.api.network.traffic import ForwardingProcessor, NextHop, TrafficProcessor, TrafficControl, TrafficPoint, \
+    TrafficOperation, TrafficPort
+from cyst.api.utils.duration import Duration, secs
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
 
@@ -101,24 +105,24 @@ class Probe(TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
-        return True, 0
+    async def process_message(self, message: Message) -> None:
+        pass
 
-    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, float]:
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         seen = Seen(self._name, control.point, message.type, message.id, message.src_ip, message.src_service,
                     message.dst_ip, message.dst_service, deepcopy(message.metadata.get(Note)))
         self.seen.append(seen)
         control.track("test:seen", seen, metadata=[truth_description.name])
 
         if self._drop == "request" and isinstance(message, Request):
-            return False, 0
+            return False, secs(0)
         if self._drop == "response" and isinstance(message, Response):
-            return False, 0
+            return False, secs(0)
         if self._reply and isinstance(message, Request):
             self._msg.send_message(self._msg.create_response(message, Status(StatusOrigin.NETWORK, StatusValue.FAILURE),
                                                              "blocked by probe", session=message.session))
-            return False, 0
-        return True, 0
+            return False, secs(0)
+        return True, secs(0)
 
 
 @dataclass
@@ -144,10 +148,10 @@ class LoadBalancer(TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
-        return True, 0
+    async def process_message(self, message: Message) -> None:
+        pass
 
-    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, float]:
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         if isinstance(message, Request) and (message.dst_ip, message.dst_service) == self._frontend:
             self._connections[message.id] = message.src_ip
             control.track("test:lb", LbLogLine(message.src_ip, self._backend[0]), metadata=[truth_description.name])
@@ -156,17 +160,16 @@ class LoadBalancer(TrafficProcessor):
         elif isinstance(message, Response) and message.id in self._connections:
             client_ip = self._connections.pop(message.id)
             control.rewrite(src_ip=self._frontend[0], src_service=self._frontend[1], dst_ip=client_ip)
-        return True, 0
+        return True, secs(0)
 
 
 class Terminated:
     """Remembers why the run was terminated, from the environment's signal."""
     termination = ""
 
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
+    async def process_message(self, message: Message) -> None:
         if isinstance(message, Signal) and message.state == ComponentState.TERMINATED:
             self.termination = message.effect_description
-        return True, 0
 
 
 class Rogue(Terminated, TrafficProcessor):
@@ -178,10 +181,10 @@ class Rogue(Terminated, TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, float]:
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         if isinstance(message, Request):
             control.rewrite(dst_ip=BACKEND_IP, dst_service="web")
-        return True, 0
+        return True, secs(0)
 
 
 class Hoarder(Terminated, TrafficProcessor):
@@ -195,16 +198,16 @@ class Hoarder(Terminated, TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, float]:
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         if not isinstance(message, Request):
-            return True, 0
+            return True, secs(0)
         if self._kept is None:
             self._kept = control
         elif self._metadata:
             self._kept.set_metadata(Note, Note("late"))
         else:
             self._kept.rewrite(dst_ip=BACKEND_IP, dst_service="web")
-        return True, 0
+        return True, secs(0)
 
 
 class Annotator(Terminated, TrafficProcessor):
@@ -222,13 +225,13 @@ class Annotator(Terminated, TrafficProcessor):
     async def run(self) -> None:
         pass
 
-    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, float]:
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         if isinstance(message, Request):
             if self._direct:
                 message.metadata.set(self._extension, self._value)
             else:
                 control.set_metadata(self._extension, self._value)
-        return True, 0
+        return True, secs(0)
 
 
 class UndeclaredAnnotator(Annotator):
@@ -236,24 +239,54 @@ class UndeclaredAnnotator(Annotator):
     operations = {TrafficOperation.REWRITE}
 
 
-class PlainProcessor(ActiveService):
-    """An active service in `traffic_processors` that isn't a TrafficProcessor."""
+class Steerer(Terminated, ForwardingProcessor):
+    """
+    Forwards the requests passing through its node by a chosen port, as an SDN agent would, and records the ports it
+    sees. With `incoming`, it tries to forward the requests addressed to its node.
+    """
 
     def __init__(self, msg, res, id, args):
-        self.processed: List[Message] = []
+        self._port = (args or {}).get("port")
+        self._incoming = (args or {}).get("incoming", False)
+        self.ingress: List[Optional[int]] = []
+        self.ports: List[TrafficPort] = []
 
     async def run(self) -> None:
         pass
 
-    async def process_message(self, message: Message) -> Tuple[bool, int]:
-        self.processed.append(message)
-        return True, 0
+    def route(self, dst: IPAddress, ports: List[TrafficPort]) -> Optional[NextHop]:
+        return NextHop(self._port) if self._port is not None else None
+
+    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
+        if not isinstance(message, Request):
+            return True, secs(0)
+        self.ingress.append(control.ingress)
+        self.ports = control.ports
+        if control.point == TrafficPoint.FORWARDED and self._port is not None:
+            control.forward(self._port)
+        if control.point == TrafficPoint.INCOMING and self._incoming:
+            control.forward()
+        return True, secs(0)
+
+
+class PlainProcessor(ActiveService):
+    """An active service in `traffic_processors` that isn't a TrafficProcessor."""
+
+    def __init__(self, msg, res, id, args):
+        pass
+
+    async def run(self) -> None:
+        pass
+
+    async def process_message(self, message: Message) -> None:
+        pass
 
 
 TEST_SERVICES = [
     ActiveServiceDescription("test_probe", "Records traffic", Probe),
     ActiveServiceDescription("test_load_balancer", "A load balancer with one backend", LoadBalancer),
     ActiveServiceDescription("test_rogue", "Rewrites without declaring it", Rogue),
+    ActiveServiceDescription("test_steerer", "Forwards by a chosen port", Steerer),
     ActiveServiceDescription("test_hoarder", "Keeps a control after its call", Hoarder),
     ActiveServiceDescription("test_annotator", "Sets metadata of passing requests", Annotator),
     ActiveServiceDescription("test_undeclared_annotator", "Sets metadata without declaring it", UndeclaredAnnotator),
@@ -536,6 +569,24 @@ class DroppedBehindLoadBalancerTest(TrafficTestCase):
         self.assertEqual((response.src_ip, response.src_service), (FRONTEND_IP, "https"))
 
 
+class BlockedConnectionTest(TrafficTestCase):
+
+    def setUp(self) -> None:
+        self.configure({"backend": [probe("backend")], "router": [probe("router")]})
+        backend = self._env.configuration.general.get_object_by_id("backend", Node)
+        [connection] = self._env.configuration.network.get_connections(backend)
+        connection.set_params(blocked=True)
+
+    def test_0000_the_request_is_lost_on_it(self):
+        request = self.send(BACKEND_IP, "web")
+
+        response = self.response()
+        self.assertEqual(response.status, DROPPED)
+        self.assertEqual(response.id, request.id)
+        self.assertEqual(self.seen("backend.probe"), [])
+        self.assertEqual(self.seen("router.probe", MessageType.RESPONSE), [])
+
+
 class DroppedResponseTest(TrafficTestCase):
 
     def setUp(self) -> None:
@@ -691,17 +742,61 @@ class SetMetadataRefusedTest(TrafficTestCase):
 
 
 # ----------------------------------------------------------------------------------------------------------------------
+# Forwarding
+# ----------------------------------------------------------------------------------------------------------------------
+class ForwardingTest(TrafficTestCase):
+    """
+    A router forwards by its routing processor; another processor can forward by a port of its choice (the last one
+    to forward decides), and sees the port a message arrived on and the node's ports.
+    """
+
+    def test_0000_by_a_chosen_port(self):
+        # Steered to the gateway's port instead of the backend's: the gateway is neither the destination nor forwards,
+        # so it doesn't take the request, and the router answers that the host is unreachable
+        self.configure({"router": [processor("test_steerer", "router", "steerer", port=3)],
+                        "backend": [probe("backend")], "gw": [probe("gw")]})
+        self.send(BACKEND_IP, "web")
+
+        self.assertEqual(self.seen("backend.probe"), [])
+        self.assertEqual(self.seen("gw.probe"), [])
+        response = self.response()
+        self.assertEqual((response.status.origin, response.status.value, response.content),
+                         (StatusOrigin.NETWORK, StatusValue.FAILURE, "Host unreachable"))
+
+    def test_0001_the_ingress_and_the_ports(self):
+        self.configure({"router": [processor("test_steerer", "router", "steerer")]})
+        self.send(BACKEND_IP, "web")
+
+        steerer = self.processor("router.steerer")
+        self.assertEqual(steerer.ingress, [0])
+        self.assertEqual([(port.index, port.neighbour) for port in steerer.ports],
+                         [(0, CLIENT_IP), (1, FRONTEND_IP), (2, BACKEND_IP), (3, GW_IP)])
+        self.assertTrue(self.response().status.value == StatusValue.SUCCESS)
+
+    def test_0002_only_passing_traffic(self):
+        self.configure({"lb": [processor("test_steerer", "lb", "steerer", incoming=True)]})
+        self._attacker.execute_action(str(FRONTEND_IP), "https", self._echo)
+
+        _, state = self._env.control.run()
+
+        self.assertEqual(state, EnvironmentState.TERMINATED)
+        self.assertIn("isn't passing through", self.processor("lb.steerer").termination)
+
+
+# ----------------------------------------------------------------------------------------------------------------------
 # Sessions
 # ----------------------------------------------------------------------------------------------------------------------
 class SessionTest(TrafficTestCase):
 
     def setUp(self) -> None:
         self.configure({"router": [probe("router")], "gw": [probe("gw")]})
+        # A VPN: the gateway routes what comes out of the tunnel on
         self._session = self._env.configuration.network.create_session("attacker", ["client", "router", "gw"],
-                                                                       src_service="attacker", dst_service="vpn")
+                                                                       src_service="attacker", dst_service="vpn",
+                                                                       kind=SessionKind.ROUTED)
 
     def test_0000_traffic_in_a_session_passes_the_processors(self):
-        # The session ends at the gateway, which isn't the destination and forwards the request to the backend.
+        # The session ends at the gateway, which isn't the destination and routes the request on to the backend.
         request = self.send(BACKEND_IP, "web", session=self._session)
 
         self.assertEqual(self.response().status.value, StatusValue.SUCCESS)
@@ -711,18 +806,17 @@ class SessionTest(TrafficTestCase):
 
 
 # ----------------------------------------------------------------------------------------------------------------------
-# Compatibility
+# Processors that aren't TrafficProcessors
 # ----------------------------------------------------------------------------------------------------------------------
-class PlainProcessorTest(TrafficTestCase):
+class PlainProcessorTest(unittest.TestCase):
 
-    def setUp(self) -> None:
-        self.configure({"backend": [processor("test_plain", "backend", "plain")]})
+    def test_0000_is_refused(self):
+        env = Environment.create()
+        for description in TEST_SERVICES:
+            env._service_store.add_service(description)
 
-    def test_0000_gets_process_message(self):
-        request = self.send(BACKEND_IP, "web")
-
-        self.assertEqual(self.response().status.value, StatusValue.SUCCESS)
-        self.assertIn(request.id, [m.id for m in self.processor("backend.plain").processed])
+        with self.assertRaisesRegex(RuntimeError, "isn't a TrafficProcessor"):
+            env.configure(*create_configuration({"backend": [processor("test_plain", "backend", "plain")]}))
 
 
 if __name__ == '__main__':
