@@ -88,12 +88,10 @@ class ActiveService(ABC):
         :type message: Message
 
         :return: A tuple indicating, whether the processing was successful and eventually, how long the processing took.
-            Depending on the role of the service, this return value results in different outcomes. For traffic,
-            processors, i.e., services that process messages before they arrive into their final destination, returning
-            (False, _) results in dropping of the message at that point. After returning (True, _) the messages is
-            passed further. For destination services the resulting value currently does not play a role. Both types of
-            services are expected to create and send an appropriate response. TODO: This should have the same result
-            as the behavioral models and return a Response. That way, there can be a failsafe built-in.
+            The value currently does not play a role: a traffic processor decides on the traffic passing its node in
+            :func:`cyst.api.network.traffic.TrafficProcessor.process_traffic`. Services are expected to create and send
+            an appropriate response. TODO: This should have the same result as the behavioral models and return a
+            Response. That way, there can be a failsafe built-in.
         """
 
 

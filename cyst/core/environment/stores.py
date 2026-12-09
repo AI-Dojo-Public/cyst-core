@@ -17,9 +17,6 @@ from cyst.api.network.node import Node
 
 from cyst.core.environment.environment_messaging import ServiceMessaging
 from cyst.core.logic.action import ActionImpl
-# from cyst.core.host.service import ServiceImpl
-# from cyst.core.network.session import SessionImpl
-# from cyst.core.network.node import NodeImpl
 
 
 class ServiceStoreImpl(ServiceStore):
@@ -61,7 +58,6 @@ class ServiceStoreImpl(ServiceStore):
         # Each service gets its own messaging, which sends its requests as from it
         service = service_description.creation_fn(ServiceMessaging(self._messaging, id), self._resources, id,
                                                   configuration)
-        #return ServiceImpl(type, service, name, owner, service_access_level, id)
 
         # service is stored according to its in-engine ID as well as its address to help with message sending
         self._service_instances[id] = service

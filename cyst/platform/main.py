@@ -28,8 +28,8 @@ from cyst.platform.environment.configuration_general import GeneralConfiguration
 from cyst.platform.environment.configuration_network import NetworkConfigurationImpl
 from cyst.platform.environment.configuration_node import NodeConfigurationImpl
 from cyst.platform.environment.configuration_service import ServiceConfigurationImpl
-from cyst.platform.environment.configurator import Configurator
 from cyst.platform.environment.message import TimeoutImpl
+from cyst.platform.environment import travel
 from cyst.platform.environment.environment_messaging import EnvironmentMessagingImpl
 from cyst.platform.network.network import Network
 from cyst.platform.network.session import SessionImpl
@@ -224,7 +224,7 @@ class CYSTPlatform(Platform, EnvironmentConfiguration):
                 else:
                     timeout.callback(timeout)
             else:
-                t: asyncio.Task = asyncio.get_running_loop().create_task(self._environment_messaging.message_depart(message))
+                t: asyncio.Task = asyncio.get_running_loop().create_task(travel.message_depart(self, message))
                 t.add_done_callback(self._finish_message_processing)
                 self._messages_processing += 1
 
@@ -233,7 +233,7 @@ class CYSTPlatform(Platform, EnvironmentConfiguration):
             arrivals.append(heappop(self._arrival_queue)[2])
 
         for message in arrivals:
-            t: asyncio.Task = asyncio.get_running_loop().create_task(self._environment_messaging.message_arrive(message))
+            t: asyncio.Task = asyncio.get_running_loop().create_task(travel.message_arrive(self, message))
             t.add_done_callback(self._finish_message_processing)
             self._messages_processing += 1
 

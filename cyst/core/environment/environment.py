@@ -58,7 +58,6 @@ from cyst.core.environment.stores import ServiceStoreImpl
 from cyst.core.environment.external_resources import ExternalResourcesImpl
 from cyst.core.logic.composite_action import CompositeActionManagerImpl
 from cyst.core.logic.metadata import MetadataExtensionRegistry, RegisteredMetadataProvider
-# from cyst.platform.environment.message import MessageImpl  # TODO: is this the correct import?
 
 
 # Environment is unlike other core implementation given an underscore-prefixed name to let python complain about
@@ -650,9 +649,6 @@ class _Environment(Environment, PlatformInterface):
                 print("Service with name {} already registered, skipping...".format(service_description.name))
             else:
                 self._service_store.add_service(service_description)
-
-        # Explicit addition of built-in active services
-        # self._service_store.add_service(firewall_service_description)
 
     def _register_actions(self) -> None:
 

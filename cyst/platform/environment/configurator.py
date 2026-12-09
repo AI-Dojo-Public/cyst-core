@@ -1,29 +1,22 @@
-import logging.config
-import collections
-
 from copy import deepcopy
-from dataclasses import dataclass, field
-from typing import List, Union, Optional, Dict, Any, Type, Tuple, Callable
+from typing import List, Union, Optional, Dict, Any, Type
 
 from cyst.api.configuration import AuthenticationTokenConfig
-from cyst.api.environment.configuration import GeneralConfiguration, ObjectType, ConfigurationObjectType
+from cyst.api.environment.configuration import ObjectType
 from cyst.api.environment.platform import Platform
 from cyst.api.host.service import ActiveService, PassiveService, Service
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration.host.service import ActiveServiceConfig, PassiveServiceConfig
-from cyst.api.configuration.infrastructure.infrastructure import InfrastructureConfig
-from cyst.api.configuration.infrastructure.log import LogConfig, LogSource, log_defaults
 from cyst.api.configuration.logic.access import AuthorizationConfig, AuthenticationProviderConfig, AccessSchemeConfig, \
     AuthorizationDomainConfig, FederatedAuthorizationConfig
 from cyst.api.configuration.logic.data import DataConfig, VolumeConfig, MountConfig
-from cyst.api.configuration.logic.exploit import VulnerableServiceConfig, ExploitParameterConfig, ExploitConfig
-from cyst.api.configuration.network.elements import PortConfig, InterfaceConfig, ConnectionConfig, RouteConfig, SessionConfig
+from cyst.api.configuration.logic.exploit import ExploitConfig
+from cyst.api.configuration.network.elements import PortConfig, InterfaceConfig, ConnectionConfig, SessionConfig
 from cyst.api.configuration.network.firewall import FirewallConfig
 from cyst.api.configuration.network.network import NetworkConfig
 from cyst.api.configuration.network.router import RouterConfig
 from cyst.api.configuration.network.switch import SwitchConfig
 from cyst.api.configuration.network.node import NodeConfig
-from cyst.api.environment.environment import Environment
 from cyst.api.host.service import AccessLevel
 from cyst.api.logic.access import AuthenticationTokenSecurity, AuthenticationProviderType
 from cyst.api.network.node import Node
@@ -171,15 +164,10 @@ class Configurator:
         # 1) Authorizations, Data and Exploits
         # 2) Passive Services
         # 3) Interfaces
-        # 4) Nodes and routers
-        # 5) Connections
+        # 4) Nodes, routers and switches
+        # 5) Connections, then what needs the whole topology (addresses behind switches)
 
         # 1) Authorizations, Data and Exploits
-        # for auth in self._authorizations:
-        #    a = self._env.policy.create_authorization(auth.identity, auth.nodes, auth.services, auth.access_level, auth.id)
-        #    self._env.policy.add_authorization(a)
-        #    self._obj_refs[auth.id] = a
-
         # Building authentication and authorization infrastructure
         # Prepare authentication tokens based on the authorizations in access schemes
         for scheme in self._access_schemes:
@@ -337,10 +325,9 @@ class Configurator:
             if isinstance(iface, PortConfig):
                 self._platform.configuration.node.create_port(iface.ip, str(iface.net.netmask), iface.index, iface.id)
             else:
-                # TODO: Missing a setting of a gateway (Really todo?)
                 self._platform.configuration.node.create_interface(iface.ip, str(iface.net.netmask), iface.index, iface.id)
 
-        # 4) Nodes
+        # 4) Nodes, routers and switches
         for node in self._nodes:
             n = self._platform.configuration.node.create_node(node.id)
             for i in node.interfaces:

@@ -122,10 +122,6 @@ class NodeImpl(Node):
             self._services[s.name] = s
 
         s.set_node(self._id)
-        # TODO: create a mechanism for reasonable running of active services
-        # Initiate active services
-        # if not s.passive:
-        #    s.active_service.run()
 
     def remove_service(self, service: Service) -> None:
         s = ServiceImpl.cast_from(service)
