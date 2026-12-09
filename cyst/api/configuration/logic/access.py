@@ -1,5 +1,6 @@
 from copy import copy
 from dataclasses import dataclass, field
+from deprecated.sphinx import versionchanged
 from enum import IntEnum
 from typing import List, Optional, Union, Tuple
 from uuid import uuid4
@@ -95,6 +96,7 @@ class AuthorizationDomainConfig(ConfigItem):
     id: str = ""
 
 
+@versionchanged(version="0.7.0", reason="The timeout is a Duration.")
 @serialize(type_check=coerce)
 @dataclass
 class AuthenticationProviderConfig(ConfigItem):

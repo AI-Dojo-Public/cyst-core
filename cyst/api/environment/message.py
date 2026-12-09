@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from deprecated.sphinx import versionadded
+from deprecated.sphinx import versionadded, versionchanged
 from enum import Enum, auto
 from flags import Flags
 from netaddr import IPAddress
@@ -71,6 +71,7 @@ class StatusValue(Enum):
     PARTIAL = 3
 
 
+@versionchanged(version="0.7.0", reason="Added SESSION_CLOSED.")
 class StatusDetail(Flags):
     """ Status detail provides another introspection mechanism to active services into the nature of failures and
     errors. Status detail follows unified naming convention WHAT_WHY, where WHY is one of the following:
@@ -388,6 +389,7 @@ class Timeout(Message, ABC):
         :return: The time of the request.
         """
 
+    @versionchanged(version="0.7.0", reason="Returns a Duration.")
     @property
     @abstractmethod
     def duration(self) -> Duration:

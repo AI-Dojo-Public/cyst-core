@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from deprecated.sphinx import versionadded
 from typing import List, Union
 from uuid import uuid4
 from serde import serialize, coerce
@@ -8,6 +9,7 @@ from cyst.api.configuration.host.service import ActiveServiceConfig
 from cyst.api.configuration.network.firewall import FirewallConfig
 
 
+@versionadded(version="0.7.0")
 @serialize(type_check=coerce)
 @dataclass
 class SwitchConfig(ConfigItem):

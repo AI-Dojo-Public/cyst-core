@@ -1,4 +1,5 @@
 from __future__ import annotations
+from deprecated.sphinx import versionchanged
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -69,6 +70,7 @@ class FlowDirection(Enum):
     RESPONSE = auto()
 
 
+@versionchanged(version="0.7.0", reason="The duration is a Duration.")
 @serde
 @dataclass
 class Flow:

@@ -1,6 +1,7 @@
 import uuid
 
 from abc import ABC, abstractmethod
+from deprecated.sphinx import versionchanged
 from enum import IntEnum
 from typing import Optional, List, Tuple
 from netaddr import IPAddress
@@ -192,6 +193,7 @@ class Authorization(ABC):
         :rtype: AccessLevel
         """
 
+    @versionchanged(version="0.7.0", reason="Returns a Duration, or None for an authorization that never expires.")
     @property
     @abstractmethod
     def expiration(self) -> Optional[Duration]:

@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from deprecated.sphinx import versionchanged
 
 from netaddr import IPAddress, IPNetwork
 from typing import Union, Optional, List
@@ -104,6 +105,7 @@ class ConnectionConfig(ConfigItem):
             raise RuntimeError(f"Connection configuration can't have an empty source or destination. Source: {self.src_ref}, Destination: {self.dst_ref}.")
 
 
+@versionchanged(version="0.7.0", reason="Added the gateway.")
 @serialize(type_check=coerce)
 @dataclass
 class RouteConfig(ConfigItem):
@@ -136,6 +138,7 @@ class RouteConfig(ConfigItem):
     gateway: Optional[IPAddress] = None
 
 
+@versionchanged(version="0.7.0", reason="Added the kind of the session.")
 @serialize(type_check=coerce)
 @dataclass
 class SessionConfig(ConfigItem):

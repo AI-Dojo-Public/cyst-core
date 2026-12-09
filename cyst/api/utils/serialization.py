@@ -23,6 +23,7 @@ Example:
 from dataclasses import field
 from typing import Any, Optional, Type
 
+from deprecated.sphinx import versionadded
 from flags import Flags
 from netaddr import IPAddress
 
@@ -68,6 +69,7 @@ def flags_field(flags_type: Type[Flags], **kwargs) -> Any:
     return field(metadata=metadata, **kwargs)
 
 
+@versionadded(version="0.7.0")
 def duration_field(**kwargs) -> Any:
     """
     Creates a dataclass field of the type Duration (or Optional[Duration]), which pyserde serializes as a number of

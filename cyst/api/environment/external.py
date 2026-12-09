@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from deprecated.sphinx import versionchanged
 from enum import Enum
 from typing import Union, Optional, Type
 from urllib.parse import ParseResult
@@ -186,6 +187,7 @@ class ExternalResources(ABC):
         :return: Nothing. This call always succeeds.
         """
 
+    @versionchanged(version="0.7.0", reason="The timeout is a Duration.")
     @abstractmethod
     async def send_async(self, resource: Union[str, Resource], data: str, params: Optional[dict[str, str]] = None, timeout: Duration = secs(0)) -> int:
         """
@@ -214,6 +216,7 @@ class ExternalResources(ABC):
             In case of some error an exception should be thrown.
         """
 
+    @versionchanged(version="0.7.0", reason="The timeout is a Duration.")
     @abstractmethod
     def send(self, resource: Union[str, Resource], data: str, params: Optional[dict[str, str]] = None, timeout: Duration = secs(0), callback_service: Optional[ActiveService] = None) -> None:
         """
@@ -247,6 +250,7 @@ class ExternalResources(ABC):
             an exception is thrown.
         """
 
+    @versionchanged(version="0.7.0", reason="The timeout is a Duration.")
     @abstractmethod
     async def fetch_async(self, resource: Union[str, Resource], params: Optional[dict[str, str]] = None, timeout: Duration = secs(0)) -> Optional[str]:
         """
@@ -270,6 +274,7 @@ class ExternalResources(ABC):
             request.
         """
 
+    @versionchanged(version="0.7.0", reason="The timeout is a Duration.")
     @abstractmethod
     def fetch(self, resource: Union[str, Resource], params: Optional[dict[str, str]] = None, timeout: Duration = secs(0), callback_service: Optional[ActiveService] = None) -> None:
         """

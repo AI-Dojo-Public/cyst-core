@@ -1,9 +1,11 @@
 from abc import abstractmethod, ABC
+from deprecated.sphinx import versionadded, versionchanged
 from enum import Enum, auto
 from netaddr import IPAddress
 from typing import List, Optional, Tuple
 
 
+@versionadded(version="0.7.0")
 class SessionKind(Enum):
     """
     What kind of tunnel a session is. The kind decides what a message in the session looks like where the session ends:
@@ -19,6 +21,7 @@ class SessionKind(Enum):
     ROUTED = auto()
 
 
+@versionchanged(version="0.7.0", reason="Sessions are tunnels and can be closed. Replaced enabled with closed.")
 class Session(ABC):
     """
     A session represents a virtual connection between two nodes in the infrastructure, i.e., a tunnel. The session
@@ -86,6 +89,7 @@ class Session(ABC):
         :rtype: Tuple[IPAddress, str]
         """
 
+    @versionadded(version="0.7.0", reason="Replaces enabled.")
     @property
     @abstractmethod
     def closed(self) -> bool:
@@ -97,6 +101,7 @@ class Session(ABC):
         :return: Whether the session is closed.
         """
 
+    @versionadded(version="0.7.0")
     @property
     @abstractmethod
     def kind(self) -> SessionKind:

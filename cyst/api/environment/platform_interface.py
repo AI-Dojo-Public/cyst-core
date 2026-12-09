@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from deprecated.sphinx import versionchanged
 from typing import Any, Mapping, Optional, Type, Union
 
 from cyst.api.environment.message import Request, Response, Message, MessageType
@@ -94,6 +95,7 @@ class PlatformInterface(ABC):
     An interface that enables platforms to communicate with the core to elicit effects.
     """
 
+    @versionchanged(version="0.7.0", reason="The delay is a Duration, and it returns None.")
     @abstractmethod
     def execute_task(self, task: Message, service: Optional[Service] = None, node: Optional[Node] = None,
                      delay: Duration = secs(0)) -> None:
@@ -120,6 +122,7 @@ class PlatformInterface(ABC):
         :return: None
         """
 
+    @versionchanged(version="0.7.0", reason="Added the delay parameter, and it returns None.")
     @abstractmethod
     def process_response(self, response: Response, delay: Duration = secs(0)) -> None:
         """

@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from deprecated.sphinx import versionchanged
 from typing import List
 
 
@@ -11,6 +12,7 @@ class ActionParameterModel:
     value: str
 
 
+@versionchanged(version="0.7.0", reason="Removed from_request and set_response.")
 @dataclass
 class ActionModel:
     # Request part

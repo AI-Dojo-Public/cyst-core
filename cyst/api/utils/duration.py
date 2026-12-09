@@ -1,8 +1,10 @@
 import copy
 import datetime
+from deprecated.sphinx import versionadded, versionchanged
 from typing import Self
 
 
+@versionchanged(version="0.7.0", reason="Durations are values: the chained methods return a new duration. Added arithmetic and comparison.")
 class Duration:
     """
     Duration class provides a subjectively more esthetically pleasing thin syntactical wrapper over Python's timedelta.
@@ -76,6 +78,7 @@ class Duration:
     def usecs(self, value: float) -> Self:
         return self._with("_usecs", value)
 
+    @versionadded(version="0.7.0")
     def to_timedelta(self) -> datetime.timedelta:
         return datetime.timedelta(weeks=self._weeks, days=self._days, hours=self._hours, minutes=self._mins,
                                   seconds=self._secs, milliseconds=self._msecs, microseconds=self._usecs)
@@ -83,6 +86,7 @@ class Duration:
     def to_float(self) -> float:
         return self.to_timedelta().total_seconds()
 
+    @versionadded(version="0.7.0")
     @staticmethod
     def from_timedelta(delta: datetime.timedelta) -> 'Duration':
         return Duration().days(delta.days).secs(delta.seconds).usecs(delta.microseconds)

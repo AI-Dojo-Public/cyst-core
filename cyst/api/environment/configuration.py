@@ -2,6 +2,7 @@ import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
+from deprecated.sphinx import versionadded, versionchanged
 from typing import Any, List, Optional, Union, Dict, TypeVar, Type, Tuple
 from netaddr import IPAddress, IPNetwork
 
@@ -232,6 +233,7 @@ class NodeConfiguration(ABC):
         :return: An instance of a node in the simulation.
         """
 
+    @versionchanged(version="0.7.0", reason="Removed the messaging parameter.")
     @abstractmethod
     def create_router(self, id: str) -> Node:
         """
@@ -246,6 +248,7 @@ class NodeConfiguration(ABC):
         :return: An instance of a router in the simulation.
         """
 
+    @versionadded(version="0.7.0")
     @abstractmethod
     def create_switch(self, id: str) -> Node:
         """
@@ -308,6 +311,7 @@ class NodeConfiguration(ABC):
         :return: An instance of a network interface.
         """
 
+    @versionchanged(version="0.7.0", reason="Added the gateway parameter.")
     @abstractmethod
     def create_route(self, net: IPNetwork, port: int, metric: int, id: str = "",
                      gateway: Optional[IPAddress] = None) -> Route:
@@ -415,6 +419,7 @@ class NodeConfiguration(ABC):
         :return: None
         """
 
+    @versionchanged(version="0.7.0", reason="Only a TrafficProcessor can be added.")
     @abstractmethod
     def add_traffic_processor(self, node: Node, processor: ActiveService) -> None:
         """
@@ -437,6 +442,7 @@ class NodeConfiguration(ABC):
         :return: None
         """
 
+    @versionchanged(version="0.7.0", reason="Works on any node that routes, and raises on others.")
     @abstractmethod
     def add_route(self, node: Node, *route: Route) -> None:
         """
@@ -453,6 +459,7 @@ class NodeConfiguration(ABC):
             more than one other router.
         """
 
+    @versionchanged(version="0.7.0", reason="Works on any node that routes, and raises on others.")
     @abstractmethod
     def list_routes(self, node: Node) -> List[Route]:
         """
@@ -466,6 +473,7 @@ class NodeConfiguration(ABC):
         :raises RuntimeError: If the node doesn't route.
         """
 
+    @versionadded(version="0.7.0", reason="Replaces add_routing_rule.")
     @abstractmethod
     def add_firewall_rule(self, node: Node, chain: FirewallChainType, rule: FirewallRule) -> None:
         """
@@ -484,6 +492,7 @@ class NodeConfiguration(ABC):
         :raises RuntimeError: If the node doesn't have a firewall.
         """
 
+    @versionadded(version="0.7.0", reason="Replaces set_routing_policy.")
     @abstractmethod
     def set_firewall_policy(self, node: Node, chain: FirewallChainType, policy: FirewallPolicy) -> None:
         """
@@ -862,6 +871,7 @@ class NetworkConfiguration(ABC):
         :return: A list of connections that are connected to the node.
         """
 
+    @versionchanged(version="0.7.0", reason="Added the kind parameter.")
     @abstractmethod
     def create_session(self, owner: str, waypoints: List[Union[str, Node]], src_service: Optional[str] = None,
                        dst_service: Optional[str] = None, parent: Optional[Session] = None, defer: bool = False,
@@ -910,6 +920,7 @@ class NetworkConfiguration(ABC):
         :return: An instance of a created session (unless deferred, than it always return null)
         """
 
+    @versionadded(version="0.7.0")
     @abstractmethod
     def close_session(self, session: Session) -> None:
         """
@@ -939,6 +950,7 @@ class NetworkConfiguration(ABC):
         :return: A new session that is a combination of both the original ones.
         """
 
+    @versionchanged(version="0.7.0", reason="Added the kind parameter.")
     @abstractmethod
     def create_session_from_message(self, message: Message, reverse_direction: bool = False,
                                     kind: SessionKind = SessionKind.PROXY) -> Session:
@@ -1109,6 +1121,7 @@ class AccessConfiguration(ABC):
     Access configuration enables manipulation of authentication and authorization primitives, creation of access schemes
     and evaluation of authentication tokens.
     """
+    @versionchanged(version="0.7.0", reason="The timeout is a Duration.")
     @abstractmethod
     def create_authentication_provider(self, provider_type: AuthenticationProviderType,
                                        token_type: AuthenticationTokenType, security: AuthenticationTokenSecurity,

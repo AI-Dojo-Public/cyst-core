@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from deprecated.sphinx import versionchanged
 from typing import List, Optional, Dict
 from netaddr import IPAddress
 
@@ -6,6 +7,7 @@ from cyst.api.host.service import Service
 from cyst.api.network.elements import Interface
 
 
+@versionchanged(version="0.7.0", reason="Removed type and gateway.")
 class Node(ABC):
     """
     A network node is a main building block of simulation topology. It is modelled as a collection of services and a

@@ -1,6 +1,7 @@
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from deprecated.sphinx import versionchanged
 from typing import Optional, Tuple
 from netaddr import IPNetwork, IPAddress
 from uuid import uuid4
@@ -9,6 +10,7 @@ from cyst.api.environment.message import Message
 from cyst.api.utils.duration import Duration
 
 
+@versionchanged(version="0.7.0", reason="Added the gateway. Routes are no longer ordered by comparison.")
 @dataclass
 class Route:
     """
@@ -104,6 +106,7 @@ class Connection(ABC):
     connection properties, such as delay or packet drops.
     """
 
+    @versionchanged(version="0.7.0", reason="Returns a Duration.")
     @property
     @abstractmethod
     def delay(self) -> Duration:
@@ -122,6 +125,7 @@ class Connection(ABC):
         :rtype: bool
         """
 
+    @versionchanged(version="0.7.0", reason="The delay is a Duration.")
     @abstractmethod
     def set_params(self, delay: Optional[Duration] = None, blocked: Optional[bool] = None) -> None:
         """
@@ -134,6 +138,7 @@ class Connection(ABC):
         :type blocked: bool
         """
 
+    @versionchanged(version="0.7.0", reason="Returns a Duration, or None for a dropped message.")
     @abstractmethod
     def evaluate(self, message: Message) -> Tuple[Optional[Duration], Message]:
         """
