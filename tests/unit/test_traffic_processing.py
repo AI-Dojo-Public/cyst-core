@@ -16,7 +16,7 @@ Traffic processors: active services that act on messages passing through their n
 - every request gets a response: one dropped without a reply gets a NETWORK/FAILURE response, as if from the target
   the sender addressed, delivered directly to the sender, without traffic,
 - traffic in a session passes the processors of every node on its path,
-- an active service in `traffic_processors` that isn't a `TrafficProcessor` keeps getting `process_message`.
+- an active service in `traffic_processors` that isn't a `TrafficProcessor` is refused.
 
 The topology: a client, a load balancer, a backend and a gateway, all connected to one router.
 """
