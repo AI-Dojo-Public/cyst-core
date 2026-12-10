@@ -6,7 +6,7 @@ Authentication tokens: an interim fix until tokens are redesigned.
 - tokens created for authorizations of access schemes have predictable IDs, "<provider ID>.<identity>",
 - tokens configured at the top level are instantiated, and a token configuration referenced from several places is
   instantiated once,
-- a token referring to a provider that is not a part of any access scheme fails with a clear error.
+- a token referring to a provider that no service uses fails with a clear error.
 """
 import unittest
 from copy import deepcopy
@@ -173,15 +173,14 @@ class TopLevelTokenTest(TokenTestCase):
 
 class ConfigurationErrorTest(unittest.TestCase):
 
-    def test_0000_token_for_a_provider_outside_access_schemes(self):
-        # The provider is attached to a service, but no access scheme uses it, so it is never instantiated.
+    def test_0000_token_for_a_provider_no_service_uses(self):
+        # No service uses the provider, neither in an access scheme nor on its own, so it is never instantiated.
         unused = provider("unused_auth")
         token = AuthenticationTokenConfig(identity="user1", providers=[unused.ref], id="orphan_token")
         node = NodeConfig(
             active_services=[],
             passive_services=[PassiveServiceConfig(name="ssh", owner="root", version="8.9.0", local=False,
                                                    access_level=AccessLevel.LIMITED,
-                                                   authentication_providers=[unused],
                                                    private_authorizations=[token])],
             shell="",
             traffic_processors=[],
@@ -190,7 +189,7 @@ class ConfigurationErrorTest(unittest.TestCase):
         )
 
         env = Environment.create()
-        with self.assertRaisesRegex(ConfigurationError, "unused_auth"):
+        with self.assertRaisesRegex(ConfigurationError, "orphan_token.*no service uses"):
             env.configure(unused, token, node)
             env.control.init()
 
