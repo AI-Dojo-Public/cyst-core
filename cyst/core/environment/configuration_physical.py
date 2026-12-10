@@ -8,6 +8,7 @@ from cyst.api.environment.environment import Environment
 from cyst.api.environment.physical import PhysicalAccess, PhysicalLocation, PhysicalConnection
 from cyst.api.network.node import Node
 from cyst.api.utils.duration import Duration
+from cyst.api.environment.errors import ConfigurationError
 from cyst.core.environment.physical import PhysicalAccessImpl, PhysicalConnectionImpl, PhysicalLocationImpl
 
 
@@ -32,7 +33,7 @@ class PhysicalConfigurationImpl(PhysicalConfiguration):
 
     def remove_physical_location(self, location_id: str) -> None:
         if location_id not in self._locations:
-            raise ValueError(f"Location '{location_id}' does not exist.")
+            raise ConfigurationError(f"Location '{location_id}' does not exist.")
 
         del self._locations[location_id]
         self._connections = {
@@ -46,26 +47,26 @@ class PhysicalConfigurationImpl(PhysicalConfiguration):
     def add_physical_access(self, location_id: str, access: PhysicalAccess) -> None:
         location = self.get_physical_location(location_id)
         if not location:
-            raise ValueError(f"Location '{location_id}' does not exist.")
+            raise ConfigurationError(f"Location '{location_id}' does not exist.")
         location.access.append(access)
 
     def get_physical_accesses(self, location_id: str) -> List[PhysicalAccess]:
         location = self.get_physical_location(location_id)
         if not location:
-            raise ValueError(f"Location '{location_id}' does not exist.")
+            raise ConfigurationError(f"Location '{location_id}' does not exist.")
         return location.access
 
     def remove_physical_access(self, location_id: str, access: PhysicalAccess) -> None:
         location = self.get_physical_location(location_id)
         if not location:
-            raise ValueError(f"Location '{location_id}' does not exist.")
+            raise ConfigurationError(f"Location '{location_id}' does not exist.")
         location.access.remove(access)
 
     def add_physical_connection(self, origin: str, destination: str, travel_time: Duration) -> None:
         if origin not in self._locations:
-            raise ValueError(f"Origin location '{origin}' does not exist.")
+            raise ConfigurationError(f"Origin location '{origin}' does not exist.")
         if destination not in self._locations:
-            raise ValueError(f"Destination location '{destination}' does not exist.")
+            raise ConfigurationError(f"Destination location '{destination}' does not exist.")
 
         if (origin, destination) in self._connections or (destination, origin) in self._connections:
             return
@@ -75,9 +76,9 @@ class PhysicalConfigurationImpl(PhysicalConfiguration):
 
     def remove_physical_connection(self, origin: str, destination: str) -> None:
         if origin not in self._locations:
-            raise ValueError(f"Origin location '{origin}' does not exist.")
+            raise ConfigurationError(f"Origin location '{origin}' does not exist.")
         if destination not in self._locations:
-            raise ValueError(f"Destination location '{destination}' does not exist.")
+            raise ConfigurationError(f"Destination location '{destination}' does not exist.")
 
         if (origin, destination) in self._connections:
             self._connections.pop((origin, destination), None)
@@ -87,9 +88,9 @@ class PhysicalConfigurationImpl(PhysicalConfiguration):
 
     def get_physical_connections(self, origin: str, destination: str | None) -> List[PhysicalConnection]:
         if origin not in self._locations:
-            raise ValueError(f"Origin location '{origin}' does not exist.")
+            raise ConfigurationError(f"Origin location '{origin}' does not exist.")
         if destination is not None and destination not in self._locations:
-            raise ValueError(f"Destination location '{destination}' does not exist.")
+            raise ConfigurationError(f"Destination location '{destination}' does not exist.")
 
         if destination:
             return [self._connections.get((origin, destination)) or self._connections.get((destination, origin))]
@@ -101,7 +102,7 @@ class PhysicalConfigurationImpl(PhysicalConfiguration):
     def place_asset(self, location_id: str, asset: str) -> None:
         location = self.get_physical_location(location_id)
         if not location:
-            raise ValueError(f"Location '{location_id}' does not exist.")
+            raise ConfigurationError(f"Location '{location_id}' does not exist.")
 
         current_location = self.get_location(asset)
         if current_location and current_location != location_id:
@@ -114,16 +115,16 @@ class PhysicalConfigurationImpl(PhysicalConfiguration):
     def remove_asset(self, location_id: str, asset: str) -> None:
         location = self.get_physical_location(location_id)
         if not location:
-            raise ValueError(f"Location '{location_id}' does not exist.")
+            raise ConfigurationError(f"Location '{location_id}' does not exist.")
 
         if asset in location.assets:
             location.assets.remove(asset)
 
     def move_asset(self, origin: str, destination: str, asset: str) -> Tuple[bool, str, str]:
         if origin not in self._locations:
-            raise ValueError(f"Origin location '{origin}' does not exist.")
+            raise ConfigurationError(f"Origin location '{origin}' does not exist.")
         if destination not in self._locations:
-            raise ValueError(f"Destination location '{destination}' does not exist.")
+            raise ConfigurationError(f"Destination location '{destination}' does not exist.")
 
         if (origin, destination) not in self._connections and (destination, origin) not in self._connections:
             return False, origin, "No connection between locations"
@@ -135,7 +136,7 @@ class PhysicalConfigurationImpl(PhysicalConfiguration):
         try:
             self.env.configuration.general.get_object_by_id(asset, Node)
             asset_type = "Node"
-        except KeyError or AttributeError:
+        except (KeyError, TypeError):
             asset_type = "User"
 
         # TODO determine if the asset is user by asking user manager, instead of this try-except block
@@ -166,7 +167,7 @@ class PhysicalConfigurationImpl(PhysicalConfiguration):
     def get_assets(self, location_id: str) -> List[str]:
             location = self.get_physical_location(location_id)
             if not location:
-                raise ValueError(f"Location '{location_id}' does not exist.")
+                raise ConfigurationError(f"Location '{location_id}' does not exist.")
             return location.assets
 
     def get_location(self, asset: str) -> str:

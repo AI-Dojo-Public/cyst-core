@@ -4,13 +4,11 @@ from deprecated.sphinx import versionchanged
 from netaddr import IPAddress, IPNetwork
 from typing import Union, Optional, List
 from uuid import uuid4
-from serde import serialize, coerce
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.network.session import SessionKind
 
 
-@serialize(type_check=coerce)
 @dataclass
 class PortConfig(ConfigItem):
     """ Configuration of a network port.
@@ -38,7 +36,6 @@ class PortConfig(ConfigItem):
     id: str = ""
 
 
-@serialize(type_check=coerce)
 @dataclass
 class InterfaceConfig(ConfigItem):
     """ Configuration of a network interface.
@@ -64,7 +61,6 @@ class InterfaceConfig(ConfigItem):
     id: str = ""
 
 
-@serialize(type_check=coerce)
 @dataclass
 class ConnectionConfig(ConfigItem):
     """ Configuration of a network connection.
@@ -106,7 +102,6 @@ class ConnectionConfig(ConfigItem):
 
 
 @versionchanged(version="0.7.0", reason="Added the gateway.")
-@serialize(type_check=coerce)
 @dataclass
 class RouteConfig(ConfigItem):
     """ Configuration of a network route.
@@ -139,7 +134,6 @@ class RouteConfig(ConfigItem):
 
 
 @versionchanged(version="0.7.0", reason="Added the kind of the session.")
-@serialize(type_check=coerce)
 @dataclass
 class SessionConfig(ConfigItem):
     """ Configuration of a session.

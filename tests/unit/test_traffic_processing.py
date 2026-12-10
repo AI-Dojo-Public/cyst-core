@@ -42,6 +42,7 @@ from cyst.api.network.session import SessionKind
 from cyst.api.network.traffic import ForwardingProcessor, NextHop, TrafficProcessor, TrafficControl, TrafficPoint, \
     TrafficOperation, TrafficPort
 from cyst.api.utils.duration import Duration, secs
+from cyst.api.environment.errors import ConfigurationError
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
 
@@ -815,7 +816,7 @@ class PlainProcessorTest(unittest.TestCase):
         for description in TEST_SERVICES:
             env._service_store.add_service(description)
 
-        with self.assertRaisesRegex(RuntimeError, "isn't a TrafficProcessor"):
+        with self.assertRaisesRegex(ConfigurationError, "isn't a TrafficProcessor"):
             env.configure(*create_configuration({"backend": [processor("test_plain", "backend", "plain")]}))
 
 

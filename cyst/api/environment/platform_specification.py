@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from deprecated.sphinx import versionadded
 from enum import Enum, auto
 
 
@@ -30,3 +31,12 @@ class PlatformSpecification:
     """
     type: PlatformType
     provider: str
+
+    @versionadded(version="0.7.0")
+    def __str__(self) -> str:
+        """
+        The canonical string form of the specification, "<provider>:<type>", e.g., "CYST:SIMULATED_TIME".
+
+        :return: The string form.
+        """
+        return f"{self.provider}:{self.type.name}"

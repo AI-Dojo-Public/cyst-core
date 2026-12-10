@@ -11,6 +11,7 @@ from cyst.api.host.service import Service
 from cyst.api.logic.access import AccessLevel
 from cyst.api.logic.data import Data, DataAccess, DataTimes, Mount, Volume
 from cyst.api.network.node import Node
+from cyst.api.environment.errors import ConfigurationError
 
 from cyst.platform.host.service import PassiveServiceImpl
 from cyst.platform.logic.data import DataImpl, MountImpl, VolumeImpl, normalize_path
@@ -35,8 +36,8 @@ class DataConfigurationImpl(DataConfiguration):
     def delete_volume(self, volume: Volume) -> None:
         volume = VolumeImpl.cast_from(volume)
         if volume.mounts:
-            raise RuntimeError(f"The volume {volume.id} is mounted at {', '.join(m.path for m in volume.mounts)}. "
-                               f"Unmount it first.")
+            raise ConfigurationError(f"The volume {volume.id} is mounted at "
+                                     f"{', '.join(m.path for m in volume.mounts)}. Unmount it first.")
         volume.clear()
 
     def wipe_volume(self, volume: Volume) -> None:
@@ -47,14 +48,14 @@ class DataConfigurationImpl(DataConfiguration):
     def mount(self, volume: Volume, path: str, read_only: bool = False, node: Optional[Node] = None,
               service: Optional[Service] = None) -> Mount:
         if (node is None) == (service is None):
-            raise ValueError("Exactly one of node and service must be provided to mount a volume.")
+            raise ConfigurationError("Exactly one of node and service must be provided to mount a volume.")
 
         if node is not None:
             owner = NodeImpl.cast_from(node)
         elif isinstance(service, PassiveServiceImpl):
             owner = service
         else:
-            raise ValueError("Volumes can be mounted only on nodes and passive services.")
+            raise ConfigurationError("Volumes can be mounted only on nodes and passive services.")
 
         volume = VolumeImpl.cast_from(volume)
         mount = MountImpl(volume, path, read_only, owner)

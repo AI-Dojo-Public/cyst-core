@@ -2,7 +2,6 @@ from dataclasses import dataclass, field
 from deprecated.sphinx import versionchanged
 from typing import List, Union, Optional
 from uuid import uuid4
-from serde import serialize, coerce
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration.host.service import ActiveServiceConfig
@@ -11,7 +10,6 @@ from cyst.api.configuration.network.firewall import FirewallConfig
 
 
 @versionchanged(version="0.7.0", reason="A router is a node with the routing processor. Without a firewall, it lets all traffic pass.")
-@serialize(type_check=coerce)
 @dataclass
 class RouterConfig(ConfigItem):
     """ Configuration of a network router.

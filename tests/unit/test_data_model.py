@@ -30,6 +30,7 @@ from cyst.api.environment.environment import Environment
 from cyst.api.host.service import Service
 from cyst.api.logic.data import Data, DataAccess, DataTimes, Volume
 from cyst.api.network.node import Node
+from cyst.api.environment.errors import ConfigurationError
 
 COHORT = "/data/projx/cohort_2023.parquet"
 
@@ -372,7 +373,7 @@ class VolumeTest(DataTestCase):
         self.assertIsNone(self.data.resolve(self.pod, COHORT))
 
     def test_0002_delete_only_when_not_mounted(self):
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(ConfigurationError):
             self.data.delete_volume(self.scratch)
 
         [mount] = [m for m in self.data.mounts(self.host) if m.path == "/tmp"]

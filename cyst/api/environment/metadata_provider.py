@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from deprecated.sphinx import versionchanged
+from deprecated.sphinx import versionadded, versionchanged
 from typing import Callable, List
 
 from cyst.api.environment.configuration import ActionConfiguration
@@ -8,9 +8,10 @@ from cyst.api.environment.stores import ActionStore
 from cyst.api.environment.message import Message
 from cyst.api.logic.action import Action
 from cyst.api.logic.metadata import Metadata
+from cyst.api.environment.plugins import Plugin, PluginDescription
 
 
-class MetadataProvider(ABC):
+class MetadataProvider(Plugin, ABC):
     """
     Metadata providers supply messages with observables that an action of their namespace would produce in real life,
     such as flow information. Conclusions drawn from observing traffic, such as IDS alerts, are not metadata (see
@@ -43,7 +44,7 @@ class MetadataProvider(ABC):
 
 @versionchanged(version="0.7.0", reason="Mandatory version.")
 @dataclass
-class MetadataProviderDescription:
+class MetadataProviderDescription(PluginDescription):
     """ A description of a metadata provider which should be registered into the system.
 
     :param namespace: A namespace of actions that this provider works with.
@@ -69,3 +70,16 @@ class MetadataProviderDescription:
     description: str
     creation_fn: Callable[[], MetadataProvider]
     provides: List[str] = field(default_factory=list)
+
+    @property
+    @versionadded(version="0.7.0")
+    def key(self) -> str:
+        """
+        The key of the plugin, unique within its plugin group: its namespace. See
+        :class:`cyst.api.environment.plugins.PluginDescription`.
+
+        :return: The key.
+        """
+        return self.namespace
+
+

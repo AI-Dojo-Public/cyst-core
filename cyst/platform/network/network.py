@@ -9,6 +9,7 @@ from cyst.api.environment.configuration import GeneralConfiguration
 from cyst.api.network.elements import Route
 from cyst.api.network.node import Node
 from cyst.api.network.traffic import TrafficPort
+from cyst.api.environment.errors import ConfigurationError
 
 from cyst.platform.network.elements import Connection, ConnectionImpl, Hop, Endpoint, Resolver, InterfaceImpl, PortImpl
 from cyst.platform.network.node import NodeImpl
@@ -225,10 +226,10 @@ class Network(Resolver):
     def resolve_ip(self, id: str, port: int) -> IPAddress:
         node = self.get_node_by_id(id)
         if not node:
-            raise ValueError("Nonexistent node id provided for resolving")
+            raise ConfigurationError("Nonexistent node id provided for resolving")
 
         if not node.port(port):
-            raise ValueError("Nonexistent port id provided for resolving")
+            raise ConfigurationError("Nonexistent port id provided for resolving")
 
         return node.port(port).ip
 
@@ -433,23 +434,23 @@ class Network(Resolver):
         routers = [self.get_node_by_id(id).port(index) for id, index in self._routers_on_link(node, interface)]
         networks = {port.net.cidr for port in routers if port.net is not None}
         if len(networks) != 1:
-            raise RuntimeError(f"The interface {interface.index} of the node {node.id} has no address, and its switched "
-                               f"segment doesn't have the router port of exactly one network to get one from (it has "
-                               f"{len(networks)}).")
+            raise ConfigurationError(f"The interface {interface.index} of the node {node.id} has no address, and its "
+                                     f"switched segment doesn't have the router port of exactly one network to get one "
+                                     f"from (it has {len(networks)}).")
         network = networks.pop()
         # The default gateway: the segment's router, or of several, the one at the network's first address
         gateways = {port.ip for port in routers if port.net is not None}
         first = next(iter(network.iter_hosts()))
         if len(gateways) > 1 and first not in gateways:
-            raise RuntimeError(f"The interface {interface.index} of the node {node.id} has no address, and its switched "
-                               f"segment has several routers, none at the first address of {network} to be its "
-                               f"default gateway.")
+            raise ConfigurationError(f"The interface {interface.index} of the node {node.id} has no address, and its "
+                                     f"switched segment has several routers, none at the first address of {network} to "
+                                     f"be its default gateway.")
         gateway = gateways.pop() if len(gateways) == 1 else first
         taken = {p.ip for n in self.nodes() for p in n.interfaces if p.ip is not None and p.ip in network}
         address = next((host for host in network.iter_hosts() if host not in taken), None)
         if address is None:
-            raise RuntimeError(f"There is no free address in {network} for the interface {interface.index} of the node "
-                               f"{node.id}.")
+            raise ConfigurationError(f"There is no free address in {network} for the interface {interface.index} of "
+                                     f"the node {node.id}.")
         interface.set_ip(address)
         interface.set_net(IPNetwork(f"{address}/{network.prefixlen}"))
         interface.set_gateway(gateway)
@@ -469,8 +470,9 @@ class Network(Resolver):
             return
         routers = self._routers_on_link(node, PortImpl.cast_from(port))
         if len(routers) != 1:
-            raise RuntimeError(f"The route to {route.net} of the router {node.id} leads by the port {route.port} to a "
-                               f"switched segment with {len(routers)} other routers; the route needs a gateway.")
+            raise ConfigurationError(f"The route to {route.net} of the router {node.id} leads by the port {route.port} "
+                                     f"to a switched segment with {len(routers)} other routers; the route needs a "
+                                     f"gateway.")
 
     def _path_between(self, src: NodeImpl, dst: NodeImpl) -> Optional[List[Hop]]:
         """The hops from one node to another: the link between them, or the hops the nodes' routing takes."""
@@ -502,7 +504,7 @@ class Network(Resolver):
                        dst_service: Optional[str], parent: Optional[Session], reverse: bool, id: Optional[str],
                        kind: SessionKind = SessionKind.PROXY) -> Session:
         if len(waypoints) < 2:
-            raise ValueError("The session path needs at least two ids")
+            raise ConfigurationError("The session path needs at least two ids")
 
         nodes = [self.get_node_by_id(w) if isinstance(w, str) else NodeImpl.cast_from(w) for w in waypoints]
 
@@ -522,7 +524,8 @@ class Network(Resolver):
             session_reversed = True
 
         if not session_constructed:
-            raise RuntimeError(f"Could not find connection between the waypoints {waypoints} to establish a session")
+            raise ConfigurationError(f"Could not find connection between the waypoints {waypoints} to establish a "
+                                     f"session")
 
         # If the session was constructed from the end to front, we need to reverse the path
         if session_reversed:

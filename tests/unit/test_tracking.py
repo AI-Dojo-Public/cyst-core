@@ -5,8 +5,7 @@ Tracking: the simulation's own records in the data store, as opposed to cyst-cor
   them back,
 - cyst-core adds the simulation time and, on request, copies values of metadata extensions of a linked message, hidden
   ones included, so that no one outside cyst-core reads hidden values during the run,
-- the data store backends store the entries,
-- serialization: `ip_field` and `flags_field` helpers for pyserde, and the built-in `cyst:flow` following them.
+- the data store backends store the entries.
 """
 import os
 import tempfile
@@ -16,26 +15,21 @@ from typing import List, Optional
 from unittest import mock
 
 from netaddr import IPAddress
-from serde import serde, to_dict, from_dict
 
 from cyst.api.configuration import NodeConfig, PassiveServiceConfig, AccessLevel, InterfaceConfig, IPNetwork
 from cyst.api.environment.environment import Environment
 from cyst.api.environment.message import Request
 from cyst.api.environment.stores import TrackedEntry
-from cyst.api.logic.metadata import MetadataExtensionDescription, Visibility, FlowMetadata, Flow, FlowDirection, \
-    TCPFlags, Protocol
-from cyst.api.utils.duration import secs
-from cyst.api.utils.serialization import ip_field, flags_field
+from cyst.api.logic.metadata import MetadataExtensionDescription, Visibility, FlowMetadata
 
 TARGET_IP = "10.0.0.2"
 
 
-@serde
 @dataclass
 class EvidenceEvent:
     """A tracked entry, like a behavioral model would define one."""
     component: str
-    observed_ip: Optional[IPAddress] = ip_field(default=None)
+    observed_ip: Optional[IPAddress] = None
     lines: List[str] = field(default_factory=list)
 
 
@@ -261,49 +255,6 @@ class BatchTrackingTest(SqliteTestCase):
         entry = self._env.infrastructure.tracking.tracked("test:evidence")[0]
         self.assertEqual(entry.entry, EvidenceEvent("kube_api"))
         self.assertEqual(entry.metadata, {"test:truth": Truth(actor="attacker")})
-
-
-# ----------------------------------------------------------------------------------------------------------------------
-# Serialization
-# ----------------------------------------------------------------------------------------------------------------------
-@serde
-@dataclass
-class WithHelpers:
-    ip: Optional[IPAddress] = ip_field(default=None)
-    flags: TCPFlags = flags_field(TCPFlags, default=TCPFlags.S)
-
-
-class SerializationTest(unittest.TestCase):
-
-    def test_0000_ip_field_round_trips(self):
-        value = WithHelpers(ip=IPAddress("10.200.0.17"))
-
-        self.assertEqual(to_dict(value)["ip"], "10.200.0.17")
-        self.assertEqual(from_dict(WithHelpers, to_dict(value)), value)
-
-    def test_0001_ip_field_keeps_none(self):
-        self.assertEqual(from_dict(WithHelpers, to_dict(WithHelpers())), WithHelpers())
-
-    def test_0002_flags_field_round_trips(self):
-        value = WithHelpers(flags=TCPFlags.S | TCPFlags.A)
-
-        self.assertEqual(from_dict(WithHelpers, to_dict(value)), value)
-
-    def test_0003_tracked_entry_round_trips(self):
-        event = EvidenceEvent("rancher_ingress", observed_ip=IPAddress("10.10.0.20"), lines=["GET /k8s/clusters"])
-
-        self.assertEqual(from_dict(EvidenceEvent, to_dict(event)), event)
-
-    def test_0004_flow_metadata_round_trips(self):
-        # The built-in cyst:flow follows the guidance it gives to plugins.
-        flow = FlowMetadata(src_ip=IPAddress("10.200.0.17"), dst_ip=IPAddress("10.20.0.10"), dst_service="kube_api",
-                            flows=[Flow(id="1", direction=FlowDirection.REQUEST, packet_count=12, duration=secs(3),
-                                        flags=TCPFlags.S | TCPFlags.A, protocol=Protocol.TCP)])
-
-        self.assertEqual(from_dict(FlowMetadata, to_dict(flow)), flow)
-
-    def test_0005_empty_flow_metadata_round_trips(self):
-        self.assertEqual(from_dict(FlowMetadata, to_dict(FlowMetadata())), FlowMetadata())
 
 
 if __name__ == '__main__':

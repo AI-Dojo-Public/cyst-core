@@ -12,6 +12,7 @@ from cyst.api.network.elements import Route, Interface, Port
 from cyst.api.logic.access import AccessLevel
 from cyst.api.network.firewall import FirewallChainType, FirewallPolicy, FirewallRule
 from cyst.api.network.node import Node
+from cyst.api.environment.errors import ConfigurationError
 
 from cyst.platform.host.service import ServiceImpl
 from cyst.platform.network.elements import InterfaceImpl, PortImpl
@@ -116,7 +117,7 @@ def _create_node(self: CYSTPlatform, id: str, ip: Union[str, IPAddress] = "", ma
 def _firewall(node: Node, attempt: str) -> FirewallImpl:
     node = NodeImpl.cast_from(node)
     if not node.firewall:
-        raise RuntimeError(f"Attempting to {attempt} a node that doesn't have a firewall: {node.id}")
+        raise ConfigurationError(f"Attempting to {attempt} a node that doesn't have a firewall: {node.id}")
     return node.firewall
 
 
@@ -124,7 +125,7 @@ def _routing(node: Node, attempt: str) -> RoutingProcessor:
     node = NodeImpl.cast_from(node)
     routing = next((p for p in node.traffic_processors if isinstance(p, RoutingProcessor)), None)
     if not routing:
-        raise RuntimeError(f"Attempting to {attempt} a node that doesn't route: {node.id}")
+        raise ConfigurationError(f"Attempting to {attempt} a node that doesn't route: {node.id}")
     return routing
 
 

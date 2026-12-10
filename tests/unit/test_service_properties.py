@@ -11,7 +11,7 @@ import unittest
 from dataclasses import dataclass, field
 from typing import Any, Dict, List
 
-from serde import to_dict
+import jsonpickle
 
 from cyst.api.configuration import NodeConfig, PassiveServiceConfig, AccessLevel, ConfigParameter, \
     ConfigParametrization, ConfigParameterSingle, ConfigParameterValueType
@@ -88,13 +88,14 @@ class ConfigurationTest(unittest.TestCase):
 
         self.assertEqual(second.properties, {})
 
-    def test_0002_configuration_with_properties_serializes(self):
+    def test_0002_configuration_with_properties_survives_saving(self):
         config = create_configuration(audit_properties())[0].passive_services[1]
 
-        serialized = to_dict(config)
+        # As GeneralConfiguration.save_configuration() and load_configuration() do it
+        loaded = jsonpickle.decode(jsonpickle.encode(config, make_refs=False))
 
-        self.assertIn("properties", serialized)
-        self.assertEqual(serialized["properties"]["test:retention_days"], 30)
+        self.assertEqual(loaded.properties["test:retention_days"], 30)
+        self.assertEqual(loaded, config)
 
 
 class RuntimeTest(EnvironmentTestCase):

@@ -2,13 +2,11 @@ from dataclasses import dataclass, field
 from deprecated.sphinx import versionchanged
 from typing import Any, Dict, List, Optional, Union
 from uuid import uuid4
-from serde import serialize, coerce
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.logic.data import DataAccess, DataTimes
 
 
-@serialize(type_check=coerce)
 @dataclass
 class DataConfig(ConfigItem):
     """ Configuration of a data element.
@@ -59,7 +57,6 @@ class DataConfig(ConfigItem):
 
 
 @versionchanged(version="0.7.0", reason="A volume is shared only if configured so; otherwise each node gets its own.")
-@serialize(type_check=coerce)
 @dataclass
 class VolumeConfig(ConfigItem):
     """ Configuration of a volume: a store of data, defined independently of nodes, and mounted where it is used (see
@@ -89,7 +86,6 @@ class VolumeConfig(ConfigItem):
     id: str = ""
 
 
-@serialize(type_check=coerce)
 @dataclass
 class MountConfig(ConfigItem):
     """ Configuration of a mount: a volume attached at a mount point. Mounts are a part of a node, where all its

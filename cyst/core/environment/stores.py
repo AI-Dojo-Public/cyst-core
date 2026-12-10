@@ -16,6 +16,7 @@ from cyst.api.host.service import PassiveService, ActiveServiceDescription, Acti
 from cyst.api.host.translator import Translator, TranslatorDescription
 from cyst.api.network.node import Node
 from cyst.api.utils.counter import Counter
+from cyst.api.environment.errors import ConfigurationError
 
 from cyst.core.environment.environment_messaging import ServiceMessaging
 from cyst.core.logic.action import ActionImpl
@@ -58,7 +59,7 @@ class ServiceStoreImpl(ServiceStore):
                               service_access_level: AccessLevel = AccessLevel.LIMITED,
                               configuration: Optional[Dict[str, Any]] = None, id: str = "") -> Optional[ActiveService]:
         if not type in self._services:
-            raise RuntimeError(f"Attempting to create nonexistent service {type}.")
+            raise ConfigurationError(f"Attempting to create nonexistent service {type}.")
         service_description: ActiveServiceDescription = self._services[type]
 
         # An ID derived from the node and the name; a name starting with "__" is numbered, so that the ID is unique
@@ -69,7 +70,7 @@ class ServiceStoreImpl(ServiceStore):
                 name = f"{name}_{Counter().get_free(node_id + '.' + name, self._service_instances.__contains__)}"
             id = node_id + "." + name
         if id in self._service_instances:
-            raise ValueError(f"The ID '{id}' is already used in the run. IDs must be unique in a run.")
+            raise ConfigurationError(f"The ID '{id}' is already used in the run. IDs must be unique in a run.")
 
         # Configuration is extended by parameters that are passed through the runtime configuration mechanism.
         # The runtime configuration takes precedence over what is inside the configuration file.

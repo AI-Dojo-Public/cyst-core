@@ -3,13 +3,11 @@ from deprecated.sphinx import versionadded
 from typing import Any, Dict, List, Optional, Union
 from uuid import uuid4
 
-from serde import serialize, coerce
 
 from cyst.api.configuration.configuration import ConfigItem
 
 
 @versionadded(version="0.7.0")
-@serialize(type_check=coerce)
 @dataclass
 class DeploymentHookConfiguration(ConfigItem):
     """ A deployment hook to use, with its settings.
@@ -40,7 +38,6 @@ class DeploymentHookConfiguration(ConfigItem):
 
 
 @versionadded(version="0.7.0")
-@serialize(type_check=coerce)
 @dataclass
 class DeploymentHookRunConfig(ConfigItem):
     """ How deployment hooks are selected for the services created during the run. At most one can be configured.

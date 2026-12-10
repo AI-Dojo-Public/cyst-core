@@ -832,7 +832,7 @@ class EntryPointLoadingTest(ExtensionLoadingTestCase):
                          FakeEntryPoint("test_observed_again", duplicate)])
 
     def test_0004_entry_point_of_another_type_fails(self):
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(PluginResolutionError):
             self.create([FakeEntryPoint("test_broken", "not a description")])
 
 

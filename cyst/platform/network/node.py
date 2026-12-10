@@ -5,6 +5,7 @@ from cyst.api.host.service import Service, ActiveService
 from cyst.api.network.node import Node
 from cyst.api.network.elements import Interface
 from cyst.api.network.traffic import ForwardingProcessor, TrafficOperation, TrafficProcessor
+from cyst.api.environment.errors import ConfigurationError
 
 from cyst.platform.network.elements import InterfaceImpl, PortImpl
 from cyst.platform.network.firewall import FirewallImpl
@@ -57,7 +58,7 @@ class NodeImpl(Node):
         """The index a new port gets: the given one, if it is free, or the lowest free one."""
         if index != -1:
             if index in self._ports:
-                raise RuntimeError(f"The node {self._id} already has a port {index}.")
+                raise ConfigurationError(f"The node {self._id} already has a port {index}.")
             return index
         free = 0
         while free in self._ports:
@@ -133,16 +134,16 @@ class NodeImpl(Node):
 
     def add_traffic_processor(self, value: ActiveService) -> None:
         if not isinstance(value, TrafficProcessor):
-            raise RuntimeError(f"The service {type(value).__name__} can't be a traffic processor of the node "
-                               f"{self._id}: it isn't a TrafficProcessor.")
+            raise ConfigurationError(f"The service {type(value).__name__} can't be a traffic processor of the node "
+                                     f"{self._id}: it isn't a TrafficProcessor.")
         # The platform asks a processor that forwards where it would send a message, to build the paths of sessions
         if TrafficOperation.FORWARD in value.operations and not isinstance(value, ForwardingProcessor):
-            raise RuntimeError(f"The traffic processor {type(value).__name__} of the node {self._id} declares "
-                               f"forwarding, but isn't a ForwardingProcessor.")
+            raise ConfigurationError(f"The traffic processor {type(value).__name__} of the node {self._id} declares "
+                                     f"forwarding, but isn't a ForwardingProcessor.")
         # A switch passes the traffic of one network on, without routing it
         if (isinstance(value, SwitchingProcessor) and self.forwards) or \
                 (isinstance(value, ForwardingProcessor) and self.switches):
-            raise RuntimeError(f"The node {self._id} can't both switch and forward.")
+            raise ConfigurationError(f"The node {self._id} can't both switch and forward.")
         self._traffic_processors.append(value)
 
     @property

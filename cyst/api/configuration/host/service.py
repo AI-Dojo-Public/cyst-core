@@ -4,7 +4,6 @@ from flags import Flags
 from typing import Optional, Dict, Any, List, Union, Tuple
 from uuid import uuid4
 
-from serde import serialize, coerce
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration.host.deployment import DeploymentHookConfiguration
@@ -34,13 +33,13 @@ class ServiceParameter(Flags):
 class ActiveServiceConfig(ConfigItem):
     """ A configuration for an Active service.
 
-    :param type: A unique name of service type, with which it is registered into the system.
+    :param type: The type of the service: the name its :class:`cyst.api.host.service.ActiveServiceDescription` is
+        registered under. It selects the class that is instantiated; many services can have the same type.
     :type type: str
 
-    :param name: A unique name of service on a given node.
-
-        This name currently equals to a port identification, but in future releases a service will have a list of opened
-        ports.
+    :param name: The name of the service on its node, unique there. Messages are addressed to it, together with the
+        node's IP address. It currently plays the role of a port; in future releases, a service will have a list of
+        open ports.
     :type name: str
 
     :param owner: An identity of the owner of the service.
@@ -68,6 +67,10 @@ class ActiveServiceConfig(ConfigItem):
         created on the same node as the service, with its own name and ID. A wrapper can't have a wrapper of its own,
         and only a service on a node can have one.
     :type wrapper: Optional[Union[str, ActiveServiceConfig]]
+
+    :param id: The ID of the service, unique in the run, see :class:`cyst.api.configuration.configuration.ConfigItem`.
+        If empty, it is derived as `<node ID>.<name>`.
+    :type id: str
     """
     type: str
     name: str
@@ -80,11 +83,6 @@ class ActiveServiceConfig(ConfigItem):
     ref: str = field(default_factory=lambda: str(uuid4()))
 
 
-# Serialized only once defined, because the wrapper refers to the class itself
-serialize(ActiveServiceConfig, type_check=coerce)
-
-
-@serialize(type_check=coerce)
 @dataclass
 class PassiveServiceConfig(ConfigItem):
     """ A configuration for a Passive service.
@@ -92,13 +90,10 @@ class PassiveServiceConfig(ConfigItem):
         Any configuration parameter in the form Union[...Config, str] means that the parameter can be specified either
         inline, or can be referenced by its ref. This enables a better structuring of a code.
 
-    :param name: A name of the passive service.
-
-        While the name can be anything, and it is not in any way enforced, this name is used to evaluate applicability
-        of exploits, so two services susceptible to the same exploit should have the same name.
-
-        This name currently equals to a port identification, but in future releases a service will have a list of opened
-        ports.
+    :param name: The name of the service on its node, unique there. Unlike an active service's, it has a second role:
+        it is also the product the service is, e.g., "openssh", and exploits apply to services by their name and
+        version. So two services susceptible to the same exploit should have the same name. Messages are addressed to
+        it, together with the node's IP address; it currently plays the role of a port.
     :type name: str
 
     :param owner: An identity of the owner of the service.

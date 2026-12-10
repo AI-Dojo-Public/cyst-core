@@ -8,6 +8,7 @@ from typing import Set, Callable, Dict, Any, Optional, FrozenSet
 from cyst.api.environment.message import Message
 from cyst.api.logic.access import AccessLevel
 from cyst.api.utils.tag import Tag
+from cyst.api.environment.plugins import Plugin, PluginDescription
 
 
 class Service(ABC):
@@ -66,7 +67,7 @@ class Service(ABC):
         """
 
 
-class ActiveService(ABC):
+class ActiveService(Plugin, ABC):
     """
     Active service is used to model any active actor within the simulation. Every agent that is being run in the
     simulation must implement this interface.
@@ -131,11 +132,13 @@ class ActiveServiceWrapper(ABC):
 
 @versionchanged(version="0.7.0", reason="Mandatory version and required_capabilities.")
 @dataclass
-class ActiveServiceDescription:
+class ActiveServiceDescription(PluginDescription):
     """
     This is a description of an active service. It is used to register a new active service into the system.
 
-    :param name: A name of the active service. It has to be unique among other registered services.
+    :param name: The name the active service is registered under, unique among the registered services. It is the
+        type of the services created from it (see :class:`cyst.api.configuration.host.service.ActiveServiceConfig`),
+        not the name of any of them.
     :type name: str
 
     :param version: The version of the plugin's own code, not of the package that distributes it. It changes only
@@ -164,6 +167,17 @@ class ActiveServiceDescription:
                            'cyst.api.environment.resources.EnvironmentResources',
                            str, Optional[Dict[str, Any]]], ActiveService]
     required_capabilities: FrozenSet[str]
+
+    @property
+    @versionadded(version="0.7.0")
+    def key(self) -> str:
+        """
+        The key of the plugin, unique within its plugin group: its name, i.e., the type of the service. See
+        :class:`cyst.api.environment.plugins.PluginDescription`.
+
+        :return: The key.
+        """
+        return self.name
 
 
 class ServiceState(IntEnum):

@@ -11,6 +11,7 @@ from cyst.api.logic.data import Data
 from cyst.api.network.node import Node
 from cyst.api.network.session import Session
 from cyst.api.utils.counter import Counter
+from cyst.api.environment.errors import ConfigurationError
 
 from cyst.platform.host.service import PassiveServiceImpl, ServiceImpl
 from cyst.platform.logic.data import DataImpl
@@ -32,7 +33,8 @@ class ServiceConfigurationImpl(ServiceConfiguration):
     def wrap_active_service(self, wrapper: Service, service: Service) -> None:
         for s in (wrapper, service):
             if not s.active_service:
-                raise ValueError(f"Only active services can be joined to a wrapper, '{s.name}' is a passive one.")
+                raise ConfigurationError(f"Only active services can be joined to a wrapper, '{s.name}' is a "
+                                         f"passive one.")
         self._platform._infrastructure.service_store.wrap_active_service(wrapper.active_service,
                                                                          service.active_service)
 

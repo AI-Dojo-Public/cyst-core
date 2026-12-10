@@ -15,6 +15,7 @@ from typing import Tuple, List, Union, Optional, Any, Dict, Set, Callable
 from threading import Condition
 
 from cyst.api.environment.environment import Environment
+from cyst.api.environment.plugins import EnvironmentPlugins
 from cyst.api.environment.control import EnvironmentState, EnvironmentControl
 from cyst.api.environment.configuration import EnvironmentConfiguration, GeneralConfiguration, RuntimeConfiguration
 from cyst.api.environment.data_model import ActionModel
@@ -23,11 +24,11 @@ from cyst.api.environment.infrastructure import EnvironmentInfrastructure
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.metadata_provider import MetadataProviderDescription
 from cyst.api.logic.metadata import MetadataExtensionDescription
-from cyst.api.environment.platform import Platform, PlatformDescription
+from cyst.api.environment.platform import Platform
 from cyst.api.environment.platform_interface import PlatformInterface, PlatformMetadata
 from cyst.api.environment.platform_specification import PlatformSpecification, PlatformType
 from cyst.api.environment.resources import EnvironmentResources
-from cyst.api.environment.stores import DataStoreDescription, DataStore
+from cyst.api.environment.stores import DataStore
 from cyst.api.environment.message import Message, MessageType, Request, Response
 from cyst.api.logic.behavioral_model import BehavioralModel
 from cyst.api.network.node import Node
@@ -35,6 +36,7 @@ from cyst.api.host.service import Service, ActiveService
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.utils.counter import Counter
 from cyst.api.utils.duration import Duration, secs
+from cyst.api.environment.errors import ConfigurationError
 
 from cyst.core.environment.configuration import GeneralConfigurationImpl
 from cyst.core.environment.configuration_action import ActionConfigurationImpl
@@ -49,11 +51,13 @@ from cyst.core.environment.stats import StatisticsImpl
 from cyst.core.environment.run_loop import Stop, StopKind, Tasks, SignalReceived
 
 from cyst.core.environment.deployment import Deployments, Decision
-from cyst.core.environment.plugins import resolve_plugins, refusals, kept, DEFAULT_PLATFORM
+from cyst.core.environment.plugins import resolve_plugins, refusals, kept, kept_by_key, DEFAULT_PLATFORM, \
+    LivePlugins
+from cyst.core.environment.environment_plugins import EnvironmentPluginsImpl
 from cyst.core.environment.stores import ServiceStoreImpl
 from cyst.core.environment.external_resources import ExternalResourcesImpl
 from cyst.core.logic.composite_action import CompositeActionManagerImpl
-from cyst.core.logic.metadata import MetadataExtensionRegistry, RegisteredMetadataProvider
+from cyst.core.logic.metadata import MetadataExtensionRegistry
 
 
 # Environment is unlike other core implementation given an underscore-prefixed name to let python complain about
@@ -109,12 +113,11 @@ class _Environment(Environment, PlatformInterface):
         self._environment_messaging = EnvironmentMessagingImpl(self)
         self._environment_resources = EnvironmentResourcesImpl(self)
 
-        self._behavioral_models: Dict[str, BehavioralModel] = {}
-        # TODO currently, there can be only on metadata provider for one namespace
-        self._metadata_providers: Dict[str, RegisteredMetadataProvider] = {}
+        # The plugin objects living as long as the environment, by group and key. The behavioral models are read
+        # often, so they have a name of their own; it is the registry's mapping, not a copy.
+        self._live = LivePlugins()
+        self._behavioral_models: Dict[str, BehavioralModel] = self._live.of("cyst.models")
         self._metadata_extensions = MetadataExtensionRegistry()
-        self._platforms: Dict[PlatformSpecification, PlatformDescription] = {}
-        self._data_stores: Dict[str, DataStoreDescription] = {}
 
         self._general_configuration = GeneralConfigurationImpl(self)
         self._action_configuration = ActionConfigurationImpl()
@@ -151,15 +154,13 @@ class _Environment(Environment, PlatformInterface):
 
         # One instance of each deployment hook, for the environment's whole life
         try:
-            self._deployments = Deployments(kept(self._plugins, "cyst.deployment_hooks"))
+            self._deployments = Deployments(kept(self._plugins, "cyst.deployment_hooks"), self._live)
         except Exception:
             self._loop.close()
             raise
 
         for provider_description in kept(self._plugins, "cyst.metadata_providers"):
             self._register_metadata_provider(provider_description)
-        self._platforms = {p.specification: p for p in kept(self._plugins, "cyst.platforms")}
-        self._data_stores = {d.backend: d for d in kept(self._plugins, "cyst.data_stores")}
 
         # When platform specification is finalized, create components dependent on the platform specification and
         # components the platform depends on
@@ -169,18 +170,19 @@ class _Environment(Environment, PlatformInterface):
                                                self._runtime_configuration, self._general_configuration.get_object_id)
         self._statistics = StatisticsImpl(self._run_id)
 
-        if not self._runtime_configuration.data_backend in self._data_stores:
-            raise ValueError(f"Required data store backend '{self._runtime_configuration.data_backend}' not installed. Cannot continue.")
-
-        if self._runtime_configuration.data_batch_storage and self._runtime_configuration.data_backend != "memory":
-            self._data_store_batch = self._data_stores[self._runtime_configuration.data_backend].creation_fn(self._run_id, self._runtime_configuration.data_backend_params)
-            self._data_store = self._data_stores["memory"].creation_fn(self._run_id, {})
+        # With batch storage, the run's data goes to the memory store, and the configured one gets it at the end
+        backend = self._runtime_configuration.data_backend
+        self._data_store_batch: Optional[DataStore] = None
+        if self._runtime_configuration.data_batch_storage and backend != "memory":
+            self._data_store_batch = self._create_data_store(backend, self._runtime_configuration.data_backend_params)
+            self._data_store = self._create_data_store("memory", {})
         else:
-            self._data_store = self._data_stores[self._runtime_configuration.data_backend].creation_fn(self._run_id, self._runtime_configuration.data_backend_params)
+            self._data_store = self._create_data_store(backend, self._runtime_configuration.data_backend_params)
 
         self._infrastructure = EnvironmentInfrastructureImpl(self._runtime_configuration, self._data_store,
                                                              self._service_store, self._statistics,
-                                                             self._environment_resources, self._plugins)
+                                                             self._environment_resources)
+        self._environment_plugins = EnvironmentPluginsImpl(self._plugins, self._live.all, self._check_loop)
 
         self._platform = self._create_platform(self._platform_spec)
 
@@ -202,9 +204,9 @@ class _Environment(Environment, PlatformInterface):
         for service_description in kept(self._plugins, "cyst.services"):
             self._service_store.add_service(service_description)
         for model_description in kept(self._plugins, "cyst.models"):
-            self._behavioral_models[model_description.namespace] = model_description.creation_fn(
-                self._environment_configuration, self._environment_resources, self._environment_messaging,
-                self._infrastructure, self._cam)
+            model = model_description.creation_fn(self._environment_configuration, self._environment_resources,
+                                                  self._environment_messaging, self._infrastructure, self._cam)
+            self._live.add("cyst.models", model_description.key, model, model_description)
         for extension_description in kept(self._plugins, "cyst.metadata_extensions"):
             self._metadata_extensions.register(extension_description)
         enabled = os.environ.get("CYST_METADATA_EXTENSIONS", "")
@@ -355,7 +357,7 @@ class _Environment(Environment, PlatformInterface):
                 try:
                     setattr(rc, name, parse(value))
                 except ValueError as e:
-                    raise ValueError(f"Invalid value of the runtime setting {name}: '{value}'. {e}") from None
+                    raise ConfigurationError(f"Invalid value of the runtime setting {name}: '{value}'. {e}") from None
 
         for name, variable, _, _ in flags:
             if getattr(args, name) or variable in os.environ:
@@ -449,6 +451,10 @@ class _Environment(Environment, PlatformInterface):
     @property
     def platform_interface(self) -> PlatformInterface:
         return self
+
+    @property
+    def plugins(self) -> EnvironmentPlugins:
+        return self._environment_plugins
 
     @property
     def platform(self) -> Platform:
@@ -701,27 +707,43 @@ class _Environment(Environment, PlatformInterface):
             else:
                 await asyncio.sleep(0)
 
+    def _check_loop(self) -> asyncio.AbstractEventLoop:
+        """The event loop for the checks of plugins, which run only outside run()."""
+        with self._lifecycle_lock:
+            if self._in_run or self._loop.is_running():
+                raise RuntimeError("Plugins can't be checked during run().")
+            if self._loop.is_closed():
+                raise RuntimeError("Plugins can't be checked after the environment was cleaned up.")
+        return self._loop
+
     def _register_metadata_provider(self, provider_description: MetadataProviderDescription) -> None:
         # Also used directly by tests, to register providers outside entry points
-        if provider_description.namespace in self._metadata_providers:
-            raise ValueError(f"A metadata provider with the namespace '{provider_description.namespace}' is already "
-                             f"registered.")
-        provider = provider_description.creation_fn()
-        self._metadata_providers[provider_description.namespace] = RegisteredMetadataProvider(
-            provider, list(provider_description.provides))
+        self._live.add("cyst.metadata_providers", provider_description.key, provider_description.creation_fn(),
+                       provider_description)
 
     def _register_metadata_extension(self, description: MetadataExtensionDescription, enabled: bool) -> None:
         # Registration outside entry points, for tests. `enabled` replaces the description's default.
         self._metadata_extensions.register(description, enabled)
 
     def _create_platform(self, specification: PlatformSpecification) -> Platform:
-        if specification not in self._platforms:
-            raise RuntimeError(f"Attempting to create a platform that is not registered: {specification}")
+        description = kept_by_key(self._plugins, "cyst.platforms").get(str(specification))
+        if description is None:
+            raise ConfigurationError(f"Attempting to create a platform that is not registered: {specification}")
 
-        return self._platforms[specification].creation_fn(self.platform_interface, self._general_configuration,
-                                                          self.resources, self._action_configuration,
-                                                          self._exploit_configuration, self._physical_configuration,
-                                                          self._infrastructure)
+        platform = description.creation_fn(self.platform_interface, self._general_configuration, self.resources,
+                                           self._action_configuration, self._exploit_configuration,
+                                           self._physical_configuration, self._infrastructure)
+        self._live.add("cyst.platforms", description.key, platform, description)
+        return platform
+
+    def _create_data_store(self, backend: str, params: Dict[str, str]) -> DataStore:
+        description = kept_by_key(self._plugins, "cyst.data_stores").get(backend)
+        if description is None:
+            raise ConfigurationError(f"Required data store backend '{backend}' not installed. Cannot continue.")
+
+        data_store = description.creation_fn(self._run_id, params)
+        self._live.add("cyst.data_stores", description.key, data_store, description)
+        return data_store
 
 
 def create_environment(platform: Optional[Union[str, PlatformSpecification]] = None, run_id: str = "") -> Environment:

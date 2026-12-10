@@ -162,28 +162,46 @@ class GeneralConfiguration(ABC):
         :return: A list of configuration items that can be fed to the configure() function.
         """
 
+    @versionadded(version="0.7.0", reason="Replaces get_configuration_by_id(), which looked items up by ref too.")
     @abstractmethod
-    def get_configuration_by_id(self, id: str, configuration_type: Type[ConfigurationObjectType]) -> ConfigurationObjectType:
+    def get_configuration_by_ref(self, ref: str,
+                                 configuration_type: Type[ConfigurationObjectType]) -> ConfigurationObjectType:
         """
-        Get a ...Config object by ID.
+        Gets a configuration item by its ref, as the environment processed it, e.g., with its parameters filled in and
+        its ID derived. The configuration given to configure() stays unchanged.
 
-        :param id: The ID of the configuration object.
-        :type id: str
+        :param ref: The ref of the configuration item.
+        :type ref: str
 
-        :param configuration_type: A type of the configuration item to get. While not technically necessary, given the
+        :param configuration_type: The type of the configuration item. While not technically necessary, given the
             state of Python's type system, it is there to satisfy static typing inspection.
         :type configuration_type: Type[TypeVar('ConfigurationObjectType')]
 
-        :return: A configuration object with given ID.
+        :return: The configuration item.
+
+        :raises KeyError: If no configuration item has the ref.
+        :raises TypeError: If the configuration item is not of the type.
         """
 
+    @versionchanged(version="0.7.0", reason="Documented; a wrong type raises TypeError.")
     @abstractmethod
     def get_object_by_id(self, id: str, object_type: Type[ObjectType]) -> ObjectType:
         """
-        Get this back...
-        :param id:
-        :param object_type:
-        :return:
+        Gets an object of the simulated infrastructure by its ID, e.g., a node, a router, or a service. IDs are unique in
+        a run, see :class:`cyst.api.configuration.configuration.ConfigItem`.
+
+        A service can be got as a :class:`cyst.api.host.service.Service`, or as its active or passive service.
+
+        :param id: The ID of the object.
+        :type id: str
+
+        :param object_type: The type of the object.
+        :type object_type: Type[TypeVar('ObjectType')]
+
+        :return: The object.
+
+        :raises KeyError: If no object has the ID.
+        :raises TypeError: If the object is not of the type.
         """
 
     @abstractmethod
@@ -524,7 +542,8 @@ class ServiceConfiguration(ABC):
         """
         Creates an active service. These include anything from traffic processors to agents.
 
-        :param type: A type of the service, which is a unique identification among services.
+        :param type: The type of the service: the name its :class:`cyst.api.host.service.ActiveServiceDescription` is
+            registered under. It selects the class that is instantiated.
         :type type: str
 
         :param owner: An identity that will own the service at the node. While it should be an identity that is present
@@ -532,8 +551,9 @@ class ServiceConfiguration(ABC):
             sorted out.
         :type owner: str
 
-        :param name: The name of the service as it was registered into the system. (see cyst.api.host.service.ActiveServiceDescription)
-        :type name:  str
+        :param name: The name of the service on the node, unique there. Messages are addressed to it, together with the
+            node's IP address. A name starting with "__" is numbered, e.g., "__agent" becomes "agent_0".
+        :type name: str
 
         :param node: An instance of a node where the service will reside in the end. There is a technical limitation
             that lies behind this requirement. If it weren't there, everything would be done in the add_service() call.

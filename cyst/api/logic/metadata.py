@@ -1,5 +1,5 @@
 from __future__ import annotations
-from deprecated.sphinx import versionchanged
+from deprecated.sphinx import versionadded, versionchanged
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -7,10 +7,9 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Type, TypeVar, Union
 from flags import Flags
 from netaddr import IPAddress
-from serde import serde
 
 from cyst.api.utils.duration import Duration
-from cyst.api.utils.serialization import ip_field, flags_field, duration_field
+from cyst.api.environment.plugins import PluginDescription
 
 if TYPE_CHECKING:
     from cyst.api.environment.message import MessageType
@@ -71,7 +70,6 @@ class FlowDirection(Enum):
 
 
 @versionchanged(version="0.7.0", reason="The duration is a Duration.")
-@serde
 @dataclass
 class Flow:
     """
@@ -101,12 +99,11 @@ class Flow:
     id: str
     direction: FlowDirection
     packet_count: int
-    duration: Duration = duration_field()
-    flags: TCPFlags = flags_field(TCPFlags)
+    duration: Duration
+    flags: TCPFlags
     protocol: Protocol
 
 
-@serde
 @dataclass
 class FlowMetadata:
     """
@@ -129,8 +126,8 @@ class FlowMetadata:
     :param flows: A list of flows associated with the message.
     :type flows: List[Flow]
     """
-    src_ip: Optional[IPAddress] = ip_field(default=None)
-    dst_ip: Optional[IPAddress] = ip_field(default=None)
+    src_ip: Optional[IPAddress] = None
+    dst_ip: Optional[IPAddress] = None
     dst_service: Optional[str] = None
     flows: List[Flow] = field(default_factory=list)
 
@@ -180,7 +177,7 @@ class ExtensionInfo(NamedTuple):
 
 
 @dataclass
-class MetadataExtensionDescription:
+class MetadataExtensionDescription(PluginDescription):
     """
     A description of a metadata extension, which should be registered into the system.
 
@@ -195,9 +192,8 @@ class MetadataExtensionDescription:
 
     :param schema: The type of the extension's values. Every value must be an instance of this type, and the type can
         be used instead of the name to address the extension. It must be unique among the registered extensions.
-        Values can end up in a data store, e.g., copied into tracked entries, so the type should be serializable: a
-        dataclass decorated with pyserde's `@serde`, with fields of other types than pyserde handles made serializable,
-        e.g., by the helpers in :mod:`cyst.api.utils.serialization`.
+        Values can end up in a data store, e.g., copied into tracked entries, so the type should be plain data, e.g., a
+        dataclass.
     :type schema: Type
 
     :param visibility: Who can read the extension's values.
@@ -234,6 +230,17 @@ class MetadataExtensionDescription:
     inherit: Optional[Callable[[Any, MessageType], Any]] = None
     merge: Optional[Callable[[Any, Any], Any]] = None
     enabled_by_default: bool = False
+
+    @property
+    @versionadded(version="0.7.0")
+    def key(self) -> str:
+        """
+        The key of the plugin, unique within its plugin group: its name. See
+        :class:`cyst.api.environment.plugins.PluginDescription`.
+
+        :return: The key.
+        """
+        return self.name
 
 
 class Metadata(ABC):
