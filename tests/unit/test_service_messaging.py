@@ -72,8 +72,8 @@ class ServiceMessagingTest(unittest.TestCase):
         self._echo = self._env.resources.action_store.get("cyst:test:echo_success")
 
     def tearDown(self) -> None:
+        self._env.control.cleanup(force=True)
         self._env.control.commit()
-        self._env.cleanup()
 
     def actor(self, id: str) -> ScriptedActorControl:
         service = self._env.configuration.general.get_object_by_id(id, Service)

@@ -71,7 +71,7 @@ class StatusValue(Enum):
     PARTIAL = 3
 
 
-@versionchanged(version="0.7.0", reason="Added SESSION_CLOSED.")
+@versionchanged(version="0.7.0", reason="Added SESSION_CLOSED and ACTION_LIMIT_EXCEEDED.")
 class StatusDetail(Flags):
     """ Status detail provides another introspection mechanism to active services into the nature of failures and
     errors. Status detail follows unified naming convention WHAT_WHY, where WHY is one of the following:
@@ -123,6 +123,9 @@ class StatusDetail(Flags):
         :AUTHENTICATION_NEXT: A previous step in multi-factor authentication step was successful, another step must
             be undertaken.
 
+    SYSTEM.FAILURE:
+        :ACTION_LIMIT_EXCEEDED: The request was refused, because its sender exceeded its limit on actions.
+
     SYSTEM.ERROR:
         :ACTION_NOT_EXISTING: There is no interpreter able to interpret the given action.
 
@@ -163,6 +166,9 @@ class StatusDetail(Flags):
     # NETWORK.FAILURE
     RESPONSE_NOT_RECEIVED = ()
     SESSION_CLOSED = ()
+
+    # SYSTEM.FAILURE (added after the others, so that their values don't change)
+    ACTION_LIMIT_EXCEEDED = ()
 
 
 @dataclass
@@ -443,6 +449,7 @@ class Resource(Message, ABC):
         """
 
 
+@versionchanged(version="0.7.0", reason="Added LIMIT_EXCEEDED and CANCELLED.")
 class ComponentState(Flags):
     """
     Component state represents an abstract state of a particular component within simulation. The state is expressed
@@ -456,6 +463,14 @@ class ComponentState(Flags):
         :STOPPED: An execution of component's functions was stopped.
         :FINISHED: A component stopped its operation in a normal way.
         :TERMINATED: A component stopped its operation through some external factor.
+        :LIMIT_EXCEEDED: A component stopped its operation, because it exceeded an execution limit.
+        :CANCELLED: A component's operation was cancelled.
+
+    The end of a run is announced by a signal from "__environment" to every active service, with one of the states:
+    FINISHED for a run that completed, LIMIT_EXCEEDED for a run that exceeded an execution limit (named in
+    effect_parameters["limit"]), TERMINATED for a run ended by a fault (the exception in
+    effect_parameters["exception"]), CANCELLED for a cancelled run. A service that exceeded a limit for each actor, while
+    the run goes on, gets a LIMIT_EXCEEDED signal too, with the limit in effect_parameters["limit"].
 
     States related to action effects:
         :UNDER_ATTACK: A component is a subject to hostile activity. Note that there is no state indicating that attack has ended.
@@ -522,6 +537,9 @@ class ComponentState(Flags):
     # Goal-related state
     GOAL_REACHED =()
     GOAL_UNREACHABLE = ()
+    # Lifetime states added after the others, so that their values don't change
+    LIMIT_EXCEEDED = ()
+    CANCELLED = ()
 
 
 class Signal(Message, ABC):

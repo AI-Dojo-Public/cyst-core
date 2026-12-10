@@ -62,8 +62,8 @@ class ReferenceTestCase(unittest.TestCase):
 
     def tearDown(self) -> None:
         if self._env:
+            self._env.control.cleanup(force=True)
             self._env.control.commit()
-            self._env.cleanup()
 
     def start(self, *items) -> Environment:
         self._env = Environment.create()

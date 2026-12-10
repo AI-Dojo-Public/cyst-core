@@ -111,6 +111,7 @@ class TestForwardShell(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
+        cls.env.control.cleanup(force=True)
         cls.env.control.commit()
 
     def test_0000_init(self) -> None:
@@ -148,7 +149,7 @@ class TestForwardShell(unittest.TestCase):
         response = self.env.messaging.create_response(request, SUCCESS)
 
         self.env.messaging.send_message(response)
-        ok, _ = self.env.control.run()
+        ok, _, _ = self.env.control.run()
 
         self.assertTrue(ok, "Response was successful")
 

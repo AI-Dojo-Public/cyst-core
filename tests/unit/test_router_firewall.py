@@ -166,8 +166,8 @@ class RouterFirewallTestCase(unittest.TestCase):
         self._echo = self._env.resources.action_store.get("cyst:test:echo_success")
 
     def tearDown(self) -> None:
+        self._env.control.cleanup(force=True)
         self._env.control.commit()
-        self._env.cleanup()
 
     def send(self, ip: IPAddress, service: str, session: Optional[Session] = None) -> Response:
         self._attacker.execute_action(str(ip), service, self._echo, session=session)

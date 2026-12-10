@@ -366,8 +366,8 @@ class TrafficTestCase(unittest.TestCase):
         self._echo = self._env.resources.action_store.get("cyst:test:echo_success")
 
     def tearDown(self) -> None:
+        self._env.control.cleanup(force=True)
         self._env.control.commit()
-        self._env.cleanup()
 
     def send(self, ip: IPAddress, service: str, session=None, metadata: Optional[Dict] = None) -> Request:
         request = self._attacker.execute_action(str(ip), service, self._echo, session=session,
@@ -378,7 +378,7 @@ class TrafficTestCase(unittest.TestCase):
     def terminated(self, processor: str) -> str:
         """Runs a request through the frontend, which the processor makes fail. Returns why the run was terminated."""
         self._attacker.execute_action(str(FRONTEND_IP), "https", self._echo)
-        _, state = self._env.control.run()
+        _, state, _ = self._env.control.run()
         self.assertEqual(state, EnvironmentState.TERMINATED)
         return self.processor(processor).termination
 
@@ -623,7 +623,7 @@ class ControlTest(TrafficTestCase):
         self.configure({"lb": [processor("test_rogue", "lb", "rogue")]})
         self._attacker.execute_action(str(FRONTEND_IP), "https", self._echo)
 
-        _, state = self._env.control.run()
+        _, state, _ = self._env.control.run()
 
         self.assertEqual(state, EnvironmentState.TERMINATED)
         self.assertIn("without declaring it", self.processor("lb.rogue").termination)
@@ -634,7 +634,7 @@ class ControlTest(TrafficTestCase):
         self._attacker.execute_action(str(FRONTEND_IP), "https", self._echo)
         self._attacker.execute_action(str(FRONTEND_IP), "https", self._echo)
 
-        _, state = self._env.control.run()
+        _, state, _ = self._env.control.run()
 
         self.assertEqual(state, EnvironmentState.TERMINATED)
         self.assertIn("after the processing it was given for had finished",
@@ -645,7 +645,7 @@ class ControlTest(TrafficTestCase):
         self._attacker.execute_action(str(FRONTEND_IP), "https", self._echo)
         self._attacker.execute_action(str(FRONTEND_IP), "https", self._echo)
 
-        _, state = self._env.control.run()
+        _, state, _ = self._env.control.run()
 
         self.assertEqual(state, EnvironmentState.TERMINATED)
         self.assertIn("after the processing it was given for had finished",
@@ -777,7 +777,7 @@ class ForwardingTest(TrafficTestCase):
         self.configure({"lb": [processor("test_steerer", "lb", "steerer", incoming=True)]})
         self._attacker.execute_action(str(FRONTEND_IP), "https", self._echo)
 
-        _, state = self._env.control.run()
+        _, state, _ = self._env.control.run()
 
         self.assertEqual(state, EnvironmentState.TERMINATED)
         self.assertIn("isn't passing through", self.processor("lb.steerer").termination)

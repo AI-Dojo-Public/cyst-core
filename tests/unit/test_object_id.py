@@ -71,8 +71,8 @@ class ObjectIdTest(unittest.TestCase):
         self.general = self._env.configuration.general
 
     def tearDown(self) -> None:
+        self._env.control.cleanup(force=True)
         self._env.control.commit()
-        self._env.cleanup()
 
     def test_0000_node(self):
         node = self.general.get_object_by_id("target", Node)

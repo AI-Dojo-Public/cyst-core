@@ -144,6 +144,7 @@ class SwitchTest(unittest.TestCase):
         self._echo = self._env.resources.action_store.get("cyst:test:echo_success")
 
     def tearDown(self) -> None:
+        self._env.control.cleanup(force=True)
         self._env.control.commit()
 
     def node(self, id: str):
@@ -260,6 +261,7 @@ class SwitchTest(unittest.TestCase):
         env.control.init()
 
         self.assertEqual((str(host.interfaces[0].ip), str(host.interfaces[0].gateway)), ("10.0.9.2", "10.0.9.1"))
+        env.control.cleanup(force=True)
         env.control.commit()
 
     # ------------------------------------------------------------------------------------------------------------------

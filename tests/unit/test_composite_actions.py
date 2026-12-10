@@ -363,8 +363,8 @@ class CompositeActionTest(unittest.TestCase):
         self._env.control.init()
 
     def tearDown(self) -> None:
+        self._env.control.cleanup(force=True)
         self._env.control.commit()
-        self._env.cleanup()  # God knows why this is not working. This is up to my successor. That poor bastard.
 
     def test_0000_isolated_composite_action(self):
         noop_action = self._actions["cam:composite:noop_action"]
@@ -418,12 +418,12 @@ class CompositeActionTest(unittest.TestCase):
         self._attacker_control.execute_action("192.168.0.2", "", noop_action)
         self._attacker_control.execute_action("192.168.0.2", "", delay_action)
 
-        _, state = self._env.control.run()
+        _, state, _ = self._env.control.run()
 
         self.assertEqual(state, EnvironmentState.PAUSED)
         self.assertEqual(self._attacker_control.get_last_response().content, "Noop action finished")
 
-        _, state = self._env.control.run()
+        _, state, _ = self._env.control.run()
 
         self.assertEqual(state, EnvironmentState.PAUSED)
         self.assertEqual(self._attacker_control.get_last_response().content, "Delay action finished")

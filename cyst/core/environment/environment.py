@@ -8,6 +8,7 @@ import os
 import signal
 import sys
 import threading
+import time
 import traceback
 
 if sys.version_info < (3, 10):
@@ -52,7 +53,7 @@ from cyst.core.environment.environment_messaging import EnvironmentMessagingImpl
 from cyst.core.environment.environment_resources import EnvironmentResourcesImpl
 from cyst.core.environment.infrastructure import EnvironmentInfrastructureImpl
 from cyst.core.environment.stats import StatisticsImpl
-from cyst.core.environment.run_loop import Stop, StopKind, Tasks
+from cyst.core.environment.run_loop import Stop, StopKind, Tasks, SignalReceived
 
 from cyst.core.environment.stores import ServiceStoreImpl
 from cyst.core.environment.external_resources import ExternalResourcesImpl
@@ -73,6 +74,15 @@ class _Environment(Environment, PlatformInterface):
         self._stop: Optional[Stop] = None
         self._fault: Optional[Stop] = None
         self._ending = False
+        # The run's outcome is decided: nothing changes it any more
+        self._ended = False
+        # A forced cleanup cancelled the run; a run() still in progress ends without delivering the end signal
+        self._forced = False
+        # The external resources of the run were released
+        self._released = False
+        # Real time spent in run(), for max_real_time: the time of the run() in progress, and before it
+        self._run_started: Optional[float] = None
+        self._real_time_used = 0.0
         self._loop_thread: Optional[int] = None
         self._clock_origin = 0.0
         self._returned_services: Set[int] = set()
@@ -88,9 +98,11 @@ class _Environment(Environment, PlatformInterface):
         self._pause_on_request: List[str] = []
         self._pause_on_response: List[str] = []
 
+        # Top-level actions, for the action limits: for each actor, all together, and the actors that exceeded their
+        # limit, while the run goes on
         self._action_counts: Dict[str, int] = {}
-        self._highest_action_count = 0
-        self._highest_action_actor = ""
+        self._action_total = 0
+        self._actors_out: Set[str] = set()
         self._active_actions: Dict[int, ActionModel] = {}
 
         # Interface implementations
@@ -115,10 +127,16 @@ class _Environment(Environment, PlatformInterface):
         self._platform_spec = None
         self._platform_notifier = Condition()
 
-        self._configure_runtime()
-        # Runtime configuration always has some value for run_id, so the run_id passed in the initializer takes a
-        # precedence, if there is any
-        self._run_id = self._runtime_configuration.run_id if not self._run_id else self._run_id
+        try:
+            self._configure_runtime()
+        except Exception:
+            # An invalid setting: the environment won't exist, nor will anything close its loop.
+            self._loop.close()
+            raise
+        # A run_id passed to create() takes precedence over the command line and the environment variable
+        if self._run_id:
+            self._runtime_configuration.run_id = self._run_id
+        self._run_id = self._runtime_configuration.run_id
 
         self._register_metadata_providers()
         self._register_platforms()
@@ -202,14 +220,23 @@ class _Environment(Environment, PlatformInterface):
         self._message_log = logging.getLogger("messaging")
         self._system_log = logging.getLogger("system")
 
-        signal.signal(signal.SIGINT, self._signal_handler)
-        atexit.register(self.cleanup)
+        # The application owns the process's signals, unless it lets the environment handle them
+        if self._runtime_configuration.install_signal_handlers:
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                signal.signal(signum, self._signal_handler)
+        atexit.register(self._exit_backstop)
 
-    def cleanup(self):
-        self._loop.close()
+    def _exit_backstop(self) -> None:
+        """At the interpreter's exit: a forced cleanup, then the event loop is closed."""
+        try:
+            self._environment_control.cleanup(force=True)
+        finally:
+            if not self._loop.is_closed() and not self._loop.is_running():
+                self._loop.close()
 
-    def _signal_handler(self, *args):
-        self.request_stop(Stop(StopKind.TERMINATE, "Received a SIGINT signal to terminate."))
+    def _signal_handler(self, signum, frame) -> None:
+        exception = SignalReceived(signum)
+        self.request_stop(Stop(StopKind.FAULT, str(exception), exception))
 
     def loop_exception_handler(self, loop: asyncio.AbstractEventLoop, context: Dict[str, Any]) -> None:
         exception = context.get("exception")
@@ -227,7 +254,10 @@ class _Environment(Environment, PlatformInterface):
 
         error = f"Unhandled exception in event loop. Exception: {exception_text}."
         print(error)
-        self._record_stop(Stop(StopKind.FAULT, error, exception))
+        # A task reported only when it is destroyed may have failed long before
+        future = context.get("future")
+        before_stop = self._tasks.failed_before_stop(future) if future is not None else None
+        self._record_stop(Stop(StopKind.FAULT, error, exception), before_stop)
 
     # ------------------------------------------------------------------------------------------------------------------
     # Stops
@@ -238,18 +268,27 @@ class _Environment(Environment, PlatformInterface):
         else:
             self._record_stop(stop)
 
-    def _record_stop(self, stop: Stop) -> None:
+    def _record_stop(self, stop: Stop, before_stop: Optional[bool] = None) -> None:
         """
         Records a stop in the event loop's thread. The pump sees it at its next check; nothing is interrupted here.
+
+        :param before_stop: For a fault, whether it happened before the run's terminal stop, if known otherwise than by
+            the time it is recorded.
         """
-        if self._ending or self._state in (EnvironmentState.FINISHED, EnvironmentState.TERMINATED):
+        if self._ending or self._ended:
             # After the run's outcome is decided, a fault changes nothing; it is only logged.
             if stop.kind == StopKind.FAULT:
                 self._system_log.error(f"A fault after the run's end, not changing its outcome: {stop.reason}")
             return
 
-        # The first fault decides the outcome; later ones are only logged.
         if stop.kind == StopKind.FAULT:
+            # A fault after the terminal stop doesn't change the outcome. The first fault before it decides the outcome,
+            # whatever the stop; later ones are only logged.
+            if before_stop is None:
+                before_stop = not (self._stop and self._stop.terminal and self._stop.kind != StopKind.FAULT)
+            if not before_stop:
+                self._system_log.error(f"A fault after the run's stop, not changing its outcome: {stop.reason}")
+                return
             if self._fault is None:
                 self._fault = stop
             else:
@@ -258,138 +297,96 @@ class _Environment(Environment, PlatformInterface):
         # Terminal stops are first-wins and override a pause.
         if self._stop is None or (not self._stop.terminal and stop.terminal):
             self._stop = stop
+            if stop.terminal:
+                # Tasks failing from now on failed after the stop
+                self._tasks.stopped = True
         self._tasks.activity()
 
     # Runtime parameters can be passed via command-line, configuration file, or through environment variables
     # In case of multiple definitions of one parameter, the order is, from the most important to least:
     #                                                            command line, configuration file, environment variables
     def _configure_runtime(self) -> None:
-        # Environment
-        data_backend = os.environ.get('CYST_DATA_BACKEND')
-        data_backend_params: Dict[str, str] = dict()
-        if data_backend:
-            data_backend_params_serialized = os.environ.get('CYST_DATA_BACKEND_PARAMS')
-            # we expect parameters to be given in the form "param1_name","param1_value","param2_name","param2_value",...
-            if data_backend_params_serialized:
-                data_backend_params_list = [x.strip() for x in data_backend_params_serialized.split(",")]
-                data_backend_params = dict([(data_backend_params_list[i], data_backend_params_list[i+1]) for i in range(0, len(data_backend_params_list), 2)])
+        rc = self._runtime_configuration
 
-        data_batch_storage = False
-        if "CYST_DATA_BATCH_STORAGE" in os.environ:
-            data_batch_storage = True
-
-        run_id = os.environ.get('CYST_RUN_ID')
-        config_id = os.environ.get('CYST_CONFIG_ID')
-
-        max_running_time_s = os.environ.get("CYST_MAX_RUNNING_TIME")
-        if max_running_time_s:
-            max_running_time = float(max_running_time_s)
-        else:
-            max_running_time = 0.0
-
-        run_id_log_suffix = False
-        if "CYST_RUN_ID_LOG_SUFFIX" in os.environ:
-            run_id_log_suffix = True
-
-        max_action_count_s = os.environ.get("CYST_MAX_ACTION_COUNT")
-        if max_action_count_s:
-            max_action_count = int(max_action_count_s)
-        else:
-            max_action_count = 0
-
-        config_filename = os.environ.get('CYST_CONFIG_FILENAME')
-
-        # All the unknown, CYST-related params
-        # TODO: Where to document this?
-        for k, v in os.environ.items():
-            if k.startswith("CYST_") and k not in ["CYST_DATA_BACKEND", "CYST_DATA_BACKEND_PARAMS", "CYST_RUN_ID",
-                                                   "CYST_CONFIG_ID", "CYST_MAX_RUNNING_TIME", "CYST_RUN_ID_LOG_SUFFIX",
-                                                   "CYST_MAX_ACTION_COUNT", "CYST_CONFIG_FILENAME", "CYST_DATA_BATCH_STORAGE"]:
-                name = k[5:].lower()
-                self._runtime_configuration.other_params[name] = v
+        # Settings read the same way: the field, its environment variable, its command-line option, how its value is
+        # parsed, and the help text. A value given on the command line wins over the environment variable.
+        settings = [
+            ("data_backend", "CYST_DATA_BACKEND", ("-b", "--data_backend"), str,
+             "The type of a backend to use. Currently supported are: memory, sqlite"),
+            ("run_id", "CYST_RUN_ID", ("-r", "--run_id"), str,
+             "A unique identifier of a simulation run. If not specified, a UUID will be generated instead."),
+            ("config_id", "CYST_CONFIG_ID", ("-i", "--config_id"), str,
+             "A unique identifier of simulation run configuration, which can be obtained from the data store."),
+            ("config_filename", "CYST_CONFIG_FILENAME", ("-c", "--config_file"), str,
+             "Path to a file storing the configuration. Commandline overrides the items in configuration file."),
+            ("max_running_time", "CYST_MAX_RUNNING_TIME", ("-t", "--max_running_time"), _non_negative(float),
+             "An upper limit on the platform's time of a run, in seconds."),
+            ("max_real_time", "CYST_MAX_REAL_TIME", ("--max_real_time",), _non_negative(float),
+             "An upper limit on the real time spent in a run, in seconds."),
+            ("max_action_count", "CYST_MAX_ACTION_COUNT", ("-a", "--max_action_count"), _non_negative(int),
+             "An upper limit on the number of actions of all actors together."),
+            ("max_action_count_per_actor", "CYST_MAX_ACTION_COUNT_PER_ACTOR", ("--max_action_count_per_actor",),
+             _non_negative(int), "An upper limit on the number of actions of each actor."),
+            ("per_actor_limit_exceeded_ends_run", "CYST_PER_ACTOR_LIMIT_EXCEEDED_ENDS_RUN",
+             ("--per_actor_limit_exceeded_ends_run",), _boolean,
+             "Whether an actor exceeding a limit for each actor ends the run (true), or only stops the actor (false)."),
+            ("cleanup_timeout", "CYST_CLEANUP_TIMEOUT", ("--cleanup_timeout",), _finite_positive,
+             "How long a release of the run's external resources may wait for them, in seconds."),
+            ("install_signal_handlers", "CYST_INSTALL_SIGNAL_HANDLERS", ("--install_signal_handlers",), _boolean,
+             "Whether the environment installs its own handlers of SIGINT and SIGTERM."),
+        ]
+        # Flags that are set by the mere presence of their environment variable
+        flags = [
+            ("data_batch_storage", "CYST_DATA_BATCH_STORAGE", ("-g", "--data_batch_storage"),
+             "Store data in memory and move them to other backend on termination."),
+            ("run_id_log_suffix", "CYST_RUN_ID_LOG_SUFFIX", ("-s", "--run_id_log_suffix"),
+             "Set to true if you want log file names to have the run id as a suffix."),
+        ]
 
         # Command line (only parsing)
         cmdline_parser = argparse.ArgumentParser(description="CYST runtime configuration")
-
-        cmdline_parser.add_argument("-c", "--config_file", type=str,
-                                    help="Path to a file storing the configuration. Commandline overrides the items in configuration file.")
-        cmdline_parser.add_argument("-b", "--data_backend", type=str,
-                                    help="The type of a backend to use. Currently supported are: memory, sqlite")
+        for name, _, options, parse, text in settings:
+            cmdline_parser.add_argument(*options, dest=name, type=str, help=text)
+        for name, _, options, text in flags:
+            cmdline_parser.add_argument(*options, dest=name, type=bool, help=text)
         cmdline_parser.add_argument("-p", "--data_backend_parameter", action="append", nargs=2, type=str,
                                     metavar=('NAME', 'VALUE'), help="Parameters to be passed to data backend.")
-        cmdline_parser.add_argument("-g", "--data_batch_storage", type=bool,
-                                    help="Store data in memory and move them to other backend on termination.")
-        cmdline_parser.add_argument("-r", "--run_id", type=str,
-                                    help="A unique identifier of a simulation run. If not specified, a UUID will be generated instead.")
-        cmdline_parser.add_argument("-i", "--config_id", type=str,
-                                    help="A unique identifier of simulation run configuration, which can be obtained from the data store.")
-        cmdline_parser.add_argument("-t", "--max_running_time", type=float,
-                                    help="An upper limit on an execution time of a run. A platform time is considered, not the real time.")
-        cmdline_parser.add_argument("-a", "--max_action_count", type=int,
-                                    help="An upper limit on the number of executed actions by any actor. When this count is reached, the run terminates.")
-        cmdline_parser.add_argument("-s", "--run_id_log_suffix", type=bool,
-                                    help="Set to true if you want log file names to have the run id as a suffix.")
         cmdline_parser.add_argument("-o", "--other_param", action="append", nargs=2, type=str, metavar=('NAME', 'VALUE'),
                                     help="Other parameters that are passed to CYST components, agents, etc.")
-
         args, _ = cmdline_parser.parse_known_args()
-        if args.config_file:
-            config_filename = args.config_file
 
-        # --------------------------------------------------------------------------------------------------------------
-        # Config file TODO
-        if config_filename:
-            pass
-        # --------------------------------------------------------------------------------------------------------------
+        for name, variable, _, parse, _ in settings:
+            value = getattr(args, name) or os.environ.get(variable)
+            if value:
+                try:
+                    setattr(rc, name, parse(value))
+                except ValueError as e:
+                    raise ValueError(f"Invalid value of the runtime setting {name}: '{value}'. {e}") from None
 
-        # Command line argument override
-        if args.data_backend:
-            data_backend = args.data_backend
+        for name, variable, _, _ in flags:
+            if getattr(args, name) or variable in os.environ:
+                setattr(rc, name, True)
 
+        # Data backend parameters are given in the form "param1_name","param1_value","param2_name","param2_value",...
         if args.data_backend_parameter:
-            # Convert from list of lists into a list of tuples
-            data_backend_params = dict(tuple(x) for x in args.data_backend_parameter) #MYPY: typehinting lambda not really possible this way, better to ignore?
+            rc.data_backend_params = dict(tuple(x) for x in args.data_backend_parameter)
+        elif rc.data_backend and os.environ.get('CYST_DATA_BACKEND_PARAMS'):
+            items = [x.strip() for x in os.environ['CYST_DATA_BACKEND_PARAMS'].split(",")]
+            rc.data_backend_params = dict((items[i], items[i + 1]) for i in range(0, len(items), 2))
 
-        if args.data_batch_storage:
-            data_batch_storage = args.data_batch_storage
-
-        if args.run_id:
-            run_id = args.run_id
-
-        if args.config_id:
-            config_id = args.config_id
-
-        if args.max_running_time:
-            max_running_time = args.max_running_time
-
-        if args.max_action_count:
-            max_action_count = args.max_action_count
-
-        if args.run_id_log_suffix:
-            run_id_log_suffix = args.run_id_log_suffix
-
+        # All the unknown, CYST-related params
+        known = {variable for _, variable, _, _, _ in settings} | {variable for _, variable, _, _ in flags} | \
+                {"CYST_DATA_BACKEND_PARAMS"}
+        for k, v in os.environ.items():
+            if k.startswith("CYST_") and k not in known:
+                rc.other_params[k[5:].lower()] = v
         if args.other_param:
             for x in args.other_param:
-                name = x[0].lower()
-                self._runtime_configuration.other_params[name] = x[1]
+                rc.other_params[x[0].lower()] = x[1]
 
-        # --------------------------------------------------------------------------------------------------------------
-        if data_backend:  # Fuck, I miss oneliners
-            self._runtime_configuration.data_backend = data_backend
-        if data_backend_params:
-            self._runtime_configuration.data_backend_params = data_backend_params
-        self._runtime_configuration.data_batch_storage = data_batch_storage
-        if config_filename:
-            self._runtime_configuration.config_filename = config_filename
-        if run_id:
-            self._runtime_configuration.run_id = run_id
-        if config_id:
-            self._runtime_configuration.config_id = config_id
-        if max_running_time:
-            self._runtime_configuration.max_running_time = max_running_time
-        if max_action_count:
-            self._runtime_configuration.max_action_count = max_action_count
-        self._runtime_configuration.run_id_log_suffix = run_id_log_suffix
+        # Config file TODO
+        if rc.config_filename:
+            pass
 
     def configure(self, *config_item: ConfigItem, parameters: dict[str, Any] | None = None) -> Environment:
         # Preprocess all configuration items for easier platform management
@@ -558,10 +555,12 @@ class _Environment(Environment, PlatformInterface):
             times.append(deadline)
         return min(times) if times else None
 
-    def _check_action_limit(self) -> None:
-        if 0 < self._runtime_configuration.max_action_count < self._highest_action_count:
-            self._record_stop(Stop(StopKind.LIMIT, f"The actor '{self._highest_action_actor}' crossed the action limit "
-                                                   f"of {self._runtime_configuration.max_action_count}."))
+    def _check_real_time_limit(self) -> None:
+        limit = self._runtime_configuration.max_real_time
+        if limit > 0 and self._run_started is not None:
+            if self._real_time_used + (time.monotonic() - self._run_started) >= limit:
+                self._record_stop(Stop(StopKind.LIMIT, f"Exceeded the real time limit of {limit} seconds.",
+                                       limit="max_real_time"))
 
     async def _pump(self) -> None:
         """
@@ -583,7 +582,7 @@ class _Environment(Environment, PlatformInterface):
             self._start_services()
             delivered = self._deliver_due()
             await self._cam.process()
-            self._check_action_limit()
+            self._check_real_time_limit()
             if self._stop:
                 return
             # Deliveries spawned tasks; let them start before deciding anything about time, then look again.
@@ -599,7 +598,8 @@ class _Environment(Environment, PlatformInterface):
             if limit > 0 and now - self._clock_origin >= limit:
                 await self._platform.process(0)
                 if not self._tasks.in_progress() and not self._cam.has_work():
-                    self._record_stop(Stop(StopKind.LIMIT, f"Exceeded the time limit of {limit} virtual seconds."))
+                    self._record_stop(Stop(StopKind.LIMIT, f"Exceeded the time limit of {limit} virtual seconds.",
+                                           limit="max_running_time"))
                 else:
                     await self._tasks.wait_for_activity(since)
                 continue
@@ -748,3 +748,30 @@ class _Environment(Environment, PlatformInterface):
 def create_environment(platform: Optional[Union[str, PlatformSpecification]] = None, run_id: str = "") -> Environment:
     e = _Environment(platform, run_id)
     return e
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Parsers of runtime settings
+def _non_negative(kind: Callable[[str], Any]) -> Callable[[str], Any]:
+    def parse(value: str) -> Any:
+        result = kind(value)
+        if not math.isfinite(result) or result < 0:
+            raise ValueError("It must be a finite, non-negative number; 0 means no limit.")
+        return result
+    return parse
+
+
+def _finite_positive(value: str) -> float:
+    result = float(value)
+    if not math.isfinite(result) or result <= 0:
+        raise ValueError("It must be a finite, positive number.")
+    return result
+
+
+def _boolean(value: str) -> bool:
+    lowered = value.strip().lower()
+    if lowered in ("1", "true", "yes", "on"):
+        return True
+    if lowered in ("0", "false", "no", "off"):
+        return False
+    raise ValueError("It must be one of true, false, 1, 0, yes, no, on, off.")

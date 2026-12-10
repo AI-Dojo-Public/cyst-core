@@ -32,6 +32,7 @@ class TestLog(unittest.TestCase):
         else:
             message_log = Path("log/cyst_messages.log")
 
+        env.control.cleanup(force=True)
         env.control.commit()
 
         self.assertTrue(message_log.exists(), "cyst_messages.log created")
@@ -62,4 +63,5 @@ class TestLog(unittest.TestCase):
         logger = logging.getLogger("system")
         logger.info("If you see this, something is wrong")
 
+        env.control.cleanup(force=True)
         env.control.commit()

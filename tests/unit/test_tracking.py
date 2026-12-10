@@ -90,8 +90,8 @@ class EnvironmentTestCase(unittest.TestCase):
 
     def tearDown(self) -> None:
         if not self._committed:
+            self._env.control.cleanup(force=True)
             self._env.control.commit()
-        self._env.cleanup()
 
     def labelled_request(self) -> Request:
         echo = self._env.resources.action_store.get("cyst:test:echo_success")
@@ -254,6 +254,7 @@ class BatchTrackingTest(SqliteTestCase):
         self._env.infrastructure.tracking.track("test:evidence", EvidenceEvent("kube_api"), message=request,
                                                 metadata=["test:truth"])
 
+        self._env.control.cleanup(force=True)
         self._env.control.commit()
         self._committed = True
 

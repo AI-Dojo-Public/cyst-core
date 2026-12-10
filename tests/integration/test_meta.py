@@ -124,6 +124,7 @@ class TestMETAIntegration(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
+        cls._env.control.cleanup(force=True)
         cls._env.control.commit()
 
     def test_0000_inspect_node(self) -> None:
@@ -131,7 +132,7 @@ class TestMETAIntegration(unittest.TestCase):
         # Local inspection
         self._attacker.execute_action("127.0.0.1", "", self._actions["meta:inspect:node"])
 
-        result, state = self._env.control.run()
+        result, state, _ = self._env.control.run()
         message = self._attacker.get_last_response()
 
         self.assertEqual((result, state), (True, EnvironmentState.PAUSED), "Task ran and was successfully paused.")
@@ -146,7 +147,7 @@ class TestMETAIntegration(unittest.TestCase):
 
         self._attacker.execute_action(str(target), "openssh", action, auth=self._ssh_token)
 
-        result, state = self._env.control.run()
+        result, state, _ = self._env.control.run()
         message = self._attacker.get_last_response()
 
         self.assertEqual((result, state), (True, EnvironmentState.PAUSED), "Task ran and was successfully paused.")
@@ -160,7 +161,7 @@ class TestMETAIntegration(unittest.TestCase):
 
         self._attacker.execute_action(str(target), "openssh", action, auth=auth)
 
-        result, state = self._env.control.run()
+        result, state, _ = self._env.control.run()
         message = self._attacker.get_last_response()
 
         self.assertEqual((result, state), (True, EnvironmentState.PAUSED), "Task ran and was successfully paused.")
@@ -172,7 +173,7 @@ class TestMETAIntegration(unittest.TestCase):
 
         self._attacker.execute_action(str(target), "", action, session=session)
 
-        result, state = self._env.control.run()
+        result, state, _ = self._env.control.run()
         message = self._attacker.get_last_response()
 
         self.assertEqual((result, state), (True, EnvironmentState.PAUSED), "Task ran and was successfully paused.")

@@ -55,8 +55,8 @@ class EnvironmentTestCase(unittest.TestCase):
 
     def tearDown(self) -> None:
         if self._env:
+            self._env.control.cleanup(force=True)
             self._env.control.commit()
-            self._env.cleanup()
             self._env = None
 
     def start(self, *config, parameters=None) -> Environment:

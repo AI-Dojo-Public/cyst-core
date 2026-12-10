@@ -1005,6 +1005,8 @@ Here is the complete code:
         node: Node = attacker_control.get_last_response().content
         print(f"Services at the target: {node.services.keys()}, interfaces at the target: {node.ips}")
 
+        # The run is paused after the last response. Running it once more lets it finish, and a finished run can be committed.
+        e.control.run()
         e.control.commit()
 
         stats = e.infrastructure.statistics
