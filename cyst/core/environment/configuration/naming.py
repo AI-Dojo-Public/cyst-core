@@ -6,11 +6,23 @@ from uuid import uuid4
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration.host.service import ActiveServiceConfig, PassiveServiceConfig
+from cyst.api.configuration.logic.access import AccessSchemeConfig, AuthorizationDomainConfig, AuthorizationConfig, \
+    FederatedAuthorizationConfig, AuthenticationProviderConfig
 from cyst.api.configuration.logic.data import DataConfig, VolumeConfig
+from cyst.api.logic.access import AuthenticationProviderType
 from cyst.api.utils.counter import Counter
 from cyst.api.environment.errors import ConfigurationError
 
 from cyst.core.environment.configuration.references import children
+
+
+def per_service(item: ConfigItem) -> bool:
+    """Whether an item is created for each passive service that uses it: an access scheme, with its authorization
+    domain, its authorizations and its authentication providers, except remote and proxy ones, which are shared."""
+    if isinstance(item, AuthenticationProviderConfig):
+        return item.provider_type not in (AuthenticationProviderType.REMOTE, AuthenticationProviderType.PROXY)
+    return isinstance(item, (AccessSchemeConfig, AuthorizationDomainConfig, AuthorizationConfig,
+                             FederatedAuthorizationConfig))
 
 
 def name_items(items: List[ConfigItem], refs: Dict[str, Any]) -> None:
@@ -23,11 +35,17 @@ def name_items(items: List[ConfigItem], refs: Dict[str, Any]) -> None:
     # The configuration of a service can be placed on several nodes, and each placement is a service of its own.
     # Without an explicit ID, which can't be shared, such a configuration has no ID: each service derives its own
     # from its node when it is created. The same goes for volumes, created for each node (unless shared), and for
-    # data, created for each service and volume: their IDs are always derived when they are created.
+    # data, created for each service and volume: their IDs are always derived when they are created. So are the
+    # access schemes, created for each service with their local providers and authorizations.
     placements: Dict[str, Set[str]] = {}
 
     def per_instance(item: ConfigItem) -> bool:
-        return isinstance(item, (DataConfig, VolumeConfig)) or len(placements.get(item.ref, ())) > 1
+        return isinstance(item, (DataConfig, VolumeConfig)) or per_service(item) or \
+            len(placements.get(item.ref, ())) > 1
+
+    # The IDs of per-service access items are derived from the service alone, e.g., "<service ID>.authorization_3",
+    # however deep they are nested. Their numbers are unique in the run, so that two of them can't clash in a service.
+    access_names: Set[str] = set()
 
     # A wrapper is placed on the nodes of the services it wraps
     wrapped: List[Tuple[str, str]] = []
@@ -76,12 +94,17 @@ def name_items(items: List[ConfigItem], refs: Dict[str, Any]) -> None:
             if not item.id:
                 partial_id = parent_id + "." + item.name if parent_id else item.name
 
-                if use_counter:
+                if use_counter and per_service(item):
+                    item.name = item.name + "_" + str(Counter().get_free(item.name, access_names.__contains__))
+                    own_id = parent_id + "." + item.name if parent_id else item.name
+                elif use_counter:
                     item_number = str(Counter().get_free(partial_id, taken.__contains__))
                     item.name = item.name + "_" + item_number
                     own_id = partial_id + "_" + item_number
                 else:
                     own_id = partial_id
+                if per_service(item):
+                    access_names.add(item.name)
 
                 if not per_instance(item):
                     item.id = own_id
