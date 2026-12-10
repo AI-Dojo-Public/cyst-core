@@ -29,8 +29,7 @@ class ServiceParameter(Flags):
     SESSION_ACCESS_LEVEL = ()
 
 
-@versionchanged(version="0.7.0", reason="Added the deployment hook.")
-@serialize(type_check=coerce)
+@versionchanged(version="0.7.0", reason="Added the deployment hook and the wrapper.")
 @dataclass
 class ActiveServiceConfig(ConfigItem):
     """ A configuration for an Active service.
@@ -64,6 +63,11 @@ class ActiveServiceConfig(ConfigItem):
         service that requires none. Configuring it fails if the hook can't prepare the infrastructure.
     :type deployment_hook: Optional[Union[str, DeploymentHookConfiguration]]
 
+    :param wrapper: The wrapper that receives the service's messages, inline or by its ref (see
+        :class:`cyst.api.host.service.ActiveServiceWrapper`). Its type must implement the wrapper interface, and it is
+        created on the same node as the service, with its own name and ID. A wrapper can't have a wrapper of its own,
+        and only a service on a node can have one.
+    :type wrapper: Optional[Union[str, ActiveServiceConfig]]
     """
     type: str
     name: str
@@ -71,8 +75,13 @@ class ActiveServiceConfig(ConfigItem):
     access_level: AccessLevel
     configuration: Optional[Dict[str, Any]] = None
     deployment_hook: Optional[Union[str, DeploymentHookConfiguration]] = None
+    wrapper: Optional[Union[str, 'ActiveServiceConfig']] = None
     id: str = ""
     ref: str = field(default_factory=lambda: str(uuid4()))
+
+
+# Serialized only once defined, because the wrapper refers to the class itself
+serialize(ActiveServiceConfig, type_check=coerce)
 
 
 @serialize(type_check=coerce)

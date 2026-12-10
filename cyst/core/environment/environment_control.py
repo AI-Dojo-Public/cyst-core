@@ -186,9 +186,10 @@ def _end_run(self: _Environment) -> Tuple[bool, EnvironmentState, AuxiliaryInfo]
                                               effect_parameters=parameters)
     self._data_store.add_signal(end_signal)
 
+    # A wrapped service gets it from its wrapper.
     reactions = [self._spawn(service.process_message(end_signal), self._log_end_fault)
                  for service in self._service_store.get_active_services()
-                 if id(service) in self._returned_services]
+                 if id(service) in self._returned_services and not self._service_store.wrapper_of(service)]
     self._loop.run_until_complete(self._tasks.settle(reactions))
 
     # Whatever is left is cancelled.

@@ -13,6 +13,7 @@ from cyst.api.environment.plugins import PluginEntry, PluginOutcome, PluginRepor
 from cyst.api.environment.stores import DataStoreDescription
 from cyst.api.host.deployment import DeploymentHookDescription
 from cyst.api.host.service import ActiveServiceDescription
+from cyst.api.host.translator import TranslatorDescription
 from cyst.api.logic.behavioral_model import BehavioralModelDescription
 from cyst.api.logic.metadata import MetadataExtensionDescription
 
@@ -28,6 +29,7 @@ GROUPS: Dict[str, Tuple[Type, str]] = {
     "cyst.services": (ActiveServiceDescription, "name"),
     "cyst.models": (BehavioralModelDescription, "namespace"),
     "cyst.deployment_hooks": (DeploymentHookDescription, "name"),
+    "cyst.translators": (TranslatorDescription, "name"),
 }
 
 # Fields that a plugin must declare explicitly, with what to declare

@@ -557,6 +557,39 @@ class ServiceConfiguration(ABC):
         :raises ValueError: If the ID is already used in the run.
         """
 
+    @versionadded(version="0.7.0")
+    @abstractmethod
+    def wrap_active_service(self, wrapper: Service, service: Service) -> None:
+        """
+        Joins a wrapper to an active service, see :class:`cyst.api.host.service.ActiveServiceWrapper`. From the start
+        of both services on, the messages for the service go to the wrapper.
+
+        Both services must be created on the same node, and neither may have started yet. A service created during the
+        run starts once the run loop takes it up, so the two are created and joined without an await in between.
+
+        Example:
+
+        .. code-block:: python
+
+            agent = env.configuration.service.create_active_service("my_agent", "attacker", "agent", node, id="slot-7")
+            wrapper = env.configuration.service.create_active_service("my_wrapper", "attacker", "__wrapper", node)
+            env.configuration.node.add_service(node, agent, wrapper)
+            env.configuration.service.wrap_active_service(wrapper, agent)
+
+        :param wrapper: The wrapper. Its active service implements :class:`cyst.api.host.service.ActiveServiceWrapper`.
+        :type wrapper: Service
+
+        :param service: The active service to wrap.
+        :type service: Service
+
+        :return: None
+
+        :raises TypeError: If the wrapper doesn't implement the wrapper interface.
+        :raises ValueError: If either is not an active service, the two aren't on the same node, the wrapper and the
+            service are the same, or either is already joined to another.
+        :raises RuntimeError: If either service has already started.
+        """
+
     @abstractmethod
     def get_service_interface(self, service: ActiveService, control_interface_type: Type[ActiveServiceInterfaceType]) -> ActiveServiceInterfaceType:
         """

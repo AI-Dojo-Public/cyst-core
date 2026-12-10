@@ -116,6 +116,14 @@ class Configurator:
         """Data of a service or a volume, its own. Without an ID in the configuration, it is derived from the owner."""
         return create_data_from_config(self._platform, data_cfg, data_cfg.id or f"{owner_id}.{data_cfg.name}")
 
+    def _create_active_service(self, service_cfg: ActiveServiceConfig, node: Node) -> Service:
+        """Creates an active service of a node and adds it there."""
+        s = self._platform.configuration.service.create_active_service(service_cfg.type, service_cfg.owner,
+                                                                       service_cfg.name, node, service_cfg.access_level,
+                                                                       service_cfg.configuration, service_cfg.id)
+        self._platform.configuration.node.add_service(node, s)
+        return s
+
     def _create_passive_service(self, service: PassiveServiceConfig, node_id: str) -> Service:
         """Creates a passive service of a node. Without an ID in the configuration, it is derived from the node."""
         service_id = service.id or f"{node_id}.{service.name}"
@@ -375,11 +383,11 @@ class Configurator:
                 self._platform.configuration.node.add_service(n, self._create_passive_service(service, node.id))
 
             for service_cfg in node.active_services:
-                s = self._platform.configuration.service.create_active_service(service_cfg.type, service_cfg.owner,
-                                                                               service_cfg.name, n, service_cfg.access_level,
-                                                                               service_cfg.configuration,
-                                                                               service_cfg.id)
-                self._platform.configuration.node.add_service(n, s)
+                s = self._create_active_service(service_cfg, n)
+                # A wrapper is a service on the same node, joined to the service before either starts
+                if service_cfg.wrapper:
+                    w = self._create_active_service(service_cfg.wrapper, n)
+                    self._platform.configuration.service.wrap_active_service(w, s)
             
             # TODO: The firewall's ID is definitely wrong in the new naming scheme
             self._add_traffic_processors(n, node.traffic_processors, node.id + ".firewall_0")

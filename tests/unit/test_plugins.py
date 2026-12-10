@@ -78,7 +78,7 @@ class ResolutionTest(PluginTestCase):
         self.assertIsNone(report.platform)
         self.assertEqual(set(report.entries), {"cyst.platforms", "cyst.data_stores", "cyst.metadata_providers",
                                                "cyst.metadata_extensions", "cyst.services", "cyst.models",
-                                               "cyst.deployment_hooks"})
+                                               "cyst.deployment_hooks", "cyst.translators"})
         for group, entries in report.entries.items():
             for entry in entries:
                 with self.subTest(entry=entry.entry_point):

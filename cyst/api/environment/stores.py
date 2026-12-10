@@ -7,6 +7,7 @@ from cyst.api.environment.data_model import ActionModel
 from cyst.api.environment.message import Message, Signal
 from cyst.api.environment.stats import Statistics
 from cyst.api.host.service import ActiveService, ActiveServiceDescription
+from cyst.api.host.translator import Translator
 from cyst.api.logic.access import AccessLevel
 from cyst.api.logic.action import Action, ActionDescription
 from cyst.api.logic.exploit import Exploit, ExploitCategory
@@ -172,6 +173,51 @@ class ServiceStore(ABC):
         :type type: str
 
         :return: The registration record, or None if no active service is registered under the name.
+        """
+
+    @versionadded(version="0.7.0")
+    @abstractmethod
+    def wrap_active_service(self, wrapper: ActiveService, service: ActiveService) -> None:
+        """
+        Joins a wrapper to an active service, see :class:`cyst.api.host.service.ActiveServiceWrapper`. Both must be
+        created by this store on the same node, and neither may have started yet. The services start once the run
+        loop takes them up, so they are joined without waiting in between, i.e., without an await between their
+        creation and this call.
+
+        :param wrapper: The wrapper. It implements :class:`cyst.api.host.service.ActiveServiceWrapper`.
+        :type wrapper: ActiveService
+
+        :param service: The service to wrap.
+        :type service: ActiveService
+
+        :return: None
+
+        :raises TypeError: If the wrapper doesn't implement the wrapper interface.
+        :raises ValueError: If a service isn't created by this store, the two aren't on the same node, the wrapper
+            and the service are the same, or either is already joined to another.
+        :raises RuntimeError: If either service has already started.
+        """
+
+
+@versionadded(version="0.7.0")
+class TranslatorStore(ABC):
+    """
+    Translator store gives services the translators registered into the system, see
+    :class:`cyst.api.host.translator.Translator`.
+    """
+
+    @abstractmethod
+    def get(self, type: str, configuration: Optional[Dict[str, Any]] = None) -> Optional[Translator]:
+        """
+        Creates a new instance of a translator.
+
+        :param type: The name under which the translator is registered. It must match exactly.
+        :type type: str
+
+        :param configuration: A configuration passed to the translator's creation function.
+        :type configuration: Optional[Dict[str, Any]]
+
+        :return: A new translator, or None if no translator is registered under the name.
         """
 
 

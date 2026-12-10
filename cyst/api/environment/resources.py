@@ -1,7 +1,8 @@
 from abc import ABC, abstractmethod
+from deprecated.sphinx import versionadded
 
 from cyst.api.environment.external import ExternalResources
-from cyst.api.environment.stores import ActionStore, ExploitStore
+from cyst.api.environment.stores import ActionStore, ExploitStore, TranslatorStore
 from cyst.api.environment.clock import Clock
 
 
@@ -44,4 +45,14 @@ class EnvironmentResources(ABC):
         External resources enable to interface simulation with data and services outside.
 
         :rtype: ExternalResources
+        """
+
+    @property
+    @versionadded(version="0.7.0")
+    @abstractmethod
+    def translator_store(self) -> TranslatorStore:
+        """
+        Through translator store, services get the translators that are registered into the system.
+
+        :return: The translator store.
         """
