@@ -29,6 +29,13 @@ class ServiceConfigurationImpl(ServiceConfiguration):
                               configuration: Optional[Dict[str, Any]] = None, id: str = "") -> Optional[Service]:
         return _create_active_service(self._platform, type, owner, name, node, service_access_level, configuration, id)
 
+    def wrap_active_service(self, wrapper: Service, service: Service) -> None:
+        for s in (wrapper, service):
+            if not s.active_service:
+                raise ValueError(f"Only active services can be joined to a wrapper, '{s.name}' is a passive one.")
+        self._platform._infrastructure.service_store.wrap_active_service(wrapper.active_service,
+                                                                         service.active_service)
+
     def get_service_interface(self, service: ActiveService,
                               interface_type: Type[ActiveServiceInterfaceType]) -> ActiveServiceInterfaceType:
         if isinstance(service, interface_type):

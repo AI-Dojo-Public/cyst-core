@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from deprecated.sphinx import versionchanged
+from deprecated.sphinx import versionadded, versionchanged
 from enum import IntEnum
 from semver import VersionInfo
 from typing import Set, Callable, Dict, Any, Optional, FrozenSet
@@ -88,6 +88,42 @@ class ActiveService(ABC):
 
         :param message: The message to process.
         :type message: Message
+
+        :return: None
+        """
+
+
+@versionadded(version="0.7.0")
+class ActiveServiceWrapper(ABC):
+    """
+    A wrapper is an active service that receives the messages of another active service, e.g., to do common work on
+    them before they reach an agent. A class implementing it implements :class:`ActiveService` as well, and it is
+    registered and created like any other active service.
+
+    A wrapper is joined to a service either in the configuration (see
+    :class:`cyst.api.configuration.host.service.ActiveServiceConfig`), or during the run (see
+    :meth:`cyst.api.environment.configuration.ServiceConfiguration.wrap_active_service`). The environment then:
+
+    - calls wrap() once, after both services are created and deployed, and before either's run() is called;
+    - calls the wrapper's run(), and after it returns, the wrapped service's run();
+    - holds the messages for both services until both run() calls have returned;
+    - delivers the messages addressed to the wrapped service to the wrapper's process_message() instead, including
+      the signal of the run's end. What the wrapped service asked for itself, its timeouts and the results of external
+      resources, goes to it directly.
+
+    The wrapper can absorb, change or forward any message, except for the signal of the run's end, which it must
+    forward unchanged to the wrapped service. Messages the wrapper sends itself are sent as from the wrapper. A wrapper
+    can't be wrapped, and it wraps only one service.
+    """
+
+    @abstractmethod
+    def wrap(self, service: ActiveService) -> None:
+        """
+        Gives the wrapper the service it wraps. The wrapper only stores it; an exception raised here is a fault of the
+        run.
+
+        :param service: The wrapped service. The wrapper forwards messages by calling its process_message().
+        :type service: ActiveService
 
         :return: None
         """

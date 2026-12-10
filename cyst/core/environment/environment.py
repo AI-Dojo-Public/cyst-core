@@ -163,7 +163,8 @@ class _Environment(Environment, PlatformInterface):
 
         # When platform specification is finalized, create components dependent on the platform specification and
         # components the platform depends on
-        self._environment_resources = EnvironmentResourcesImpl(self, self._platform_spec)
+        self._environment_resources = EnvironmentResourcesImpl(self, self._platform_spec,
+                                                               kept(self._plugins, "cyst.translators"))
         self._service_store = ServiceStoreImpl(self._environment_messaging, self._environment_resources,
                                                self._runtime_configuration, self._general_configuration.get_object_id)
         self._statistics = StatisticsImpl(self._run_id)
@@ -519,31 +520,51 @@ class _Environment(Environment, PlatformInterface):
                 self._record_stop(Stop(StopKind.PAUSE, f"Paused on a response for {caller_id}."))
 
     def _start_services(self) -> None:
-        """Spawns run() of every active service that hasn't been started yet, including ones created mid-run."""
+        """Spawns run() of every active service that hasn't been started yet, including ones created mid-run. A wrapper
+        starts together with the service it wraps."""
         for service in self._service_store.take_unstarted():
-            self._spawn(self._activate(service), functools.partial(self._service_run_done, id(service)))
+            if self._service_store.wrapped_by(service):
+                continue
+            wrapper = self._service_store.wrapper_of(service)
+            keys = [id(service)] + ([id(wrapper)] if wrapper else [])
+            self._spawn(self._activate(service, wrapper), functools.partial(self._service_run_done, keys))
 
-    async def _activate(self, service: ActiveService) -> None:
-        """A service's run(), after its infrastructure is prepared. A service created during the run gets its
-        deployment hook here; a failure to decide or deploy it is a fault of the run."""
+    async def _activate(self, service: ActiveService, wrapper: Optional[ActiveService] = None) -> None:
+        """A service's run(), after its infrastructure is prepared. With a wrapper, both are deployed and joined, and
+        the wrapper's run() goes first."""
+        # Both deployments finish before a failure of either is raised
+        results = await asyncio.gather(*(self._deploy_spawned(s) for s in (service, wrapper) if s),
+                                       return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+        if wrapper:
+            wrapper.wrap(service)
+            await wrapper.run()
+        await service.run()
+
+    async def _deploy_spawned(self, service: ActiveService) -> None:
+        """A service created during the run gets its deployment hook when it starts; a failure to decide or deploy it is
+        a fault of the run. A configured service has been deployed already."""
         service_id, service_type = self._service_store.identify(service)
         if service_id not in self._deployments.decided:
             description = self._service_store.get_active_service_description(service_type)
             decision = self._deployments.resolve_spawned(service_id, service_type, description.required_capabilities,
                                                          self._general_configuration.deployment_run_config())
             await self._deployments.deploy(decision, self._runtime_configuration.run_id, service_id)
-        await service.run()
 
-    def _service_run_done(self, key: int, task: asyncio.Task) -> None:
-        """A service's run() returned: from now on, the service gets its messages, including those held so far."""
+    def _service_run_done(self, keys: List[int], task: asyncio.Task) -> None:
+        """A service's run() returned, its wrapper's too: from now on, they get their messages, including those held so
+        far."""
         if task.cancelled() or self._retrieve_fault(task):
-            # A run() that raised holds its service's messages for good.
+            # A run() that raised holds the messages for good.
             return
-        self._returned_services.add(key)
         # Messages held until run() returned are due now.
         now = self._platform.clock.current_time()
-        for held in self._held.pop(key, []):
-            heappush(self._executables, (now, held[1], held[2], held[3], held[4]))
+        for key in keys:
+            self._returned_services.add(key)
+            for held in self._held.pop(key, []):
+                heappush(self._executables, (now, held[1], held[2], held[3], held[4]))
         self._tasks.activity()
 
     def _deliver_due(self) -> bool:
@@ -555,24 +576,31 @@ class _Environment(Environment, PlatformInterface):
             entry = heappop(self._executables)
             _, _, message, service, node = entry
 
-            # Messages for a service are held until its run() has returned. A response to a
-            # composite action's step goes to the composite flow, not to the service, so it isn't held.
-            if service and service.active_service and not (self._cam.is_composite(message.id) and
-                                                           message.type == MessageType.RESPONSE):
-                key = id(service.active_service)
+            # Messages for a wrapped service go to its wrapper, except for a timeout, which the service set for itself.
+            # A response to a composite action's step goes to the composite flow, not to the service.
+            composite = self._cam.is_composite(message.id) and message.type == MessageType.RESPONSE
+            target = None
+            if service and service.active_service and not composite:
+                target = service.active_service
+                if message.type != MessageType.TIMEOUT:
+                    target = self._service_store.wrapper_of(target) or target
+
+            # Messages for a service are held until its run() has returned
+            if target:
+                key = id(target)
                 if key not in self._returned_services:
                     self._held.setdefault(key, []).append(entry)
                     continue
 
             delivered = True
-            if self._cam.is_composite(message.id) and message.type == MessageType.RESPONSE:
+            if composite:
                 self._cam.incoming_message(message)
-            elif service and service.active_service:
+            elif target:
                 caller_id = ""
                 if message.type == MessageType.RESPONSE:
                     caller_id = message.platform_specific["caller_id"] if "caller_id" in message.platform_specific else ""
                     message.platform_specific.clear()
-                self._spawn(service.active_service.process_message(message),
+                self._spawn(target.process_message(message),
                             functools.partial(self._finalize_process_message, message, caller_id))
             else:
                 request = message.cast_to(Request)

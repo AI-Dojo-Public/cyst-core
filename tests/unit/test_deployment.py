@@ -28,7 +28,7 @@ from cyst.api.environment.environment import Environment
 from cyst.api.environment.plugins import PluginOutcome
 from cyst.api.host.deployment import DeploymentHook, DeploymentHookDescription, DeploymentHookError, \
     DeploymentHookResolutionError, DeploymentHookCleanupError
-from cyst.api.host.service import ActiveService, ActiveServiceDescription
+from cyst.api.host.service import ActiveService, ActiveServiceDescription, ActiveServiceWrapper
 from cyst.api.network.node import Node
 
 from cyst.core.environment.deployment import Deployments
@@ -75,15 +75,21 @@ class Agent(ActiveService):
         pass
 
 
+class Wrapper(Agent, ActiveServiceWrapper):
+
+    def wrap(self, service: ActiveService) -> None:
+        TRACE.append(("wrap", self.id, service.id))
+
+
 def hook(name: str, service_types: List[str], capabilities: List[str], **options) -> DeploymentHookDescription:
     return DeploymentHookDescription(name=name, version="1.0.0", description="A test hook",
                                      creation_fn=lambda: RecordingHook(name, **options),
                                      service_types=service_types, capabilities=capabilities)
 
 
-def service(name: str, required: frozenset) -> ActiveServiceDescription:
+def service(name: str, required: frozenset, cls: type = Agent) -> ActiveServiceDescription:
     return ActiveServiceDescription(name=name, version="1.0.0", description="A test agent",
-                                    creation_fn=lambda msg, res, id, args: Agent(id), required_capabilities=required)
+                                    creation_fn=lambda msg, res, id, args: cls(id), required_capabilities=required)
 
 
 @dataclass
@@ -107,7 +113,8 @@ def installed(hooks: List[DeploymentHookDescription]):
         "cyst.deployment_hooks": [FakeEntryPoint(h.name, h) for h in hooks],
         "cyst.services": [FakeEntryPoint("test_agent", service("test_agent", CONTAINER)),
                           FakeEntryPoint("atk-agent", service("atk-agent", CONTAINER)),
-                          FakeEntryPoint("test_plain", service("test_plain", frozenset()))],
+                          FakeEntryPoint("test_plain", service("test_plain", frozenset())),
+                          FakeEntryPoint("test_wrapper", service("test_wrapper", CONTAINER, Wrapper))],
     }
 
     def lookup(group: str):
@@ -115,9 +122,9 @@ def installed(hooks: List[DeploymentHookDescription]):
     return mock.patch("cyst.core.environment.plugins.entry_points", side_effect=lookup)
 
 
-def agent(name: str, type: str = "test_agent", deployment_hook=None) -> ActiveServiceConfig:
+def agent(name: str, type: str = "test_agent", deployment_hook=None, wrapper=None) -> ActiveServiceConfig:
     return ActiveServiceConfig(type=type, name=name, owner="agent", access_level=AccessLevel.LIMITED,
-                               deployment_hook=deployment_hook)
+                               deployment_hook=deployment_hook, wrapper=wrapper)
 
 
 def node(*services: ActiveServiceConfig, id: str = "box") -> NodeConfig:
@@ -127,7 +134,7 @@ def node(*services: ActiveServiceConfig, id: str = "box") -> NodeConfig:
 
 class DeploymentTestCase(unittest.TestCase):
 
-    HOOKS = [hook("k8s", ["test_agent", "atk-*"], ["cyst.container", "cyst.kubernetes"]),
+    HOOKS = [hook("k8s", ["test_agent", "atk-*", "test_wrapper"], ["cyst.container", "cyst.kubernetes"]),
              hook("plain", ["test_plain"], ["cyst.container"])]
 
     def setUp(self) -> None:
@@ -225,6 +232,18 @@ class ConfiguredTest(DeploymentTestCase):
         with self.assertRaisesRegex(ValueError, "at most one"):
             self._env.configure(node(), DeploymentHookRunConfig(), DeploymentHookRunConfig())
 
+    def test_0007_a_wrapper_and_its_service_are_both_deployed_before_wrap(self):
+        k8s = DeploymentHookConfiguration("k8s")
+        self._env.configure(node(agent("a", deployment_hook=k8s,
+                                       wrapper=agent("w", type="test_wrapper", deployment_hook=k8s))))
+        self._env.control.init()
+        self._env.control.run()
+
+        self.assertEqual(sorted(entry[3] for entry in self.trace("deploy")), ["box.a", "box.w"])
+        self.assertLess(max(TRACE.index(entry) for entry in self.trace("deploy")),
+                        TRACE.index(("wrap", "box.w", "box.a")))
+        self.assertLess(TRACE.index(("run", "box.w")), TRACE.index(("run", "box.a")))
+
 
 class SpawnedTest(DeploymentTestCase):
 
@@ -266,6 +285,21 @@ class SpawnedTest(DeploymentTestCase):
         # Released once
         self._env.control.cleanup()
         self.assertEqual(len(self.trace("teardown")), 1)
+
+    def test_0005_a_created_pair_is_deployed_before_wrap(self):
+        self._env.configure(node())
+        self._env.control.init()
+        configuration = self._env.configuration
+        box = configuration.general.get_object_by_id("box", Node)
+        service = configuration.service.create_active_service("atk-agent", "agent", "spawned", box)
+        wrapper = configuration.service.create_active_service("test_wrapper", "agent", "wrapper", box)
+        configuration.node.add_service(box, service, wrapper)
+        configuration.service.wrap_active_service(wrapper, service)
+
+        self.assertEqual(self._env.control.run()[1], EnvironmentState.COMPLETED)
+        self.assertEqual(sorted(entry[3] for entry in self.trace("deploy")), ["box.spawned", "box.wrapper"])
+        self.assertLess(max(TRACE.index(entry) for entry in self.trace("deploy")),
+                        TRACE.index(("wrap", "box.wrapper", "box.spawned")))
 
     def test_0004_a_failed_teardown_is_logged_and_changes_nothing(self):
         with installed([hook("k8s", ["atk-*"], ["cyst.container"], fail_teardown=True)]):

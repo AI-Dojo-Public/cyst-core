@@ -231,6 +231,8 @@ class Configurator:
         self._active_services.append(cfg)
         if isinstance(cfg.deployment_hook, DeploymentHookConfiguration):
             cfg.deployment_hook = self._process_cfg_item(cfg.deployment_hook)
+        if isinstance(cfg.wrapper, ActiveServiceConfig):
+            cfg.wrapper = self._process_cfg_item(cfg.wrapper)
         return cfg.ref
 
     def _process_DeploymentHookConfiguration(self, cfg: DeploymentHookConfiguration) -> str:
@@ -702,6 +704,9 @@ class Configurator:
         def per_instance(item: ConfigItem) -> bool:
             return isinstance(item, (DataConfig, VolumeConfig)) or len(placements.get(item.ref, ())) > 1
 
+        # A wrapper is placed on the nodes of the services it wraps
+        wrapped: List[Tuple[str, str]] = []
+
         def collect_ids(item: ConfigItem, seen: Set[str]):
             if item.ref in seen:
                 return
@@ -709,7 +714,9 @@ class Configurator:
             if item.id:
                 taken.add(item.id)
             for child in _children(item):
-                if isinstance(child, (ActiveServiceConfig, PassiveServiceConfig)):
+                if isinstance(item, ActiveServiceConfig) and child is item.wrapper:
+                    wrapped.append((item.ref, child.ref))
+                elif isinstance(child, (ActiveServiceConfig, PassiveServiceConfig)):
                     placements.setdefault(child.ref, set()).add(item.ref)
                 collect_ids(child, seen)
 
@@ -758,13 +765,17 @@ class Configurator:
                     use_id(item)
                 processed_ref_set.add(item.ref)
 
-            # The items nested in a service placed on several nodes are named after its first placement
+            # The items nested in a service placed on several nodes are named after its first placement. A wrapper is
+            # on the node of its service, and it is named after the node.
             for child in _children(item):
-                name_config_item(item.id or own_id, child)
+                wrapper = isinstance(item, ActiveServiceConfig) and child is item.wrapper
+                name_config_item(parent_id if wrapper else item.id or own_id, child)
 
         seen_refs: Set[str] = set()
         for item in self.get_configuration():
             collect_ids(item, seen_refs)
+        for service_ref, wrapper_ref in wrapped:
+            placements.setdefault(wrapper_ref, set()).update(placements.get(service_ref, ()))
 
         for item in self.get_configuration():
             name_config_item("", item)
@@ -968,15 +979,30 @@ class Configurator:
 
     def configured_services(self) -> List[Tuple[ActiveServiceConfig, str]]:
         """
-        The configured active services, each with the ID of the service created from it. A configuration placed on
-        several nodes is a service on each, with its ID derived from its node.
+        The configured active services, wrappers included, each with the ID of the service created from it. A
+        configuration placed on several nodes is a service on each, with its ID derived from its node.
+
+        :raises ValueError: If a wrapper is configured where it can't be: on a traffic processor, or on a wrapper.
         """
         result = []
         for item in self.get_configuration():
             if isinstance(item, (NodeConfig, RouterConfig, SwitchConfig)):
-                for service in [*getattr(item, "active_services", []), *item.traffic_processors]:
+                for processor in item.traffic_processors:
+                    if isinstance(processor, ActiveServiceConfig):
+                        if processor.wrapper:
+                            raise ValueError(f"The traffic processor '{processor.id or processor.name}' of "
+                                             f"'{item.id}' has a wrapper. Only a service on a node can have one.")
+                        result.append((processor, processor.id or f"{item.id}.{processor.name}"))
+                for service in getattr(item, "active_services", []):
                     if isinstance(service, ActiveServiceConfig):
                         result.append((service, service.id or f"{item.id}.{service.name}"))
+                        wrapper = service.wrapper
+                        if wrapper:
+                            if wrapper.wrapper:
+                                raise ValueError(f"The wrapper '{wrapper.id or wrapper.name}' of the service "
+                                                 f"'{service.id or service.name}' on '{item.id}' has a wrapper of its "
+                                                 f"own. Wrapping is only one level deep.")
+                            result.append((wrapper, wrapper.id or f"{item.id}.{wrapper.name}"))
         return result
 
 

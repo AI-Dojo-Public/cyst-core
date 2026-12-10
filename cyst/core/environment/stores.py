@@ -6,13 +6,14 @@ from typing import List, Optional, Dict, Union, Tuple, Any, Callable
 from cyst.api.environment.configuration import RuntimeConfiguration
 from cyst.api.environment.environment import EnvironmentMessaging
 from cyst.api.environment.message import Message
-from cyst.api.environment.stores import ActionStore, ExploitStore, ServiceStore
+from cyst.api.environment.stores import ActionStore, ExploitStore, ServiceStore, TranslatorStore
 from cyst.api.environment.platform_specification import PlatformSpecification, PlatformType
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.logic.access import AccessLevel
 from cyst.api.logic.action import ActionDescription, Action
 from cyst.api.logic.exploit import Exploit, ExploitCategory, ExploitLocality
-from cyst.api.host.service import PassiveService, ActiveServiceDescription, ActiveService
+from cyst.api.host.service import PassiveService, ActiveServiceDescription, ActiveService, ActiveServiceWrapper
+from cyst.api.host.translator import Translator, TranslatorDescription
 from cyst.api.network.node import Node
 from cyst.api.utils.counter import Counter
 
@@ -36,6 +37,10 @@ class ServiceStoreImpl(ServiceStore):
         self._service_instance_types: Dict[str, str] = {}
         # Services created, whose run() the environment hasn't started yet
         self._unstarted: List[ActiveService] = []
+        # The node each service is created on, and the pairs of wrapped services and their wrappers, by builtins.id()
+        self._service_instance_nodes: Dict[str, str] = {}
+        self._wrappers: Dict[int, ActiveService] = {}
+        self._wrapped: Dict[int, ActiveService] = {}
 
     def add_service(self, description: ActiveServiceDescription) -> None:
         # The same description twice is one service; two different ones can't share a name
@@ -57,8 +62,8 @@ class ServiceStoreImpl(ServiceStore):
         service_description: ActiveServiceDescription = self._services[type]
 
         # An ID derived from the node and the name; a name starting with "__" is numbered, so that the ID is unique
+        node_id = self._object_id(node)
         if not id:
-            node_id = self._object_id(node)
             if name.startswith("__"):
                 name = name.removeprefix("__")
                 name = f"{name}_{Counter().get_free(node_id + '.' + name, self._service_instances.__contains__)}"
@@ -81,6 +86,7 @@ class ServiceStoreImpl(ServiceStore):
         self._service_instances[id] = service
         self._service_instance_ids[builtins.id(service)] = id
         self._service_instance_types[id] = type
+        self._service_instance_nodes[id] = node_id
         self._unstarted.append(service)
 
         return service
@@ -100,10 +106,54 @@ class ServiceStoreImpl(ServiceStore):
         id = self._service_instance_ids[builtins.id(service)]
         return id, self._service_instance_types[id]
 
+    def wrap_active_service(self, wrapper: ActiveService, service: ActiveService) -> None:
+        if not isinstance(wrapper, ActiveServiceWrapper):
+            raise TypeError(f"The service '{self._name_of(wrapper)}' can't be a wrapper, it doesn't implement "
+                            f"ActiveServiceWrapper.")
+        for s in (wrapper, service):
+            if builtins.id(s) not in self._service_instance_ids:
+                raise ValueError(f"The service {s!r} is not an active service created in this run.")
+        if wrapper is service:
+            raise ValueError(f"The service '{self._name_of(service)}' can't wrap itself.")
+        wrapper_id, service_id = self._name_of(wrapper), self._name_of(service)
+        if self._service_instance_nodes[wrapper_id] != self._service_instance_nodes[service_id]:
+            raise ValueError(f"The wrapper '{wrapper_id}' and the service '{service_id}' are not on the same node.")
+        for s in (wrapper, service):
+            if builtins.id(s) in self._wrappers or builtins.id(s) in self._wrapped:
+                raise ValueError(f"The service '{self._name_of(s)}' is already joined to a wrapper or a wrapped "
+                                 f"service, and wrapping is only one level deep.")
+        for s in (wrapper, service):
+            if not any(u is s for u in self._unstarted):
+                raise RuntimeError(f"The service '{self._name_of(s)}' has already started, it can't be joined to a "
+                                   f"wrapper or a wrapped service.")
+        self._wrappers[builtins.id(service)] = wrapper
+        self._wrapped[builtins.id(wrapper)] = service
+
+    def wrapper_of(self, service: ActiveService) -> Optional[ActiveService]:
+        """The wrapper of a service, or None if it has none."""
+        return self._wrappers.get(builtins.id(service))
+
+    def wrapped_by(self, wrapper: ActiveService) -> Optional[ActiveService]:
+        """The service a wrapper wraps, or None if the service is not a wrapper."""
+        return self._wrapped.get(builtins.id(wrapper))
+
+    def _name_of(self, service: ActiveService) -> str:
+        return self._service_instance_ids.get(builtins.id(service), repr(service))
+
     def take_unstarted(self) -> List[ActiveService]:
         """The services created since the last call, for the environment to start their run()."""
         unstarted, self._unstarted = self._unstarted, []
         return unstarted
+
+class TranslatorStoreImpl(TranslatorStore):
+
+    def __init__(self, descriptions: List[TranslatorDescription]):
+        self._translators = {description.name: description for description in descriptions}
+
+    def get(self, type: str, configuration: Optional[Dict[str, Any]] = None) -> Optional[Translator]:
+        description = self._translators.get(type)
+        return description.creation_fn(configuration) if description else None
+
 
 class ActionStoreImpl(ActionStore):
 
