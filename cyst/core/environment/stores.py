@@ -33,6 +33,7 @@ class ServiceStoreImpl(ServiceStore):
 
         self._service_instances = {}
         self._service_instance_ids = {}
+        self._service_instance_types: Dict[str, str] = {}
         # Services created, whose run() the environment hasn't started yet
         self._unstarted: List[ActiveService] = []
 
@@ -79,12 +80,13 @@ class ServiceStoreImpl(ServiceStore):
         # service is stored according to its in-engine ID as well as its address to help with message sending
         self._service_instances[id] = service
         self._service_instance_ids[builtins.id(service)] = id
+        self._service_instance_types[id] = type
         self._unstarted.append(service)
 
         return service
 
     def get_active_service(self, id) -> Optional[ActiveService]:
-        return self._service_instances[id]
+        return self._service_instances.get(id)
 
 
     def get_active_services(self) -> List[ActiveService]:
@@ -92,6 +94,11 @@ class ServiceStoreImpl(ServiceStore):
 
     def get_active_service_id(self, address: str) -> str:
         return self._service_instance_ids[address]
+
+    def identify(self, service: ActiveService) -> Tuple[str, str]:
+        """The ID and the type of a service."""
+        id = self._service_instance_ids[builtins.id(service)]
+        return id, self._service_instance_types[id]
 
     def take_unstarted(self) -> List[ActiveService]:
         """The services created since the last call, for the environment to start their run()."""

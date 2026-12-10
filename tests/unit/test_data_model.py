@@ -461,6 +461,13 @@ class InstanceTest(unittest.TestCase):
         self.assertEqual(general.get_object_id(index_a), "a.lighttpd.index")
         self.assertEqual(general.get_object_id(index_b), "b.lighttpd.index")
 
+    def test_0005_a_shared_volume_exists_unmounted(self):
+        # Models can mount it during the run
+        share = VolumeConfig(shared=True, name="share")
+        self.start(share, self.node("a"))
+
+        self.assertIsNotNone(self._env.configuration.general.get_object_by_id("share", Volume))
+
 
 if __name__ == '__main__':
     unittest.main()

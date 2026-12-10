@@ -31,7 +31,7 @@ from cyst.api.environment.stores import DataStoreDescription, DataStore
 from cyst.api.environment.message import Message, MessageType, Request, Response
 from cyst.api.logic.behavioral_model import BehavioralModel
 from cyst.api.network.node import Node
-from cyst.api.host.service import Service
+from cyst.api.host.service import Service, ActiveService
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.utils.counter import Counter
 from cyst.api.utils.duration import Duration, secs
@@ -48,6 +48,7 @@ from cyst.core.environment.infrastructure import EnvironmentInfrastructureImpl
 from cyst.core.environment.stats import StatisticsImpl
 from cyst.core.environment.run_loop import Stop, StopKind, Tasks, SignalReceived
 
+from cyst.core.environment.deployment import Deployments, Decision
 from cyst.core.environment.plugins import resolve_plugins, refusals, kept, DEFAULT_PLATFORM
 from cyst.core.environment.stores import ServiceStoreImpl
 from cyst.core.environment.external_resources import ExternalResourcesImpl
@@ -147,6 +148,13 @@ class _Environment(Environment, PlatformInterface):
             self._loop.close()
             raise
         self._platform_spec = self._plugins.platform
+
+        # One instance of each deployment hook, for the environment's whole life
+        try:
+            self._deployments = Deployments(kept(self._plugins, "cyst.deployment_hooks"))
+        except Exception:
+            self._loop.close()
+            raise
 
         for provider_description in kept(self._plugins, "cyst.metadata_providers"):
             self._register_metadata_provider(provider_description)
@@ -378,10 +386,45 @@ class _Environment(Environment, PlatformInterface):
         self._general_configuration.preprocess(parameters, *config_item)
         # Configure general stuff
         self._general_configuration.configure()
+        # The deployment hooks of configured services are decided before anything is created or deployed
+        decisions = self._resolve_configured_services()
         # Process the rest in platform
         self._platform.configure(*self._general_configuration.get_configuration())
+        # Then their infrastructure is prepared, before their run() is called
+        self._deploy_configured_services(decisions)
 
         return self
+
+    def _resolve_configured_services(self) -> List[Tuple[str, Decision]]:
+        """The deployment hook of each configured service. A service that can't have one raises."""
+        run_config = self._general_configuration.deployment_run_config()
+        decisions = []
+        for service_cfg, service_id in self._general_configuration.configured_services():
+            description = self._service_store.get_active_service_description(service_cfg.type)
+            # An unknown type fails when the service is created
+            if description is None:
+                continue
+            decision = self._deployments.resolve_configured(service_id, service_cfg.type,
+                                                            description.required_capabilities,
+                                                            service_cfg.deployment_hook, run_config)
+            decisions.append((service_id, decision))
+        return decisions
+
+    def _deploy_configured_services(self, decisions: List[Tuple[str, Decision]]) -> None:
+        """Deploys the configured services, all at once. The first failure, in the configuration's order, raises; what
+        was deployed is released by cleanup()."""
+        for service_id, _ in decisions:
+            if self._service_store.get_active_service(service_id) is None:
+                raise RuntimeError(f"The configured service '{service_id}' was not created under its ID.")
+        run_id = self._runtime_configuration.run_id
+
+        async def deploy_all():
+            return await asyncio.gather(*(self._deployments.deploy(decision, run_id, service_id)
+                                          for service_id, decision in decisions), return_exceptions=True)
+
+        for result in self._loop.run_until_complete(deploy_all()):
+            if isinstance(result, BaseException):
+                raise result
 
     # ------------------------------------------------------------------------------------------------------------------
     # Environment interfaces
@@ -478,7 +521,18 @@ class _Environment(Environment, PlatformInterface):
     def _start_services(self) -> None:
         """Spawns run() of every active service that hasn't been started yet, including ones created mid-run."""
         for service in self._service_store.take_unstarted():
-            self._spawn(service.run(), functools.partial(self._service_run_done, id(service)))
+            self._spawn(self._activate(service), functools.partial(self._service_run_done, id(service)))
+
+    async def _activate(self, service: ActiveService) -> None:
+        """A service's run(), after its infrastructure is prepared. A service created during the run gets its
+        deployment hook here; a failure to decide or deploy it is a fault of the run."""
+        service_id, service_type = self._service_store.identify(service)
+        if service_id not in self._deployments.decided:
+            description = self._service_store.get_active_service_description(service_type)
+            decision = self._deployments.resolve_spawned(service_id, service_type, description.required_capabilities,
+                                                         self._general_configuration.deployment_run_config())
+            await self._deployments.deploy(decision, self._runtime_configuration.run_id, service_id)
+        await service.run()
 
     def _service_run_done(self, key: int, task: asyncio.Task) -> None:
         """A service's run() returned: from now on, the service gets its messages, including those held so far."""

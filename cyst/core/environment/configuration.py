@@ -5,7 +5,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
 from types import UnionType
-from typing import Dict, List, Set, Union, Any, Callable, Optional, Type, Iterable, get_args, get_origin, get_type_hints
+from typing import Dict, List, Set, Tuple, Union, Any, Callable, Optional, Type, Iterable, get_args, get_origin, get_type_hints
 from uuid import uuid4
 
 import netaddr
@@ -18,6 +18,7 @@ from cyst.api.environment.configuration import GeneralConfiguration, ObjectType,
 from cyst.api.environment.environment import Environment
 from cyst.api.configuration.configuration import ConfigItem, ConfigParametrization, ConfigParameterSingle, \
     ConfigParameterGroup, ConfigParameterGroupType, ConfigParameter, ConfigParameterValueType
+from cyst.api.configuration.host.deployment import DeploymentHookConfiguration, DeploymentHookRunConfig
 from cyst.api.configuration.host.service import ActiveServiceConfig, PassiveServiceConfig
 from cyst.api.configuration.infrastructure.infrastructure import InfrastructureConfig
 from cyst.api.configuration.infrastructure.log import LogConfig, LogSource, log_defaults
@@ -104,6 +105,7 @@ class Configurator:
         self._physical_connection_config: List[PhysicalConnectionConfig] = []
         self._metadata: List[MetadataConfig] = []
         self._config_parametrization: ConfigParametrization | None = None
+        self._deployment_run_config: Optional[DeploymentHookRunConfig] = None
 
     # ------------------------------------------------------------------------------------------------------------------
     # All these _process_XXX functions resolve nested members to their id. In the end of the preprocessing, there should
@@ -227,6 +229,18 @@ class Configurator:
     def _process_ActiveServiceConfig(self, cfg: ActiveServiceConfig) -> str:
         self._refs[cfg.ref] = cfg
         self._active_services.append(cfg)
+        if isinstance(cfg.deployment_hook, DeploymentHookConfiguration):
+            cfg.deployment_hook = self._process_cfg_item(cfg.deployment_hook)
+        return cfg.ref
+
+    def _process_DeploymentHookConfiguration(self, cfg: DeploymentHookConfiguration) -> str:
+        self._refs[cfg.ref] = cfg
+        return cfg.ref
+
+    def _process_DeploymentHookRunConfig(self, cfg: DeploymentHookRunConfig) -> str:
+        self._refs[cfg.ref] = cfg
+        self._deployment_run_config = cfg
+        cfg.configurations = self._process_cfg_items(cfg.configurations)
         return cfg.ref
 
     def _process_FirewallConfig(self, cfg: FirewallConfig) -> str:
@@ -574,6 +588,8 @@ class Configurator:
         # The configuration stays as it was given: processing (parameters, names, IDs, interfaces) works on a copy. One
         # copy of all the items, so that an item shared among others stays shared.
         configs = deepcopy(list(configs))
+        if sum(1 for cfg in configs if isinstance(cfg, DeploymentHookRunConfig)) > 1:
+            raise ValueError("A configuration can have at most one DeploymentHookRunConfig.")
         for cfg in configs:
             self._process_cfg_item(cfg)
 
@@ -937,9 +953,30 @@ class Configurator:
         # So are volumes, which can exist without being mounted.
         top_level = [*self._nodes, *self._routers, *self._switches, *self._connections, *self._exploits, *self._sessions,
                      *self._authentication_tokens, *self._volumes]
+        if self._deployment_run_config:
+            top_level.append(self._deployment_run_config)
         result = []
         for item in top_level:
             result.append(self._resolve_config_item(item))
+        return result
+
+    def deployment_run_config(self) -> DeploymentHookRunConfig:
+        """How hooks are selected for services created during the run; the defaults, if it isn't configured."""
+        if not self._deployment_run_config:
+            return DeploymentHookRunConfig()
+        return self._resolve_config_item(self._deployment_run_config)
+
+    def configured_services(self) -> List[Tuple[ActiveServiceConfig, str]]:
+        """
+        The configured active services, each with the ID of the service created from it. A configuration placed on
+        several nodes is a service on each, with its ID derived from its node.
+        """
+        result = []
+        for item in self.get_configuration():
+            if isinstance(item, (NodeConfig, RouterConfig, SwitchConfig)):
+                for service in [*getattr(item, "active_services", []), *item.traffic_processors]:
+                    if isinstance(service, ActiveServiceConfig):
+                        result.append((service, service.id or f"{item.id}.{service.name}"))
         return result
 
 
@@ -955,6 +992,12 @@ class GeneralConfigurationImpl(GeneralConfiguration):
 
     def configure(self) -> None:
         self._configurator.configure()
+
+    def deployment_run_config(self) -> DeploymentHookRunConfig:
+        return self._configurator.deployment_run_config()
+
+    def configured_services(self) -> List[Tuple[ActiveServiceConfig, str]]:
+        return self._configurator.configured_services()
 
     def get_configuration(self) -> List[ConfigItem]:
         return self._configurator.get_configuration()

@@ -1,0 +1,393 @@
+"""
+Deployment hooks: what prepares the infrastructure of an active service before its run() is called, and releases it.
+
+- a configured service's hook is the one its configuration names, checked: the service must require capabilities,
+  and the hook must cover its type, provide them, and not be disabled. A service requiring capabilities must name a
+  hook. Any failure, in the resolution or in deploy(), raises out of configure(), and nothing runs,
+- a service created later gets the most specific suitable hook: an exact type beats a pattern, more literal
+  characters beat fewer, fewer wildcards beat more; ties are narrowed by the capability preference, and a remaining
+  tie is an error. The run's configurations give the settings. Any failure ends the run as TERMINATED,
+- deploy() is awaited before the service's run(), with the run's ID and the service's ID,
+- cleanup() tears down every successful deployment, then shuts every hook down; a failure there is only logged,
+- one instance of each hook per environment.
+
+The tests add fake entry points for hooks and services to the installed ones.
+"""
+import asyncio
+import unittest
+
+from dataclasses import dataclass
+from importlib.metadata import entry_points
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from unittest import mock
+
+from cyst.api.configuration import NodeConfig, ActiveServiceConfig, AccessLevel, DeploymentHookConfiguration, \
+    DeploymentHookRunConfig
+from cyst.api.environment.control import EnvironmentState
+from cyst.api.environment.environment import Environment
+from cyst.api.environment.plugins import PluginOutcome
+from cyst.api.host.deployment import DeploymentHook, DeploymentHookDescription, DeploymentHookError, \
+    DeploymentHookResolutionError, DeploymentHookCleanupError
+from cyst.api.host.service import ActiveService, ActiveServiceDescription
+from cyst.api.network.node import Node
+
+from cyst.core.environment.deployment import Deployments
+
+
+# Everything the hooks and services do, in order
+TRACE: List[Tuple] = []
+
+
+class RecordingHook(DeploymentHook):
+
+    def __init__(self, name: str, fail_deploy: bool = False, fail_teardown: bool = False) -> None:
+        self.name = name
+        self.fail_deploy = fail_deploy
+        self.fail_teardown = fail_teardown
+
+    async def deploy(self, run_id: str, service_id: str, settings: Optional[Dict[str, Any]]) -> None:
+        await asyncio.sleep(0)
+        TRACE.append(("deploy", self.name, run_id, service_id, settings))
+        if self.fail_deploy:
+            raise DeploymentHookError(service_id, "the cluster is gone")
+
+    async def check(self) -> bool:
+        return True
+
+    async def teardown(self, run_id: str, service_id: Optional[str] = None) -> None:
+        TRACE.append(("teardown", self.name, run_id, service_id))
+        if self.fail_teardown:
+            raise DeploymentHookCleanupError(service_id, "the pod is stuck")
+
+    async def shutdown(self) -> None:
+        TRACE.append(("shutdown", self.name))
+
+
+class Agent(ActiveService):
+
+    def __init__(self, id: str) -> None:
+        self.id = id
+
+    async def run(self) -> None:
+        TRACE.append(("run", self.id))
+
+    async def process_message(self, message) -> None:
+        pass
+
+
+def hook(name: str, service_types: List[str], capabilities: List[str], **options) -> DeploymentHookDescription:
+    return DeploymentHookDescription(name=name, version="1.0.0", description="A test hook",
+                                     creation_fn=lambda: RecordingHook(name, **options),
+                                     service_types=service_types, capabilities=capabilities)
+
+
+def service(name: str, required: frozenset) -> ActiveServiceDescription:
+    return ActiveServiceDescription(name=name, version="1.0.0", description="A test agent",
+                                    creation_fn=lambda msg, res, id, args: Agent(id), required_capabilities=required)
+
+
+@dataclass
+class FakeEntryPoint:
+    name: str
+    target: Any
+
+    @property
+    def value(self) -> str:
+        return f"tests.deployment:{self.name}"
+
+    def load(self) -> Any:
+        return self.target
+
+
+CONTAINER = frozenset({"cyst.container"})
+
+
+def installed(hooks: List[DeploymentHookDescription]):
+    extra = {
+        "cyst.deployment_hooks": [FakeEntryPoint(h.name, h) for h in hooks],
+        "cyst.services": [FakeEntryPoint("test_agent", service("test_agent", CONTAINER)),
+                          FakeEntryPoint("atk-agent", service("atk-agent", CONTAINER)),
+                          FakeEntryPoint("test_plain", service("test_plain", frozenset()))],
+    }
+
+    def lookup(group: str):
+        return list(entry_points(group=group)) + extra.get(group, [])
+    return mock.patch("cyst.core.environment.plugins.entry_points", side_effect=lookup)
+
+
+def agent(name: str, type: str = "test_agent", deployment_hook=None) -> ActiveServiceConfig:
+    return ActiveServiceConfig(type=type, name=name, owner="agent", access_level=AccessLevel.LIMITED,
+                               deployment_hook=deployment_hook)
+
+
+def node(*services: ActiveServiceConfig, id: str = "box") -> NodeConfig:
+    return NodeConfig(active_services=list(services), passive_services=[], traffic_processors=[], shell="",
+                      interfaces=[], id=id)
+
+
+class DeploymentTestCase(unittest.TestCase):
+
+    HOOKS = [hook("k8s", ["test_agent", "atk-*"], ["cyst.container", "cyst.kubernetes"]),
+             hook("plain", ["test_plain"], ["cyst.container"])]
+
+    def setUp(self) -> None:
+        TRACE.clear()
+        with installed(self.HOOKS):
+            self._env = Environment.create()
+        self.run_id = self._env.infrastructure.runtime_configuration.run_id
+
+    def tearDown(self) -> None:
+        self._env.control.cleanup(force=True)
+        self._env.control.commit()
+
+    def trace(self, kind: str) -> List[Tuple]:
+        return [entry for entry in TRACE if entry[0] == kind]
+
+
+class ConfiguredTest(DeploymentTestCase):
+
+    def test_0000_a_named_hook_deploys_before_run(self):
+        self._env.configure(node(agent("a", deployment_hook=DeploymentHookConfiguration("k8s", {"image": "x"}))))
+        self._env.control.init()
+        self._env.control.run()
+
+        self.assertEqual(self.trace("deploy"), [("deploy", "k8s", self.run_id, "box.a", {"image": "x"})])
+        self.assertLess(TRACE.index(self.trace("deploy")[0]), TRACE.index(("run", "box.a")))
+
+    def test_0001_no_hook_for_a_service_requiring_nothing(self):
+        self._env.configure(node(agent("p", type="test_plain")))
+        self._env.control.init()
+        self._env.control.run()
+
+        self.assertEqual(self.trace("deploy"), [])
+        self.assertIn(("run", "box.p"), TRACE)
+
+    def test_0002_the_named_hook_is_checked(self):
+        cases = [
+            (agent("p", type="test_plain", deployment_hook=DeploymentHookConfiguration("plain")), "requires no"),
+            (agent("a", deployment_hook=DeploymentHookConfiguration("plain")), "doesn't cover"),
+            (agent("a", deployment_hook=DeploymentHookConfiguration("missing")), "not installed"),
+            (agent("a"), "No deployment hook provides"),
+        ]
+        for config, reason in cases:
+            with self.subTest(reason=reason):
+                with installed(self.HOOKS):
+                    env = Environment.create()
+                try:
+                    with self.assertRaisesRegex(DeploymentHookResolutionError, reason):
+                        env.configure(node(config))
+                    self.assertEqual(env.control.state, EnvironmentState.CREATED)
+                finally:
+                    env.control.cleanup(force=True)
+        self.assertEqual(self.trace("deploy"), [])
+
+    def test_0003_a_hook_lacking_a_capability_or_disabled(self):
+        lacking = hook("docker", ["test_agent"], ["cyst.docker"])
+        with installed([*self.HOOKS, lacking]):
+            env = Environment.create()
+        try:
+            with self.assertRaisesRegex(DeploymentHookResolutionError, "doesn't provide what"):
+                env.configure(node(agent("a", deployment_hook=DeploymentHookConfiguration("docker"))))
+        finally:
+            env.control.cleanup(force=True)
+
+        with self.assertRaisesRegex(DeploymentHookResolutionError, "disabled"):
+            self._env.configure(node(agent("a", deployment_hook=DeploymentHookConfiguration("k8s"))),
+                                DeploymentHookRunConfig(disabled_hooks=["k8s"]))
+
+    def test_0004_a_failed_deploy_raises_and_the_others_are_released(self):
+        hooks = [hook("k8s", ["test_agent"], ["cyst.container"]),
+                 hook("broken", ["test_agent"], ["cyst.container"], fail_deploy=True)]
+        with installed(hooks):
+            env = Environment.create()
+        run_id = env.infrastructure.runtime_configuration.run_id
+
+        with self.assertRaises(DeploymentHookError):
+            env.configure(node(agent("a", deployment_hook=DeploymentHookConfiguration("k8s")),
+                               agent("b", deployment_hook=DeploymentHookConfiguration("broken"))))
+        self.assertEqual(env.control.state, EnvironmentState.CREATED)
+        self.assertNotIn(("run", "box.a"), TRACE)
+
+        env.control.cleanup(force=True)
+        # Only the successful deployment is torn down, then every hook shuts down
+        self.assertEqual(self.trace("teardown"), [("teardown", "k8s", run_id, "box.a")])
+        self.assertEqual(sorted(self.trace("shutdown")), [("shutdown", "broken"), ("shutdown", "k8s")])
+
+    def test_0005_services_can_share_a_hook_configuration(self):
+        shared = DeploymentHookConfiguration("k8s", {"image": "shared"})
+        self._env.configure(shared, node(agent("a", deployment_hook=shared.ref),
+                                         agent("b", deployment_hook=shared.ref)))
+
+        self.assertEqual(sorted(entry[3] for entry in self.trace("deploy")), ["box.a", "box.b"])
+        self.assertTrue(all(entry[4] == {"image": "shared"} for entry in self.trace("deploy")))
+
+    def test_0006_one_run_configuration_per_call(self):
+        with self.assertRaisesRegex(ValueError, "at most one"):
+            self._env.configure(node(), DeploymentHookRunConfig(), DeploymentHookRunConfig())
+
+
+class SpawnedTest(DeploymentTestCase):
+
+    def spawn(self, type: str = "atk-agent", *config) -> Tuple:
+        self._env.configure(node(), *config)
+        self._env.control.init()
+        box = self._env.configuration.general.get_object_by_id("box", Node)
+        self._env.configuration.service.create_active_service(type, "agent", "spawned", box)
+        return self._env.control.run()
+
+    def test_0000_a_created_service_is_deployed_before_run(self):
+        outcome = self.spawn("atk-agent", DeploymentHookRunConfig(configurations=[
+            DeploymentHookConfiguration("k8s", {"image": "y"})]))
+
+        self.assertEqual(outcome[1], EnvironmentState.COMPLETED)
+        self.assertEqual(self.trace("deploy"), [("deploy", "k8s", self.run_id, "box.spawned", {"image": "y"})])
+        self.assertLess(TRACE.index(self.trace("deploy")[0]), TRACE.index(("run", "box.spawned")))
+
+    def test_0001_a_failure_terminates_the_run(self):
+        # No hook covers what the service requires
+        outcome = self.spawn("atk-agent", DeploymentHookRunConfig(disabled_hooks=["k8s"]))
+
+        self.assertEqual(outcome[1], EnvironmentState.TERMINATED)
+        self.assertIsInstance(outcome[2].termination.exception, DeploymentHookResolutionError)
+        self.assertNotIn(("run", "box.spawned"), TRACE)
+
+    def test_0002_a_service_requiring_nothing_gets_no_hook(self):
+        outcome = self.spawn("test_plain")
+
+        self.assertEqual(outcome[1], EnvironmentState.COMPLETED)
+        self.assertEqual(self.trace("deploy"), [])
+
+    def test_0003_releases_tear_down_then_shut_down(self):
+        self.spawn("atk-agent")
+        self._env.control.cleanup()
+
+        self.assertEqual(self.trace("teardown"), [("teardown", "k8s", self.run_id, "box.spawned")])
+        self.assertLess(TRACE.index(self.trace("teardown")[0]), TRACE.index(("shutdown", "k8s")))
+        # Released once
+        self._env.control.cleanup()
+        self.assertEqual(len(self.trace("teardown")), 1)
+
+    def test_0004_a_failed_teardown_is_logged_and_changes_nothing(self):
+        with installed([hook("k8s", ["atk-*"], ["cyst.container"], fail_teardown=True)]):
+            env = Environment.create()
+        env.configure(node())
+        env.control.init()
+        box = env.configuration.general.get_object_by_id("box", Node)
+        env.configuration.service.create_active_service("atk-agent", "agent", "spawned", box)
+        env.control.run()
+
+        with self.assertLogs("system", "ERROR") as logs:
+            self.assertEqual(env.control.cleanup()[:2], (True, EnvironmentState.COMPLETED))
+        self.assertIn("box.spawned", "\n".join(logs.output))
+        self.assertIn(("shutdown", "k8s"), TRACE)
+        env.control.commit()
+
+
+class SelectionTest(unittest.TestCase):
+    """The selection of a hook for a service created during the run, without an environment."""
+
+    def resolve(self, hooks: List[DeploymentHookDescription], required=CONTAINER, service_type: str = "atk-agent",
+                **run_config) -> Optional[Tuple[str, Any]]:
+        return Deployments(hooks).resolve_spawned("box.a", service_type, required,
+                                                  DeploymentHookRunConfig(**run_config))
+
+    def test_0000_the_most_specific_hook(self):
+        cases = [(["*-agent"], ["atk-agent"]),  # an exact type beats a pattern
+                 (["*atk-*"], ["atk-*"])]        # equal literals, fewer wildcards
+        for a, b in cases:
+            with self.subTest(a=a, b=b):
+                selected = self.resolve([hook("A", a, ["cyst.container"]), hook("B", b, ["cyst.container"])])
+                self.assertEqual(selected[0], "B")
+
+    def test_0001_a_disabled_hook_is_skipped(self):
+        selected = self.resolve([hook("A", ["atk-agent"], ["cyst.container"]),
+                                 hook("B", ["*-agent"], ["cyst.container"])], disabled_hooks=["A"])
+
+        self.assertEqual(selected[0], "B")
+
+    def test_0002_the_capability_preference_breaks_ties(self):
+        hooks = [hook("A", ["atk-*"], ["cyst.container", "cyst.kubernetes"]),
+                 hook("B", ["*gent"], ["cyst.container", "cyst.kubernetes", "vendor.gpu-pool"]),
+                 hook("C", ["at*nt"], ["cyst.container", "cyst.docker"])]
+        selected = self.resolve(hooks, capability_preference=["cyst.kubernetes", "vendor.gpu-pool"])
+
+        self.assertEqual(selected[0], "B")
+
+    def test_0003_a_remaining_tie_is_an_error(self):
+        hooks = [hook("A", ["atk-*"], ["cyst.container"]), hook("B", ["*gent"], ["cyst.container"])]
+
+        with self.assertRaisesRegex(DeploymentHookResolutionError, "equally suitable"):
+            self.resolve(hooks)
+
+    def test_0004_a_hook_must_provide_everything_required(self):
+        hooks = [hook("A", ["*-agent"], ["cyst.container", "vendor.gpu"]), hook("B", ["atk-agent"], ["cyst.container"])]
+
+        self.assertEqual(self.resolve(hooks, frozenset({"cyst.container", "vendor.gpu"}))[0], "A")
+        with self.assertRaisesRegex(DeploymentHookResolutionError, "vendor.gpu"):
+            self.resolve(hooks, frozenset({"cyst.container", "vendor.gpu"}), disabled_hooks=["A"])
+
+    def test_0005_nothing_required_selects_nothing(self):
+        self.assertIsNone(self.resolve([hook("A", ["atk-agent"], ["cyst.container"])], frozenset()))
+
+    def test_0006_settings_from_the_run_configuration(self):
+        hooks = [hook("k8s", ["*-agent"], ["cyst.container"])]
+        general = DeploymentHookConfiguration("k8s", {"image": "general"})
+        for_defense = DeploymentHookConfiguration("k8s", {"image": "defense"}, service_types=["def-agent"])
+        for_agents = DeploymentHookConfiguration("k8s", {"image": "agents"}, service_types=["*-agent"])
+        for_attack = DeploymentHookConfiguration("k8s", {"image": "attack"}, service_types=["atk-agent"])
+
+        # The entry covering the type; without one, no settings
+        self.assertEqual(self.resolve(hooks, configurations=[for_defense, general])[1], {"image": "general"})
+        self.assertIsNone(self.resolve(hooks, configurations=[for_defense])[1])
+        # Overlapping entries are an error only for the types they both cover
+        self.assertEqual(self.resolve(hooks, service_type="def-agent", configurations=[for_agents, for_attack])[1],
+                         {"image": "agents"})
+        with self.assertRaisesRegex(DeploymentHookResolutionError, "2 configurations"):
+            self.resolve(hooks, configurations=[for_agents, for_attack])
+
+    def test_0007_one_instance_of_each_hook(self):
+        created = []
+
+        def create():
+            created.append(1)
+            return RecordingHook("k8s")
+        description = DeploymentHookDescription("k8s", "1.0.0", "Counts its instances", create, ["*"],
+                                                ["cyst.container"])
+        deployments = Deployments([description])
+        deployments.resolve_spawned("box.a", "atk-agent", CONTAINER, DeploymentHookRunConfig())
+        deployments.resolve_spawned("box.b", "atk-agent", CONTAINER, DeploymentHookRunConfig())
+
+        self.assertEqual(len(created), 1)
+
+
+class LoadingTest(unittest.TestCase):
+
+    def report(self, description: DeploymentHookDescription):
+        with installed([description]):
+            report = Environment.resolve_plugins()
+        [entry] = [e for e in report.entries["cyst.deployment_hooks"] if e.description is description]
+        return entry
+
+    def test_0000_own_settings_must_be_a_well_formed_schema(self):
+        good = hook("good", ["*"], ["cyst.container"])
+        good.own_settings = {"type": "object", "properties": {"endpoint": {"type": "string"}}}
+        # Declaring a property required breaks the hook's contract, but it is not cyst-core's to check
+        required = hook("required", ["*"], ["cyst.container"])
+        required.own_settings = {"type": "object", "required": ["endpoint"]}
+        malformed = hook("malformed", ["*"], ["cyst.container"])
+        malformed.own_settings = {"type": "no such type"}
+
+        self.assertEqual(self.report(good).outcome, PluginOutcome.KEPT)
+        self.assertEqual(self.report(required).outcome, PluginOutcome.KEPT)
+        entry = self.report(malformed)
+        self.assertEqual(entry.outcome, PluginOutcome.REFUSED)
+        self.assertIn("JSON Schema", entry.reason)
+
+    def test_0001_capabilities_are_opaque(self):
+        odd = hook("odd", ["*"], ["cyst.container", "CYST.Bad", "cyst.not-a-platform-term"])
+
+        self.assertEqual(self.report(odd).outcome, PluginOutcome.KEPT)
+
+
+if __name__ == '__main__':
+    unittest.main()

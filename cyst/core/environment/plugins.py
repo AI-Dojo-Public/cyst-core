@@ -1,5 +1,8 @@
 import logging
 
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
+
 from importlib.metadata import entry_points, EntryPoint
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Type, Union
 
@@ -8,6 +11,7 @@ from cyst.api.environment.platform import PlatformDescription
 from cyst.api.environment.platform_specification import PlatformSpecification, PlatformType
 from cyst.api.environment.plugins import PluginEntry, PluginOutcome, PluginReport, PluginResolutionError
 from cyst.api.environment.stores import DataStoreDescription
+from cyst.api.host.deployment import DeploymentHookDescription
 from cyst.api.host.service import ActiveServiceDescription
 from cyst.api.logic.behavioral_model import BehavioralModelDescription
 from cyst.api.logic.metadata import MetadataExtensionDescription
@@ -23,6 +27,7 @@ GROUPS: Dict[str, Tuple[Type, str]] = {
     "cyst.metadata_extensions": (MetadataExtensionDescription, "name"),
     "cyst.services": (ActiveServiceDescription, "name"),
     "cyst.models": (BehavioralModelDescription, "namespace"),
+    "cyst.deployment_hooks": (DeploymentHookDescription, "name"),
 }
 
 # Fields that a plugin must declare explicitly, with what to declare
@@ -181,6 +186,24 @@ def _invalid(record: Type, description: Any) -> str:
         capabilities = description.required_capabilities
         if not isinstance(capabilities, frozenset) or not all(isinstance(c, str) for c in capabilities):
             return f"Its required_capabilities must be a frozenset of strings, not {capabilities!r}."
+    if record is DeploymentHookDescription:
+        return _invalid_hook(description)
+    return ""
+
+
+def _invalid_hook(description: DeploymentHookDescription) -> str:
+    # Capabilities and types are opaque strings: only their form as lists of strings is checked
+    for field in ("service_types", "capabilities"):
+        value = getattr(description, field)
+        if isinstance(value, str) or not isinstance(value, (list, tuple)) or not all(isinstance(v, str) for v in value):
+            return f"Its {field} must be a list of strings, not {value!r}."
+    if description.own_settings is not None:
+        if not isinstance(description.own_settings, dict):
+            return f"Its own_settings must be a JSON Schema document or None, not {description.own_settings!r}."
+        try:
+            Draft202012Validator.check_schema(description.own_settings)
+        except SchemaError as e:
+            return f"Its own_settings is not a well-formed JSON Schema (2020-12): {e.message}"
     return ""
 
 
