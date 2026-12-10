@@ -1,7 +1,10 @@
 """
 Data, volumes and mounts.
 
-- a volume is a store of data objects, defined independently of nodes and shareable,
+- a volume is a store of data objects, defined independently of nodes. Its configuration is a template: each node
+  mounting it gets its own volume, with its own data, unless the volume is shared, which is one volume for the run,
+- data configured in a passive service is the service's own: a service configured on several nodes has its own data
+  on each,
 - a mount attaches a volume at a mount point, on a node (visible to all its services) or on a service (visible only
   to it); a path is resolved through the visible mounts, the longest matching mount point first,
 - a data object is metadata only (owner, size, access list, timestamps), what `ls -l` shows, so it can be handed to
@@ -34,7 +37,8 @@ COHORT = "/data/projx/cohort_2023.parquet"
 def create_configuration():
     """
     A pod with MinIO and its shell, which share the project volume (mounted on the pod), and MinIO's own configuration
-    volume (mounted on MinIO only). A host mounts the project volume read-only, and has a scratch volume.
+    volume (mounted on MinIO only). A host mounts the project volume read-only, and has a scratch volume. The project
+    volume is shared, so the pod and the host see the same one.
     """
     cohort = DataConfig(owner="projx-svc", description="pseudonymised clinical cohort",
                         path="projx/cohort_2023.parquet", content="sha256:c0h0rt", size=1_048_576,
@@ -43,7 +47,7 @@ def create_configuration():
     # Modified a day before the simulation started.
     readme = DataConfig(owner="projx-svc", description="readme", path="projx/README", content="sha256:readme",
                         size=120, access={"*": [DataAccess.READ]}, times=DataTimes(modified=-86400.0), id="readme")
-    project = VolumeConfig(data=[cohort, readme], persistent=True, id="projx_volume")
+    project = VolumeConfig(data=[cohort, readme], persistent=True, shared=True, id="projx_volume")
     minio_config = VolumeConfig(data=[DataConfig(owner="root", description="minio config", path="config.json",
                                                  content="sha256:config", size=512)],
                                 id="minio_config_volume")
@@ -374,6 +378,88 @@ class VolumeTest(DataTestCase):
         [mount] = [m for m in self.data.mounts(self.host) if m.path == "/tmp"]
         self.data.unmount(mount)
         self.data.delete_volume(self.scratch)
+
+
+class InstanceTest(unittest.TestCase):
+    """What is created for each node and service, from one configuration used in several places."""
+
+    def setUp(self) -> None:
+        self._env = Environment.create()
+
+    def tearDown(self) -> None:
+        self._env.control.cleanup(force=True)
+        self._env.control.commit()
+
+    @staticmethod
+    def node(id: str, mounts=None, services=None) -> NodeConfig:
+        return NodeConfig(active_services=[], passive_services=services or [], traffic_processors=[], shell="",
+                          interfaces=[], mounts=mounts or [], id=id)
+
+    def start(self, *config) -> None:
+        self._env.configure(*config)
+        self._env.control.init()
+
+    def test_0000_each_node_gets_its_own_volume(self):
+        disk = VolumeConfig(data=[DataConfig(owner="root", description="motd", path="motd", name="motd")],
+                            name="disk")
+        self.start(disk, self.node("a", mounts=[MountConfig(volume=disk, path="/")]),
+                   self.node("b", mounts=[MountConfig(volume=disk, path="/")]))
+        general, data = self._env.configuration.general, self._env.configuration.data
+
+        a, b = general.get_object_by_id("a.disk", Volume), general.get_object_by_id("b.disk", Volume)
+        self.assertIsNot(a, b)
+        motd_a = data.resolve(general.get_object_by_id("a", Node), "/motd")
+        motd_b = data.resolve(general.get_object_by_id("b", Node), "/motd")
+        self.assertIsNot(motd_a, motd_b)
+        self.assertEqual(general.get_object_id(motd_a), "a.disk.motd")
+        # Writing on one node doesn't show on the other
+        data.write(general.get_object_by_id("a", Node), "/motd", "changed", 7)
+        self.assertNotEqual(data.read(general.get_object_by_id("b", Node), "/motd"), "changed")
+
+    def test_0001_a_node_and_its_services_share_its_volume(self):
+        disk = VolumeConfig(name="disk")
+        service = PassiveServiceConfig(name="minio", owner="minio", version="1.0.0", local=False,
+                                       access_level=AccessLevel.LIMITED, mounts=[MountConfig(volume=disk, path="/data")])
+        self.start(disk, self.node("a", mounts=[MountConfig(volume=disk, path="/data")], services=[service]))
+        general = self._env.configuration.general
+
+        node = general.get_object_by_id("a", Node)
+        [node_mount] = self._env.configuration.data.mounts(node)
+        mounts = self._env.configuration.data.mounts(node, node.services["minio"])
+        self.assertTrue(all(mount.volume is node_mount.volume for mount in mounts))
+        self.assertIs(node_mount.volume, general.get_object_by_id("a.disk", Volume))
+
+    def test_0002_a_shared_volume_is_one(self):
+        share = VolumeConfig(shared=True, name="share")
+        self.start(share, self.node("a", mounts=[MountConfig(volume=share, path="/mnt")]),
+                   self.node("b", mounts=[MountConfig(volume=share, path="/mnt")]))
+        general, data = self._env.configuration.general, self._env.configuration.data
+
+        [a] = data.mounts(general.get_object_by_id("a", Node))
+        [b] = data.mounts(general.get_object_by_id("b", Node))
+        self.assertIs(a.volume, b.volume)
+        self.assertIs(general.get_object_by_id("share", Volume), a.volume)
+
+    def test_0003_an_explicit_id_can_be_on_one_node_only(self):
+        disk = VolumeConfig(id="the_disk")
+
+        with self.assertRaisesRegex(ValueError, "'the_disk'"):
+            self.start(disk, self.node("a", mounts=[MountConfig(volume=disk, path="/")]),
+                       self.node("b", mounts=[MountConfig(volume=disk, path="/")]))
+
+    def test_0004_a_service_configured_on_several_nodes_has_its_own_data(self):
+        web = PassiveServiceConfig(name="lighttpd", owner="www", version="1.4.62", local=False,
+                                   access_level=AccessLevel.LIMITED,
+                                   public_data=[DataConfig(owner="www", description="index", path="/var/www/index",
+                                                           name="index")])
+        self.start(self.node("a", services=[web]), self.node("b", services=[web]))
+        general, service = self._env.configuration.general, self._env.configuration.service
+
+        [index_a] = service.public_data(general.get_object_by_id("a.lighttpd", Service).passive_service)
+        [index_b] = service.public_data(general.get_object_by_id("b.lighttpd", Service).passive_service)
+        self.assertIsNot(index_a, index_b)
+        self.assertEqual(general.get_object_id(index_a), "a.lighttpd.index")
+        self.assertEqual(general.get_object_id(index_b), "b.lighttpd.index")
 
 
 if __name__ == '__main__':

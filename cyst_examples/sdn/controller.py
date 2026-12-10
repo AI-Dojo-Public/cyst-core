@@ -74,7 +74,9 @@ def create_controller(msg: EnvironmentMessaging, res: EnvironmentResources, id: 
 
 
 service_description = ActiveServiceDescription(
-    "sdn_controller",
-    "The controller of the mock SDN, which programs its switches",
-    create_controller
+    name="sdn_controller",
+    version="0.7.0",
+    description="The controller of the mock SDN, which programs its switches",
+    creation_fn=create_controller,
+    required_capabilities=frozenset()
 )

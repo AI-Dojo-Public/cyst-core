@@ -51,6 +51,7 @@ def create_data_store_memory(run_id: str, params: Dict[str, str]) -> DataStore:
 
 data_store_memory_description = DataStoreDescription(
     backend="memory",
+    version="0.7.0",
     description="A memory-based data store backend. Due to a limited options to retrieve the system data from a data "
                 "store, it is useful mostly when a only user data handling is required.",
     creation_fn=create_data_store_memory

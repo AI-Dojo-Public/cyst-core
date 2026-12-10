@@ -159,7 +159,7 @@ class SessionTestCase(unittest.TestCase):
         TRACE.clear()
         self._env = Environment.create()
         # Bypassing private guards, like test_traffic_processing.py does.
-        self._env._service_store.add_service(ActiveServiceDescription("test_session_probe", "Records traffic", Probe))
+        self._env._service_store.add_service(ActiveServiceDescription("test_session_probe", "0.7.0", "Records traffic", Probe, frozenset()))
         self._env.configure(*create_configuration())
         # Several exchanges per test: each run pauses on the response.
         for id in ("client.attacker", "pivot.opener", "target.opener"):

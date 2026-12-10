@@ -116,9 +116,9 @@ class UndeclaredGateway(Gateway):
 
 
 TEST_SERVICES = [
-    ActiveServiceDescription("test_tunnel_probe", "Records traffic", Probe),
-    ActiveServiceDescription("test_gateway", "Puts traffic into a tunnel", Gateway),
-    ActiveServiceDescription("test_undeclared_gateway", "Puts traffic into a tunnel undeclared", UndeclaredGateway),
+    ActiveServiceDescription("test_tunnel_probe", "0.7.0", "Records traffic", Probe, frozenset()),
+    ActiveServiceDescription("test_gateway", "0.7.0", "Puts traffic into a tunnel", Gateway, frozenset()),
+    ActiveServiceDescription("test_undeclared_gateway", "0.7.0", "Puts traffic into a tunnel undeclared", UndeclaredGateway, frozenset()),
 ]
 
 

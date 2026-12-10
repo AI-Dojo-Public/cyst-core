@@ -5,7 +5,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
 from types import UnionType
-from typing import Dict, List, Union, Any, Callable, Optional, Type, Iterable, get_args, get_origin, get_type_hints
+from typing import Dict, List, Set, Union, Any, Callable, Optional, Type, Iterable, get_args, get_origin, get_type_hints
 from uuid import uuid4
 
 import netaddr
@@ -61,6 +61,17 @@ def _reference_fields(cls: type) -> Dict[str, bool]:
                 result[name] = is_list
         _reference_fields_cache[cls] = result
     return _reference_fields_cache[cls]
+
+
+def _children(item: ConfigItem) -> Iterable[ConfigItem]:
+    """The configuration items nested in an item."""
+    for value in item.__dict__.values():
+        if isinstance(value, ConfigItem):
+            yield value
+        elif isinstance(value, list):
+            for x in value:
+                if isinstance(x, ConfigItem):
+                    yield x
 
 
 class Configurator:
@@ -560,6 +571,9 @@ class Configurator:
         # Process all provided items and do a complete id->cfg mapping
         if type(configs) == tuple and len(configs) == 1 and type(configs[0]) == list:
             configs = configs[0]
+        # The configuration stays as it was given: processing (parameters, names, IDs, interfaces) works on a copy. One
+        # copy of all the items, so that an item shared among others stays shared.
+        configs = deepcopy(list(configs))
         for cfg in configs:
             self._process_cfg_item(cfg)
 
@@ -658,8 +672,36 @@ class Configurator:
                 else:
                     connection_cfg.src_port = new_interface_index
 
-        # Construct names and IDs
+        # Construct names and IDs. All objects of a run share one set of IDs: an ID given explicitly must be unique, and
+        # a derived one is made unique by the counter. Derived IDs avoid the explicit ones, wherever they are.
         processed_ref_set = set()
+        ids: Dict[str, str] = {}
+        taken: Set[str] = set()
+        # The configuration of a service can be placed on several nodes, and each placement is a service of its own.
+        # Without an explicit ID, which can't be shared, such a configuration has no ID: each service derives its own
+        # from its node when it is created. The same goes for volumes, created for each node (unless shared), and for
+        # data, created for each service and volume: their IDs are always derived when they are created.
+        placements: Dict[str, Set[str]] = {}
+
+        def per_instance(item: ConfigItem) -> bool:
+            return isinstance(item, (DataConfig, VolumeConfig)) or len(placements.get(item.ref, ())) > 1
+
+        def collect_ids(item: ConfigItem, seen: Set[str]):
+            if item.ref in seen:
+                return
+            seen.add(item.ref)
+            if item.id:
+                taken.add(item.id)
+            for child in _children(item):
+                if isinstance(child, (ActiveServiceConfig, PassiveServiceConfig)):
+                    placements.setdefault(child.ref, set()).add(item.ref)
+                collect_ids(child, seen)
+
+        def use_id(item: ConfigItem):
+            if ids.setdefault(item.id, item.ref) != item.ref:
+                raise ValueError(f"The ID '{item.id}' is used by two configuration items: '{ids[item.id]}' and "
+                                 f"'{item.ref}'. IDs must be unique in a run.")
+            taken.add(item.id)
 
         # TODO: I am ignoring the whole network configuration, because nobody is using it. Should it be removed?
         def name_config_item(parent_id: str, item: ConfigItem):
@@ -669,6 +711,7 @@ class Configurator:
                 other = self._refs[item.ref]
                 item.name = other.name
                 item.id = other.id
+                own_id = item.id
             else:
                 use_counter = False
                 if not item.name:
@@ -681,28 +724,33 @@ class Configurator:
                     item.name = item.name.removeprefix("__")
                     use_counter = True
 
+                own_id = item.id
                 if not item.id:
                     partial_id = parent_id + "." + item.name if parent_id else item.name
 
                     if use_counter:
-                        item_number = str(Counter().get(partial_id))
+                        item_number = str(Counter().get_free(partial_id, taken.__contains__))
                         item.name = item.name + "_" + item_number
-                        item.id = partial_id + "_" + item_number
+                        own_id = partial_id + "_" + item_number
                     else:
-                        item.id = partial_id
+                        own_id = partial_id
 
+                    if not per_instance(item):
+                        item.id = own_id
+
+                if item.id:
+                    use_id(item)
                 processed_ref_set.add(item.ref)
 
-            for key, value in item.__dict__.items():
-                if isinstance(value, ConfigItem):
-                    name_config_item(item.id, value)
-                elif isinstance(value, list):
-                    for x in value:
-                        if isinstance(x, ConfigItem):
-                            name_config_item(item.id, x)
+            # The items nested in a service placed on several nodes are named after its first placement
+            for child in _children(item):
+                name_config_item(item.id or own_id, child)
 
-        config_tree = self.get_configuration()
-        for item in config_tree:
+        seen_refs: Set[str] = set()
+        for item in self.get_configuration():
+            collect_ids(item, seen_refs)
+
+        for item in self.get_configuration():
             name_config_item("", item)
 
         return self

@@ -106,7 +106,9 @@ def create_routing(msg: EnvironmentMessaging, res: EnvironmentResources, id: str
 
 
 service_description = ActiveServiceDescription(
-    "routing",
-    "The forwarding of a router, by its routing table",
-    create_routing
+    name="routing",
+    version="0.7.0",
+    description="The forwarding of a router, by its routing table",
+    creation_fn=create_routing,
+    required_capabilities=frozenset()
 )

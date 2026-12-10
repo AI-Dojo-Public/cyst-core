@@ -123,7 +123,7 @@ def create_configuration(gateway: bool = True, s1_firewall: bool = False, third_
 def bare_environment() -> Environment:
     env = Environment.create()
     # Bypassing private guards, like test_traffic_processing.py does.
-    env._service_store.add_service(ActiveServiceDescription("test_switch_probe", "Records requests", Probe))
+    env._service_store.add_service(ActiveServiceDescription("test_switch_probe", "0.7.0", "Records requests", Probe, frozenset()))
     return env
 
 

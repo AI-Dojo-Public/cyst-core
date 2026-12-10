@@ -10,6 +10,7 @@ from cyst.api.logic.access import AccessScheme, AuthenticationProvider, Authoriz
 from cyst.api.logic.data import Data
 from cyst.api.network.node import Node
 from cyst.api.network.session import Session
+from cyst.api.utils.counter import Counter
 
 from cyst.platform.host.service import PassiveServiceImpl, ServiceImpl
 from cyst.platform.logic.data import DataImpl
@@ -89,8 +90,14 @@ class ServiceConfigurationImpl(ServiceConfiguration):
 def _create_active_service(self: CYSTPlatform, type: str, owner: str, name: str, node: Node,
                           service_access_level: AccessLevel = AccessLevel.LIMITED,
                           configuration: Optional[Dict[str, Any]] = None, id: str = "") -> Optional[Service]:
+    # An ID derived from the node and the name; a name starting with "__" is numbered, so that the ID is unique
     if not id:
-        id = NodeImpl.cast_from(node).id + "." + name
+        node_id = NodeImpl.cast_from(node).id
+        if name.startswith("__"):
+            name = name.removeprefix("__")
+            name = f"{name}_{Counter().get_free(node_id + '.' + name, self._general_configuration.has_object)}"
+        id = node_id + "." + name
+    self._general_configuration.ensure_free(id)
 
     # HACK: A bit of a hack to enable active services to get access to configuration-produced sessions
     sessions: Dict[str, Session] = dict()

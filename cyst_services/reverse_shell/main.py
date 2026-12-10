@@ -95,6 +95,9 @@ def create_shell(msg: EnvironmentMessaging, res: EnvironmentResources,
 
 
 service_description = ActiveServiceDescription(
-    "reverse_shell",
-    "A service acting as a reverse shell. It will send an 'open_session' action to the given endpoint",
-    create_shell)
+    name="reverse_shell",
+    version="0.7.0",
+    description="A service acting as a reverse shell. It will send an 'open_session' action to the given endpoint",
+    creation_fn=create_shell,
+    required_capabilities=frozenset()
+)

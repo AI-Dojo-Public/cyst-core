@@ -286,6 +286,7 @@ def create_data_store_sqlite(run_id: str, params: Dict[str, str]) -> DataStore:
 
 data_store_sqlite_description = DataStoreDescription(
     backend="sqlite",
+    version="0.7.0",
     description="A SQLite-based data store.",
     creation_fn=create_data_store_sqlite
 )

@@ -81,6 +81,9 @@ def create_shell(msg: EnvironmentMessaging, res: EnvironmentResources,
 
 
 service_description = ActiveServiceDescription(
-    "forward_shell",
-    "A service acting as a forward shell. It will create a session given the correct action",
-    create_shell)
+    name="forward_shell",
+    version="0.7.0",
+    description="A service acting as a forward shell. It will create a session given the correct action",
+    creation_fn=create_shell,
+    required_capabilities=frozenset()
+)

@@ -40,7 +40,9 @@ def create_switching(msg: EnvironmentMessaging, res: EnvironmentResources, id: s
 
 
 service_description = ActiveServiceDescription(
-    "switching",
-    "The switching of a switch",
-    create_switching
+    name="switching",
+    version="0.7.0",
+    description="The switching of a switch",
+    creation_fn=create_switching,
+    required_capabilities=frozenset()
 )

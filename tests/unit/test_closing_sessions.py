@@ -83,8 +83,8 @@ class Trigger(TrafficProcessor):
 
 
 TEST_SERVICES = [
-    ActiveServiceDescription("test_closer", "Closes sessions", Closer),
-    ActiveServiceDescription("test_trigger", "Acts on passing traffic", Trigger),
+    ActiveServiceDescription("test_closer", "0.7.0", "Closes sessions", Closer, frozenset()),
+    ActiveServiceDescription("test_trigger", "0.7.0", "Acts on passing traffic", Trigger, frozenset()),
 ]
 
 

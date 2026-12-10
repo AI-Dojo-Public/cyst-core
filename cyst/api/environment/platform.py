@@ -1,6 +1,7 @@
 from abc import abstractmethod, ABC
 from asyncio import Task
 from dataclasses import dataclass
+from deprecated.sphinx import versionchanged
 from typing import Callable
 
 from cyst.api.configuration.configuration import ConfigItem
@@ -134,6 +135,7 @@ class Platform(ABC):
         """
 
 
+@versionchanged(version="0.7.0", reason="Mandatory version.")
 @dataclass
 class PlatformDescription:
     """
@@ -142,6 +144,10 @@ class PlatformDescription:
     :param specification: A platform specification that has to be unique among all loaded modules.
     :type specification: PlatformSpecification
 
+    :param version: The version of the plugin's own code, not of the package that distributes it. It changes only
+        when the plugin's code does. It is an opaque string: it is compared, never interpreted.
+    :type version: str
+
     :param description: A textual description of the platform and its capabilities. A user-facing string.
     :type description: str
 
@@ -149,5 +155,6 @@ class PlatformDescription:
     :type creation_fn: Callable[[PlatformInterface, GeneralConfiguration, EnvironmentResources, ActionConfiguration, ExploitConfiguration, EnvironmentInfrastructure], Platform]
     """
     specification: PlatformSpecification
+    version: str
     description: str
     creation_fn: Callable[[PlatformInterface, GeneralConfiguration, EnvironmentResources, ActionConfiguration, ExploitConfiguration, PhysicalConfiguration, EnvironmentInfrastructure], Platform]

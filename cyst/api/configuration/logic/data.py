@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from deprecated.sphinx import versionchanged
 from typing import Any, Dict, List, Optional, Union
 from uuid import uuid4
 from serde import serialize, coerce
@@ -13,7 +14,8 @@ class DataConfig(ConfigItem):
     """ Configuration of a data element.
 
     Data can be attached to passive services (public and private data), or stored in volumes (see
-    :class:`VolumeConfig`).
+    :class:`VolumeConfig`). Each service and each volume gets its own data: a configuration of data used by several
+    of them is data in each. Without an explicit id, the data's ID is derived from its service or volume.
 
     :param owner: An identity of the owner of the data.
     :type owner: str
@@ -56,11 +58,18 @@ class DataConfig(ConfigItem):
     id: str = ""
 
 
+@versionchanged(version="0.7.0", reason="A volume is shared only if configured so; otherwise each node gets its own.")
 @serialize(type_check=coerce)
 @dataclass
 class VolumeConfig(ConfigItem):
-    """ Configuration of a volume: a store of data, defined independently of nodes, so that it can be mounted in
-    several places (see :class:`MountConfig`).
+    """ Configuration of a volume: a store of data, defined independently of nodes, and mounted where it is used (see
+    :class:`MountConfig`).
+
+    Unless it is shared, the configuration is a template: each node mounting it gets its own volume, with its own
+    copy of the data. The mounts of a node and of its services are on the same node, so they get the same volume.
+    Its ID is derived from the node, unless an explicit id is given, which then can't be used on more than one node.
+
+    A shared volume is one volume for the whole run, the same in every mount, e.g., a network share.
 
     :param data: The data in the volume.
     :type data: List[Union[DataConfig, str]]
@@ -68,9 +77,13 @@ class VolumeConfig(ConfigItem):
     :param persistent: Whether the volume survives a restart. An ephemeral volume is wiped by whoever models a
         restart.
     :type persistent: bool
+
+    :param shared: Whether all mounts share one volume. If not, each node mounting it gets its own.
+    :type shared: bool
     """
     data: List[Union[DataConfig, str]] = field(default_factory=list)
     persistent: bool = True
+    shared: bool = False
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__volume"
     id: str = ""

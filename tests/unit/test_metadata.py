@@ -35,6 +35,7 @@ from unittest import mock
 
 from netaddr import IPAddress, IPNetwork
 
+from cyst.api.environment.plugins import PluginResolutionError
 from cyst.api.configuration import NodeConfig, PassiveServiceConfig, AccessLevel, ActiveServiceConfig, RouterConfig, \
     InterfaceConfig, ConnectionConfig, FirewallConfig, FirewallChainConfig, MetadataConfig, MetadataExtensionConfig
 from cyst.api.environment.environment import Environment
@@ -742,9 +743,13 @@ default_on_description = MetadataExtensionDescription(
 
 @dataclass
 class FakeEntryPoint:
-    """Stands in for importlib.metadata.EntryPoint: the loaders only call load()."""
+    """Stands in for importlib.metadata.EntryPoint: the resolution reads its name and value, and calls load()."""
     name: str
     target: Any
+
+    @property
+    def value(self) -> str:
+        return f"tests:{self.name}"
 
     def load(self) -> Any:
         return self.target
@@ -779,7 +784,7 @@ class ExtensionLoadingTestCase(unittest.TestCase):
                env_variable: Optional[str] = None) -> Environment:
         variables = {ENV_VARIABLE: env_variable} if env_variable is not None else {}
         with mock.patch.dict(os.environ, variables), \
-             mock.patch("cyst.core.environment.environment.entry_points",
+             mock.patch("cyst.core.environment.plugins.entry_points",
                         side_effect=self.entry_points_with(extensions, keep_installed)):
             return Environment.create()
 
@@ -822,7 +827,7 @@ class EntryPointLoadingTest(ExtensionLoadingTestCase):
 
         duplicate = MetadataExtensionDescription(name="test:observed", version="2.0.0", description="Same name",
                                                  schema=Other)
-        with self.assertRaises(ValueError):
+        with self.assertRaises(PluginResolutionError):
             self.create([FakeEntryPoint("test_observed", observed_description),
                          FakeEntryPoint("test_observed_again", duplicate)])
 
@@ -939,7 +944,7 @@ class MetadataProviderTest(EnvironmentTestCase):
         provider = RecordingProvider(writes)
         # Bypassing private guards, like the extensions above. Entry-point loading is tested separately below.
         self._env._register_metadata_provider(MetadataProviderDescription(
-            namespace=namespace, description="Test provider", creation_fn=lambda: provider, provides=provides
+            namespace=namespace, version="0.7.0", description="Test provider", creation_fn=lambda: provider, provides=provides
         ))
         return provider
 
@@ -1054,7 +1059,7 @@ class MetadataProviderLoadingTest(unittest.TestCase):
 
     def test_0000_provider_from_an_entry_point_keeps_its_declared_extensions(self):
         provider = RecordingProvider({ObservedNote: ObservedNote("from entry point")})
-        description = MetadataProviderDescription(namespace="cyst:test", description="Test provider",
+        description = MetadataProviderDescription(namespace="cyst:test", version="0.7.0", description="Test provider",
                                                   creation_fn=lambda: provider, provides=["test:observed"])
 
         def lookup(group: str):
@@ -1062,7 +1067,7 @@ class MetadataProviderLoadingTest(unittest.TestCase):
                 return [FakeEntryPoint("test_provider", description)]
             return entry_points(group=group)
 
-        with mock.patch("cyst.core.environment.environment.entry_points", side_effect=lookup):
+        with mock.patch("cyst.core.environment.plugins.entry_points", side_effect=lookup):
             env = Environment.create()
         env._register_metadata_extension(observed_description, enabled=True)
         env.configure(*create_configuration())
@@ -1076,8 +1081,6 @@ class MetadataProviderLoadingTest(unittest.TestCase):
 
         self.assertEqual(len(provider.calls), 1)
         self.assertEqual(md.get(ObservedNote), ObservedNote("from entry point"))
-
-        env.control.cleanup(force=True)
 
         env.control.cleanup(force=True)
         env.control.commit()

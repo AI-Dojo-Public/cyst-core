@@ -1,7 +1,7 @@
 import builtins
 
 from copy import deepcopy
-from typing import List, Optional, Dict, Union, Tuple, Any
+from typing import List, Optional, Dict, Union, Tuple, Any, Callable
 
 from cyst.api.environment.configuration import RuntimeConfiguration
 from cyst.api.environment.environment import EnvironmentMessaging
@@ -14,6 +14,7 @@ from cyst.api.logic.action import ActionDescription, Action
 from cyst.api.logic.exploit import Exploit, ExploitCategory, ExploitLocality
 from cyst.api.host.service import PassiveService, ActiveServiceDescription, ActiveService
 from cyst.api.network.node import Node
+from cyst.api.utils.counter import Counter
 
 from cyst.core.environment.environment_messaging import ServiceMessaging
 from cyst.core.logic.action import ActionImpl
@@ -21,8 +22,11 @@ from cyst.core.logic.action import ActionImpl
 
 class ServiceStoreImpl(ServiceStore):
 
-    def __init__(self, messaging: EnvironmentMessaging, resources: EnvironmentResources, runtime_configuration: RuntimeConfiguration):
+    def __init__(self, messaging: EnvironmentMessaging, resources: EnvironmentResources,
+                 runtime_configuration: RuntimeConfiguration, object_id: Callable[[Any], str]):
         self._services = {}
+        # The ID of a node, for deriving the IDs of services
+        self._object_id = object_id
         self._messaging = messaging
         self._resources = resources
         self._runtime_configuration = runtime_configuration
@@ -33,13 +37,16 @@ class ServiceStoreImpl(ServiceStore):
         self._unstarted: List[ActiveService] = []
 
     def add_service(self, description: ActiveServiceDescription) -> None:
+        # The same description twice is one service; two different ones can't share a name
+        registered = self._services.get(description.name)
+        if registered is description:
+            return
+        if registered:
+            raise ValueError(f"An active service with the name '{description.name}' is already registered.")
         self._services[description.name] = description
 
-    def get_service(self, name: str) -> Optional[ActiveServiceDescription]:
-        if name in self._services:
-            return self._services[name]
-        else:
-            return None
+    def get_active_service_description(self, type: str) -> Optional[ActiveServiceDescription]:
+        return self._services.get(type)
 
     def create_active_service(self, type: str, owner: str, name: str, node: Node,
                               service_access_level: AccessLevel = AccessLevel.LIMITED,
@@ -47,6 +54,16 @@ class ServiceStoreImpl(ServiceStore):
         if not type in self._services:
             raise RuntimeError(f"Attempting to create nonexistent service {type}.")
         service_description: ActiveServiceDescription = self._services[type]
+
+        # An ID derived from the node and the name; a name starting with "__" is numbered, so that the ID is unique
+        if not id:
+            node_id = self._object_id(node)
+            if name.startswith("__"):
+                name = name.removeprefix("__")
+                name = f"{name}_{Counter().get_free(node_id + '.' + name, self._service_instances.__contains__)}"
+            id = node_id + "." + name
+        if id in self._service_instances:
+            raise ValueError(f"The ID '{id}' is already used in the run. IDs must be unique in a run.")
 
         # Configuration is extended by parameters that are passed through the runtime configuration mechanism.
         # The runtime configuration takes precedence over what is inside the configuration file.
