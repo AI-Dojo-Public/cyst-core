@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from deprecated.sphinx import versionchanged
 from enum import IntEnum
 from semver import VersionInfo
-from typing import Set, Callable, Dict, Any, Optional
+from typing import Set, Callable, Dict, Any, Optional, FrozenSet
 
 from cyst.api.environment.message import Message
 from cyst.api.logic.access import AccessLevel
@@ -93,6 +93,7 @@ class ActiveService(ABC):
         """
 
 
+@versionchanged(version="0.7.0", reason="Mandatory version and required_capabilities.")
 @dataclass
 class ActiveServiceDescription:
     """
@@ -101,21 +102,32 @@ class ActiveServiceDescription:
     :param name: A name of the active service. It has to be unique among other registered services.
     :type name: str
 
+    :param version: The version of the plugin's own code, not of the package that distributes it. It changes only
+        when the plugin's code does. It is an opaque string: it is compared, never interpreted.
+    :type version: str
+
     :param description: A short description of the service purpose and function.
     :type description: str
 
     :param creation_fn: A function that is able to create instances of the service. In addition to environment
         interfaces, the id and configuration dictionary is passed to service as well.
     :type creation_fn: Callable[[EnvironmentMessaging, EnvironmentResources, str, Optional[Dict[str, Any]]], ActiveService]
+
+    :param required_capabilities: The capabilities the infrastructure must provide for the service to run, e.g., to
+        deploy it. An empty set means the service needs nothing. The capabilities are opaque strings: they are compared,
+        never interpreted.
+    :type required_capabilities: FrozenSet[str]
     """
 
     name: str
+    version: str
     description: str
     # TODO services are currently called with Dict[str, Any] for configuration. In the future, they should provide some
     #      information about their configuration
     creation_fn: Callable[['cyst.api.environment.messaging.EnvironmentMessaging',
                            'cyst.api.environment.resources.EnvironmentResources',
                            str, Optional[Dict[str, Any]]], ActiveService]
+    required_capabilities: FrozenSet[str]
 
 
 class ServiceState(IntEnum):

@@ -98,30 +98,37 @@ def _init(self: _Environment) -> Tuple[bool, EnvironmentState, AuxiliaryInfo]:
 
 
 def _run(self: _Environment) -> Tuple[bool, EnvironmentState, AuxiliaryInfo]:
-    # Only from INIT, or from PAUSED to resume.
-    if not self._initialized or self._state not in (EnvironmentState.INIT, EnvironmentState.PAUSED):
-        return _refused(self)
+    with self._lifecycle_lock:
+        # Only from INIT, or from PAUSED to resume.
+        if not self._initialized or self._state not in (EnvironmentState.INIT, EnvironmentState.PAUSED):
+            return _refused(self)
 
-    # Resuming clears the pause; a terminal stop recorded while paused ends the run without processing anything.
-    if self._stop and not self._stop.terminal:
-        self._stop = None
+        # Resuming clears the pause; a terminal stop recorded while paused ends the run without processing anything.
+        if self._stop and not self._stop.terminal:
+            self._stop = None
 
-    self._state = EnvironmentState.RUNNING
-    if not self._stop:
-        self._loop_thread = threading.get_ident()
-        self._run_started = time.monotonic()
-        try:
-            self._loop.run_until_complete(self._pump())
-        finally:
-            self._real_time_used += time.monotonic() - self._run_started
-            self._run_started = None
-            self._loop_thread = None
+        self._state = EnvironmentState.RUNNING
+        self._in_run = True
 
-    if not self._stop.terminal:
-        self._state = EnvironmentState.PAUSED
-        return True, self._state, AuxiliaryInfo()
+    try:
+        if not self._stop:
+            self._loop_thread = threading.get_ident()
+            self._run_started = time.monotonic()
+            try:
+                self._loop.run_until_complete(self._pump())
+            finally:
+                self._real_time_used += time.monotonic() - self._run_started
+                self._run_started = None
+                self._loop_thread = None
 
-    return _end_run(self)
+        if not self._stop.terminal:
+            self._state = EnvironmentState.PAUSED
+            return True, self._state, AuxiliaryInfo()
+
+        return _end_run(self)
+    finally:
+        with self._lifecycle_lock:
+            self._in_run = False
 
 
 def _outcome(self: _Environment) -> Tuple[EnvironmentState, AuxiliaryInfo]:
@@ -233,37 +240,39 @@ def _cancel(self: _Environment) -> Tuple[bool, EnvironmentState, AuxiliaryInfo]:
 
 
 def _cleanup(self: _Environment, force: bool) -> Tuple[bool, EnvironmentState, AuxiliaryInfo]:
-    if self._state not in TERMINAL_STATES:
-        if not force:
-            return _refused(self)
-        # A forced cleanup cancels the run first, without the end signal. A run() in progress gets a stop like any
-        # other: it ends at the next step, keeping this outcome.
-        self._forced = True
-        running = self._loop.is_running()
-        self.request_stop(Stop(StopKind.CANCEL, "Forced cleanup."))
-        self._state = EnvironmentState.CANCELLED
-        if not running:
-            self._ended = True
-            _cancel_pending(self)
+    with self._lifecycle_lock:
+        # A run() in progress, from another thread, owns the event loop until it returns
+        in_run = self._in_run
+        if self._state not in TERMINAL_STATES:
+            if not force:
+                return _refused(self)
+            # A forced cleanup cancels the run first, without the end signal. A run() in progress gets a stop like any
+            # other: it ends at the next step, keeping this outcome.
+            self._forced = True
+            self.request_stop(Stop(StopKind.CANCEL, "Forced cleanup."))
+            self._state = EnvironmentState.CANCELLED
+            if not in_run:
+                self._ended = True
+                _cancel_pending(self)
 
-    _release(self)
+    _release(self, loop_in_use=in_run)
 
     # The run's event loop is not needed any more, unless a run() is still in progress (which a forced cleanup
     # mustn't be called during).
-    if not self._loop.is_closed() and not self._loop.is_running():
+    if not in_run and not self._loop.is_closed() and not self._loop.is_running():
         self._loop.close()
 
     return True, self._state, AuxiliaryInfo()
 
 
-def _release(self: _Environment) -> None:
+def _release(self: _Environment, loop_in_use: bool = False) -> None:
     """Releases the run's external resources, at most once, waiting for them at most for the cleanup timeout."""
     if self._released:
         return
     self._released = True
 
-    # The run's event loop, if it can be used here; it may be closed, or running in another thread.
-    usable = not self._loop.is_closed() and not self._loop.is_running()
+    # The run's event loop, if it can be used here; it may be closed, or used by a run() in another thread.
+    usable = not loop_in_use and not self._loop.is_closed() and not self._loop.is_running()
     loop = self._loop if usable else asyncio.new_event_loop()
     timeout = self._runtime_configuration.cleanup_timeout
     try:

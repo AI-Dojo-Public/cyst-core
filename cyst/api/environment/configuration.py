@@ -214,8 +214,8 @@ class NodeConfiguration(ABC):
         Create a node within a simulation. The node itself is empty and must be filled with services before it can
         interact with the environment. The same goes for its network connection, unless provided in the constructor.
 
-        :param id: A unique identification of the node within the simulation. Setting a duplicate ID would result in
-            an exception.
+        :param id: A unique identification of the node within the simulation. An ID already used in the run
+            raises ValueError.
         :type id: str
 
         :param ip: An IP address this node should use. Setting this parameter automatically creates the appropriate
@@ -241,8 +241,8 @@ class NodeConfiguration(ABC):
         through it between networks, by the networks of its ports and its routes (see :func:`add_route`). A router is
         the gateway of the hosts linked to it. Without a firewall, it lets all traffic pass.
 
-        :param id: A unique identification of the node within simulation.  Setting a duplicate ID would result in
-            an exception.
+        :param id: A unique identification of the node within simulation.  An ID already used in the run
+            raises ValueError.
         :type id: str
 
         :return: An instance of a router in the simulation.
@@ -255,8 +255,8 @@ class NodeConfiguration(ABC):
         Create a switch within simulation: a node that links the nodes of one network into a switched segment. Its
         ports have no addresses; they are created as the switch is connected (see :class:`cyst.api.configuration.network.switch.SwitchConfig`).
 
-        :param id: A unique identification of the node within simulation.  Setting a duplicate ID would result in
-            an exception.
+        :param id: A unique identification of the node within simulation.  An ID already used in the run
+            raises ValueError.
         :type id: str
 
         :return: An instance of a switch in the simulation.
@@ -516,6 +516,7 @@ class ServiceConfiguration(ABC):
     """
     Service configuration enables management of passive and active services.
     """
+    @versionchanged(version="0.7.0", reason="IDs are unique in a run; an empty one is derived from the node and the name.")
     @abstractmethod
     def create_active_service(self, type: str, owner: str, name: str, node: Node,
                               service_access_level: AccessLevel = AccessLevel.LIMITED,
@@ -525,9 +526,6 @@ class ServiceConfiguration(ABC):
 
         :param type: A type of the service, which is a unique identification among services.
         :type type: str
-
-        :param id: An ID that will be given to the service and which must be unique within the simulation environment.
-        :type id: str
 
         :param owner: An identity that will own the service at the node. While it should be an identity that is present
             at the node, this is currently not controlled in any way, because the whole identity business is not yet
@@ -549,11 +547,14 @@ class ServiceConfiguration(ABC):
             pairs, as they are directly passed to function creation function. (see cyst.api.host.service.ActiveServiceDescription)
         :type configuration: Optional[Dict[str, Any]]
 
-        :param id: An ID that will be given to the service and which must be unique within the simulation environment.
-                   If no ID is provided a unique one is generated.
+        :param id: The ID of the service, unique among all objects of the run. If empty, it is derived as
+            `<node ID>.<name>`. A name starting with "__" is numbered first, e.g., "__agent" becomes "agent_0", so that
+            the derived ID is unique.
         :type id: str
 
         :return: An instance of an active service, or null if failed to create one.
+
+        :raises ValueError: If the ID is already used in the run.
         """
 
     @abstractmethod

@@ -82,8 +82,8 @@ class SourceProbe(TrafficProcessor):
 
 
 TEST_SERVICES = [
-    ActiveServiceDescription("test_source_nat", "Rewrites the source of outgoing requests", SourceNat),
-    ActiveServiceDescription("test_source_probe", "Records the source of incoming requests", SourceProbe),
+    ActiveServiceDescription("test_source_nat", "0.7.0", "Rewrites the source of outgoing requests", SourceNat, frozenset()),
+    ActiveServiceDescription("test_source_probe", "0.7.0", "Records the source of incoming requests", SourceProbe, frozenset()),
 ]
 
 

@@ -6,7 +6,7 @@ from typing import List, Optional, Tuple, Union, Dict, Any, Callable
 from cyst.api.environment.data_model import ActionModel
 from cyst.api.environment.message import Message, Signal
 from cyst.api.environment.stats import Statistics
-from cyst.api.host.service import ActiveService
+from cyst.api.host.service import ActiveService, ActiveServiceDescription
 from cyst.api.logic.access import AccessLevel
 from cyst.api.logic.action import Action, ActionDescription
 from cyst.api.logic.exploit import Exploit, ExploitCategory
@@ -128,6 +128,7 @@ class ServiceStore(ABC):
     CYST, regardless of the platform it uses, all services must be instantiated through this store.
     """
 
+    @versionchanged(version="0.7.0", reason="IDs are unique in a run; an empty one is derived from the node and the name.")
     @abstractmethod
     def create_active_service(self, type: str, owner: str, name: str, node: Node,
                               service_access_level: AccessLevel = AccessLevel.LIMITED,
@@ -141,11 +142,14 @@ class ServiceStore(ABC):
             of ports to route messages. TODO: The name/id system is retarded and has to be changed.
         :param node: The node at which the service should be instantiated.
         :param service_access_level: The level of access the service has on the system.
-        :param id: System-wide unique ID of the service. Unless overridden, it will have the form of
-            `<node_id>.<service_name>`.
+        :param id: The ID of the service, unique among all objects of the run. If empty, it is derived as
+            `<node ID>.<name>`. A name starting with "__" is numbered first, e.g., "__agent" becomes "agent_0", so that
+            the derived ID is unique.
         :param configuration: A dictionary with arbitrary configuration items.
 
         :return: The instantiated active service or None if there was an error.
+
+        :raises ValueError: If the ID is already used in the run. The service is not constructed then.
         """
 
     @abstractmethod
@@ -155,6 +159,19 @@ class ServiceStore(ABC):
 
         :param id:
         :return:
+        """
+
+    @versionadded(version="0.7.0")
+    @abstractmethod
+    def get_active_service_description(self, type: str) -> Optional[ActiveServiceDescription]:
+        """
+        Returns the registration record of an active service type, the one create_active_service() uses for that type.
+        It constructs no service, e.g., to read the capabilities the type requires.
+
+        :param type: The name under which the active service is registered. It must match exactly.
+        :type type: str
+
+        :return: The registration record, or None if no active service is registered under the name.
         """
 
 
@@ -306,6 +323,7 @@ class DataStore(ABC):
 
 
 @versionadded(version="0.6.0")
+@versionchanged(version="0.7.0", reason="Mandatory version.")
 @dataclass
 class DataStoreDescription:
     """
@@ -313,6 +331,10 @@ class DataStoreDescription:
 
     :param backend: The name of the backend the data store uses. This name has to be unique within the system.
     :type backend: str
+
+    :param version: The version of the plugin's own code, not of the package that distributes it. It changes only
+        when the plugin's code does. It is an opaque string: it is compared, never interpreted.
+    :type version: str
 
     :param description: A textual description of the data store backend.
     :type description: str
@@ -322,5 +344,6 @@ class DataStoreDescription:
     :type creation_fn: Callable[[str, Dict[str, str]], DataStore]
     """
     backend: str
+    version: str
     description: str
     creation_fn: Callable[[str, Dict[str, str]], DataStore]

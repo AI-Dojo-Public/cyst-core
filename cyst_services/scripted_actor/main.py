@@ -173,7 +173,9 @@ def create_actor(msg: EnvironmentMessaging, res: EnvironmentResources, id:str, a
 
 
 service_description = ActiveServiceDescription(
-    "scripted_actor",
-    "An actor that only performs given actions. No logic whatsoever.",
-    create_actor
+    name="scripted_actor",
+    version="0.7.0",
+    description="An actor that only performs given actions. No logic whatsoever.",
+    creation_fn=create_actor,
+    required_capabilities=frozenset()
 )

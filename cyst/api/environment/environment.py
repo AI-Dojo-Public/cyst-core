@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from deprecated.sphinx import versionadded, versionchanged
 from enum import Enum, auto
 from typing import Optional, Union, Dict, Any
 
@@ -10,6 +11,7 @@ from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.environment.platform import PlatformSpecification, Platform
 from cyst.api.environment.platform_interface import PlatformInterface
+from cyst.api.environment.plugins import PluginReport
 
 
 class Environment(ABC):
@@ -82,13 +84,16 @@ class Environment(ABC):
         :rtype: Platform
         """
 
+    @versionchanged(version="0.7.0", reason="The given configuration items are not modified.")
     @abstractmethod
     def configure(self, *config_item: ConfigItem, parameters: Dict[str, Any] | None = None) -> 'Environment':
         """
-        Configures the environment, according to provided configuration items. This function can be called repeatedly,
-        however, each subsequent call replaces the previous configuration. Therefore, a configuration must be done
-        at once and every later change in the environment setup must be done through the
-        :class:`cyst.api.environment.configuration.EnvironmentConfiguration` interface.
+        Configures the environment, according to provided configuration items. The items are not modified: the
+        environment processes a copy of them (parameters, names, IDs), which get_configuration() of the general
+        configuration returns. This function can be called repeatedly, however, each subsequent call replaces the
+        previous configuration. Therefore, a configuration must be done at once and every later change in the
+        environment setup must be done through the :class:`cyst.api.environment.configuration.EnvironmentConfiguration`
+        interface.
 
         :param config_item: One or more configuration items. The number of items can be arbitrary and it is not
             order-dependent.
@@ -125,3 +130,20 @@ class Environment(ABC):
         """
         import cyst.core.environment.environment
         return cyst.core.environment.environment.create_environment(platform, run_id)
+
+    @versionadded(version="0.7.0")
+    @classmethod
+    def resolve_plugins(cls, platform: Optional[Union[str, PlatformSpecification]] = None) -> PluginReport:
+        """
+        Resolves the installed plugins without creating an environment: which would be used for a platform, which would
+        be filtered out, and which are refused. An environment resolves them the same way when it is created, and fails
+        if any is refused. Resolving imports the plugins' modules and constructs nothing.
+
+        :param platform: The platform to resolve the plugins for, as in create(). If None, no behavioral model is
+            filtered out by platform.
+        :type platform: Optional[Union[str, PlatformSpecification]]
+
+        :return: The report of the resolution. It is returned even if some plugins are refused.
+        """
+        import cyst.core.environment.plugins
+        return cyst.core.environment.plugins.resolve_plugins(platform)

@@ -32,6 +32,7 @@ class BehavioralModel(ABC):
 
 
 @versionchanged(version="0.6.0", reason="Added platform specification")
+@versionchanged(version="0.7.0", reason="Mandatory version.")
 @dataclass
 class BehavioralModelDescription:
     """
@@ -41,12 +42,16 @@ class BehavioralModelDescription:
         supported through the dot notation (e.g., "a.b.c" namespaces and actions of the form "a.b.c.action_n").
     :type namespace: str
 
-    :param description: A textual description of the action interpreter. The description should introduce the behavioral
-        model that the interpreter implements, so that the users can decide whether to use it or not.
+    :param version: The version of the plugin's own code, not of the package that distributes it. It changes only
+        when the plugin's code does. It is an opaque string: it is compared, never interpreted.
+    :type version: str
+
+    :param description: A textual description of the behavioral model. It should introduce the model, so that the
+        users can decide whether to use it or not.
     :type description: str
 
-    :param creation_fn: A factory function that can create the interpreter.
-    :type creation_fn: Callable[[EnvironmentConfiguration, EnvironmentResources, EnvironmentPolicy, EnvironmentMessaging, CompositeActionManager], ActionInterpreter]
+    :param creation_fn: A factory function that can create the behavioral model.
+    :type creation_fn: Callable[[EnvironmentConfiguration, EnvironmentResources, EnvironmentMessaging, EnvironmentInfrastructure, CompositeActionManager], BehavioralModel]
 
     :param platform: A platform or platforms for which this behavioral model is constructed. Different modules can
         support one namespace for different platforms.
@@ -54,6 +59,7 @@ class BehavioralModelDescription:
 
     """
     namespace: str
+    version: str
     description: str
     creation_fn: Callable[[EnvironmentConfiguration, EnvironmentResources, EnvironmentMessaging, EnvironmentInfrastructure, CompositeActionManager], BehavioralModel]
     platform: Union[PlatformSpecification, List[PlatformSpecification]] = PlatformSpecification(PlatformType.SIMULATED_TIME, "CYST")

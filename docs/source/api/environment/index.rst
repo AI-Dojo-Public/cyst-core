@@ -44,12 +44,6 @@ cyst.api.environment.infrastructure
     :members:
     :show-inheritance:
 
-cyst.api.environment.interpreter
---------------------------------
-.. automodule:: cyst.api.environment.interpreter
-    :members:
-    :show-inheritance:
-
 cyst.api.environment.message
 ----------------------------
 .. automodule:: cyst.api.environment.message
@@ -65,6 +59,12 @@ cyst.api.environment.messaging
 cyst.api.environment.metadata_provider
 --------------------------------------
 .. automodule:: cyst.api.environment.metadata_provider
+    :members:
+    :show-inheritance:
+
+cyst.api.environment.plugins
+----------------------------
+.. automodule:: cyst.api.environment.plugins
     :members:
     :show-inheritance:
 

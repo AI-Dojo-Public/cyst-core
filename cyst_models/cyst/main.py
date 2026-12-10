@@ -212,6 +212,7 @@ def create_cyst_model(configuration: EnvironmentConfiguration, resources: Enviro
 
 behavioral_model_description = BehavioralModelDescription(
     namespace="cyst",
+    version="0.7.0",
     description="Behavioral model that is equivalent to CYST actionable API",
     creation_fn=create_cyst_model,
     platform=[PlatformSpecification(PlatformType.SIMULATED_TIME, "CYST"), PlatformSpecification(PlatformType.REAL_TIME, "CYST")]

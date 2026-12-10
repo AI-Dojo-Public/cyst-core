@@ -257,12 +257,14 @@ def create_real_time_platform(platform_interface: PlatformInterface, general_con
 
 simulated_time_platform_description = PlatformDescription(
     specification=PlatformSpecification(PlatformType.SIMULATED_TIME, "CYST"),
+    version="0.7.0",
     description="A platform implementation for the CYST simulation engine, which is using simulated discrete time.",
     creation_fn=create_simulated_time_platform
 )
 
 real_time_platform_description = PlatformDescription(
     specification=PlatformSpecification(PlatformType.REAL_TIME, "CYST"),
+    version="0.7.0",
     description="A platform implementation for the CYST simulation engine, which is using real time.",
     creation_fn=create_real_time_platform
 )

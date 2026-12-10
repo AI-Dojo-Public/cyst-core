@@ -6,15 +6,9 @@ import logging
 import math
 import os
 import signal
-import sys
 import threading
 import time
 import traceback
-
-if sys.version_info < (3, 10):
-    from importlib_metadata import entry_points
-else:
-    from importlib.metadata import entry_points
 
 from heapq import heappush, heappop
 from typing import Tuple, List, Union, Optional, Any, Dict, Set, Callable
@@ -26,7 +20,6 @@ from cyst.api.environment.configuration import EnvironmentConfiguration, General
 from cyst.api.environment.data_model import ActionModel
 from cyst.core.environment.action_records import record_response
 from cyst.api.environment.infrastructure import EnvironmentInfrastructure
-from cyst.api.environment.interpreter import ActionInterpreterDescription
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.metadata_provider import MetadataProviderDescription
 from cyst.api.logic.metadata import MetadataExtensionDescription
@@ -36,7 +29,7 @@ from cyst.api.environment.platform_specification import PlatformSpecification, P
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.environment.stores import DataStoreDescription, DataStore
 from cyst.api.environment.message import Message, MessageType, Request, Response
-from cyst.api.logic.behavioral_model import BehavioralModelDescription, BehavioralModel
+from cyst.api.logic.behavioral_model import BehavioralModel
 from cyst.api.network.node import Node
 from cyst.api.host.service import Service
 from cyst.api.configuration.configuration import ConfigItem
@@ -55,6 +48,7 @@ from cyst.core.environment.infrastructure import EnvironmentInfrastructureImpl
 from cyst.core.environment.stats import StatisticsImpl
 from cyst.core.environment.run_loop import Stop, StopKind, Tasks, SignalReceived
 
+from cyst.core.environment.plugins import resolve_plugins, refusals, kept, DEFAULT_PLATFORM
 from cyst.core.environment.stores import ServiceStoreImpl
 from cyst.core.environment.external_resources import ExternalResourcesImpl
 from cyst.core.logic.composite_action import CompositeActionManagerImpl
@@ -80,6 +74,10 @@ class _Environment(Environment, PlatformInterface):
         self._forced = False
         # The external resources of the run were released
         self._released = False
+        # A run() call is in progress, possibly before its loop runs. The lock makes its start and a forced cleanup
+        # from another thread exclusive.
+        self._in_run = False
+        self._lifecycle_lock = threading.RLock()
         # Real time spent in run(), for max_real_time: the time of the run() in progress, and before it
         self._run_started: Optional[float] = None
         self._real_time_used = 0.0
@@ -138,48 +136,28 @@ class _Environment(Environment, PlatformInterface):
             self._runtime_configuration.run_id = self._run_id
         self._run_id = self._runtime_configuration.run_id
 
-        self._register_metadata_providers()
-        self._register_platforms()
-        self._register_data_stores()
+        # The plugins are resolved for the platform, the default one if none is requested. A plugin that is refused
+        # stops the creation; nothing is constructed before that.
+        try:
+            self._plugins = resolve_plugins(platform or DEFAULT_PLATFORM)
+            error = refusals(self._plugins)
+            if error:
+                raise error
+        except Exception:
+            self._loop.close()
+            raise
+        self._platform_spec = self._plugins.platform
 
-        # set a platform if it is requested
-        if platform:
-            platform_not_found = False
-            platform_underspecified = False
-
-            # This is rather ugly but is a price to pay for users to not need full specification
-            if isinstance(platform, str):
-                spec1 = PlatformSpecification(PlatformType.SIMULATED_TIME, platform)
-                spec2 = PlatformSpecification(PlatformType.REAL_TIME, platform)
-
-                spec1_flag = spec1 in self._platforms
-                spec2_flag = spec2 in self._platforms
-
-                if not spec1_flag and not spec2_flag == True:
-                    platform_not_found = True
-                elif spec1_flag and spec2_flag == True:
-                    platform_underspecified = True
-                else:
-                    platform_not_found = False
-                    platform = spec1 if spec1_flag else spec2
-            else:
-                platform_not_found = platform not in self._platforms
-
-            if platform_not_found:
-                raise RuntimeError(f"Platform {platform} is not registered into the system. Cannot continue.")
-
-            if platform_underspecified:
-                raise RuntimeError(f"Platform {platform} exists both as a simulation and realtime environment. Please, provide a full PlatformSpecification.")
-
-            self._platform_spec = platform
-        else:
-            # When no specific platform is used, CYST simulation is set
-            self._platform_spec = PlatformSpecification(PlatformType.SIMULATED_TIME, "CYST")
+        for provider_description in kept(self._plugins, "cyst.metadata_providers"):
+            self._register_metadata_provider(provider_description)
+        self._platforms = {p.specification: p for p in kept(self._plugins, "cyst.platforms")}
+        self._data_stores = {d.backend: d for d in kept(self._plugins, "cyst.data_stores")}
 
         # When platform specification is finalized, create components dependent on the platform specification and
         # components the platform depends on
         self._environment_resources = EnvironmentResourcesImpl(self, self._platform_spec)
-        self._service_store = ServiceStoreImpl(self._environment_messaging, self._environment_resources, self._runtime_configuration)
+        self._service_store = ServiceStoreImpl(self._environment_messaging, self._environment_resources,
+                                               self._runtime_configuration, self._general_configuration.get_object_id)
         self._statistics = StatisticsImpl(self._run_id)
 
         if not self._runtime_configuration.data_backend in self._data_stores:
@@ -193,7 +171,7 @@ class _Environment(Environment, PlatformInterface):
 
         self._infrastructure = EnvironmentInfrastructureImpl(self._runtime_configuration, self._data_store,
                                                              self._service_store, self._statistics,
-                                                             self._environment_resources)
+                                                             self._environment_resources, self._plugins)
 
         self._platform = self._create_platform(self._platform_spec)
 
@@ -211,10 +189,17 @@ class _Environment(Environment, PlatformInterface):
                                                self.execute_task)
         ExternalResourcesImpl.cast_from(self._environment_resources.external).attach(self._tasks, self._spawn)
 
-        # Services and actions depend on platform being initialized
-        self._register_services()
-        self._register_actions()
-        self._register_metadata_extensions()
+        # Services and behavioral models depend on the platform being initialized
+        for service_description in kept(self._plugins, "cyst.services"):
+            self._service_store.add_service(service_description)
+        for model_description in kept(self._plugins, "cyst.models"):
+            self._behavioral_models[model_description.namespace] = model_description.creation_fn(
+                self._environment_configuration, self._environment_resources, self._environment_messaging,
+                self._infrastructure, self._cam)
+        for extension_description in kept(self._plugins, "cyst.metadata_extensions"):
+            self._metadata_extensions.register(extension_description)
+        enabled = os.environ.get("CYST_METADATA_EXTENSIONS", "")
+        self._metadata_extensions.enable_from_environment([name.strip() for name in enabled.split(",") if name.strip()])
 
         # Logs
         self._message_log = logging.getLogger("messaging")
@@ -634,106 +619,18 @@ class _Environment(Environment, PlatformInterface):
             else:
                 await asyncio.sleep(0)
 
-    def _register_services(self) -> None:
-
-        # First, check entry points registered via the importlib mechanism
-        plugin_services = entry_points(group="cyst.services")
-        for s in plugin_services:
-            service_description = s.load()
-
-            if self._service_store.get_service(service_description.name):
-                print("Service with name {} already registered, skipping...".format(service_description.name))
-            else:
-                self._service_store.add_service(service_description)
-
-    def _register_actions(self) -> None:
-
-        plugin_models = entry_points(group="cyst.models")
-        for s in plugin_models:
-            model_description = s.load()
-
-            if not isinstance(model_description, BehavioralModelDescription):
-                if isinstance(model_description, ActionInterpreterDescription):
-                    print(f"The model of namespace '{model_description.namespace}' uses the old API specification. "
-                          f"From version 0.6.0 only BehavioralModelDescription is supported. This model will be ignored.")
-                    continue
-                raise RuntimeError(f"Model of unsupported type [{type(model_description)}] intercepted. Please, fix the installation.")
-
-            model_platform = model_description.platform
-            if not isinstance(model_platform, list):
-                model_platform = [model_platform]
-
-            # Skip behavioral models not supported for this platform
-            if self._platform_spec not in model_platform:
-                continue
-
-            if model_description.namespace in self._behavioral_models:
-                print("Behavioral model with namespace {} already registered, skipping it ...".format(
-                    model_description.namespace))
-            else:
-                model = model_description.creation_fn(self._environment_configuration, self._environment_resources,
-                                                      self._environment_messaging, self._infrastructure, self._cam)
-                self._behavioral_models[model_description.namespace] = model
-
-    def _register_metadata_providers(self) -> None:
-
-        plugin_providers = entry_points(group="cyst.metadata_providers")
-        for s in plugin_providers:
-            provider_description = s.load()
-            self._register_metadata_provider(provider_description)
-
     def _register_metadata_provider(self, provider_description: MetadataProviderDescription) -> None:
-        # Used directly by tests, to register providers outside entry points.
+        # Also used directly by tests, to register providers outside entry points
         if provider_description.namespace in self._metadata_providers:
-            print("Metadata provider with namespace {} already registered, skipping ...".format(
-                provider_description.namespace))
-        else:
-            provider = provider_description.creation_fn()
-            self._metadata_providers[provider_description.namespace] = RegisteredMetadataProvider(
-                provider, list(provider_description.provides))
-
-    def _register_metadata_extensions(self) -> None:
-
-        plugin_extensions = entry_points(group="cyst.metadata_extensions")
-        for s in plugin_extensions:
-            extension_description = s.load()
-
-            if not isinstance(extension_description, MetadataExtensionDescription):
-                raise RuntimeError(f"Metadata extension of unsupported type [{type(extension_description)}] "
-                                   f"intercepted. Please, fix the installation.")
-
-            # Unlike other plugins, a duplicate name is an error, not a skip
-            self._metadata_extensions.register(extension_description)
-
-        enabled = os.environ.get("CYST_METADATA_EXTENSIONS", "")
-        self._metadata_extensions.enable_from_environment([name.strip() for name in enabled.split(",") if name.strip()])
+            raise ValueError(f"A metadata provider with the namespace '{provider_description.namespace}' is already "
+                             f"registered.")
+        provider = provider_description.creation_fn()
+        self._metadata_providers[provider_description.namespace] = RegisteredMetadataProvider(
+            provider, list(provider_description.provides))
 
     def _register_metadata_extension(self, description: MetadataExtensionDescription, enabled: bool) -> None:
         # Registration outside entry points, for tests. `enabled` replaces the description's default.
         self._metadata_extensions.register(description, enabled)
-
-    def _register_platforms(self) -> None:
-
-        plugin_providers = entry_points(group="cyst.platforms")
-        for s in plugin_providers:
-            platform_description = s.load()
-
-            if platform_description.specification in self._platforms:
-                print("Platform with specification {} already registered, skipping ...".format(
-                    str(platform_description.specification)))
-            else:
-                self._platforms[platform_description.specification] = platform_description
-
-    def _register_data_stores(self) -> None:
-
-        plugin_providers = entry_points(group="cyst.data_stores")
-        for s in plugin_providers:
-            data_store_description = s.load()
-
-            if data_store_description.backend in self._data_stores:
-                print(f"Data store with backend {data_store_description.backend} already registered, skipping ...")
-            else:
-                self._data_stores[data_store_description.backend] = data_store_description
 
     def _create_platform(self, specification: PlatformSpecification) -> Platform:
         if specification not in self._platforms:

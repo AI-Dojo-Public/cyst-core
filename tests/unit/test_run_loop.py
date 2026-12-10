@@ -222,7 +222,7 @@ class RunLoopTestCase(unittest.TestCase):
         """
         env = Environment.create(self.platform) if self.platform else Environment.create()
         # Bypassing private guards, like test_traffic_processing.py and test_resources.py do.
-        env._service_store.add_service(ActiveServiceDescription("test_scripted", "A scripted service", Scripted))
+        env._service_store.add_service(ActiveServiceDescription("test_scripted", "0.7.0", "A scripted service", Scripted, frozenset()))
         for name, value in runtime.items():
             setattr(env._runtime_configuration, name, value)
         env.configure(*create_configuration(agent or {}, other or {}))
@@ -1025,11 +1025,12 @@ class CleanupTest(RunLoopTestCase):
         self.assertEqual(env.control.cleanup(force=True), (True, EnvironmentState.CANCELLED, AuxiliaryInfo()))
 
     def test_0004_a_forced_cleanup_stops_a_run_in_progress(self):
+        # The cleanup comes from another thread while run() is surely in progress
         async def run(s: Scripted):
+            threading.Timer(0.05, lambda: self._env.control.cleanup(force=True)).start()
             await asyncio.sleep(1.0)
 
         self.configure(agent={"run": run})
-        threading.Timer(0.1, lambda: self._env.control.cleanup(force=True)).start()
 
         self.assertEqual(self._env.control.run(), (True, EnvironmentState.CANCELLED, AuxiliaryInfo()))
         self.assertEqual(self.other.end_signals(), [])

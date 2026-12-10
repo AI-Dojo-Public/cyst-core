@@ -1,6 +1,8 @@
 from abc import ABC, abstractmethod
+from deprecated.sphinx import versionadded
 
 from cyst.api.environment.configuration import RuntimeConfiguration
+from cyst.api.environment.plugins import PluginReport
 from cyst.api.environment.stats import Statistics
 from cyst.api.environment.stores import ServiceStore, DataStore, Tracking
 
@@ -54,4 +56,14 @@ class EnvironmentInfrastructure(ABC):
         Provides access to parameters that were set either through a command line or through environmental variables.
 
         :rtype: RuntimeConfiguration
+        """
+
+    @versionadded(version="0.7.0")
+    @property
+    @abstractmethod
+    def plugins(self) -> PluginReport:
+        """
+        The plugins the environment was created with: what was kept, filtered out by platform, or refused.
+
+        :return: The report of the resolution of plugins.
         """

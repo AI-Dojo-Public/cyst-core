@@ -184,9 +184,9 @@ def _under(path: str, prefix: str) -> bool:
     return prefix == "/" or path == prefix or path.startswith(prefix + "/")
 
 
-def create_data_from_config(platform: CYSTPlatform, cfg: DataConfig) -> DataImpl:
+def create_data_from_config(platform: CYSTPlatform, cfg: DataConfig, id: str) -> DataImpl:
     """Data from the configuration: built directly, nothing is stamped."""
-    data = DataImpl(cfg.id or None, cfg.owner, cfg.path, cfg.description, cfg.content, cfg.size, cfg.access, cfg.times,
+    data = DataImpl(id, cfg.owner, cfg.path, cfg.description, cfg.content, cfg.size, cfg.access, cfg.times,
                     cfg.properties)
     platform._general_configuration.add_object(data.id, data)
     return data

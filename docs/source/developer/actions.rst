@@ -207,6 +207,7 @@ provides a factory function. Here is one way to do it.
 
         behavioral_model_description = BehavioralModelDescription(
             namespace="awesome",
+            version="1.0.0",
             description="A behavioral model that is without a doubt - awesome",
             creation_fn=create_awesome_model
         )
@@ -695,6 +696,7 @@ And their registration mechanism is mostly identical to behavioral models:
 
                 metadata_provider_description = MetadataProviderDescription(
                     namespace="awesome",
+                    version="1.0.0",
                     description="Metadata provider for awesome action namespace",
                     creation_fn=create_awesome_mp,
                     provides=["cyst:flow"]
@@ -962,9 +964,11 @@ and provides a factory function. Here is one way to do it.
 
 
         service_description = ActiveServiceDescription(
-            "awesome_service",
-            "A service that is being awesome on its own.",
-            create_awesome_service
+            name="awesome_service",
+            version="1.0.0",
+            description="A service that is being awesome on its own.",
+            creation_fn=create_awesome_service,
+            required_capabilities=frozenset()
         )
 
 Provided you create an entry point in the setup.py like this, you will be able to instantiate the service in the
@@ -1098,7 +1102,9 @@ Here we append the complete code:
             return actor
 
         service_description = ActiveServiceDescription(
-            "awesome_service",
-            "A service that is being awesome on its own.",
-            create_awesome_service
+            name="awesome_service",
+            version="1.0.0",
+            description="A service that is being awesome on its own.",
+            creation_fn=create_awesome_service,
+            required_capabilities=frozenset()
         )

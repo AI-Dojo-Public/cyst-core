@@ -107,6 +107,7 @@ class NodeConfigurationImpl(NodeConfiguration):
 # ------------------------------------------------------------------------------------------------------------------
 # NodeConfiguration
 def _create_node(self: CYSTPlatform, id: str, ip: Union[str, IPAddress] = "", mask: str = "", shell: Service = None) -> Node:
+    self._general_configuration.ensure_free(id)
     n = NodeImpl(id, ip, mask, shell)
     self._general_configuration.add_object(id, n)
     return n
@@ -129,6 +130,7 @@ def _routing(node: Node, attempt: str) -> RoutingProcessor:
 
 def _create_router(self: CYSTPlatform, id: str) -> Node:
     # A router is a node that forwards by a routing table
+    self._general_configuration.ensure_free(id)
     r = NodeImpl(id)
     routing = self.configuration.service.create_active_service("routing", "root", "routing", r, AccessLevel.ELEVATED,
                                                                id=f"{id}.routing")
@@ -139,6 +141,7 @@ def _create_router(self: CYSTPlatform, id: str) -> Node:
 
 def _create_switch(self: CYSTPlatform, id: str) -> Node:
     # A switch is a node that switches
+    self._general_configuration.ensure_free(id)
     s = NodeImpl(id)
     switching = self.configuration.service.create_active_service("switching", "root", "switching", s,
                                                                  AccessLevel.ELEVATED, id=f"{id}.switching")

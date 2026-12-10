@@ -153,6 +153,7 @@ def create_meta_model(configuration: EnvironmentConfiguration, resources: Enviro
 
 behavioral_model_description = BehavioralModelDescription(
     namespace="meta",
+    version="0.7.0",
     description="Interpreter for auxiliary actions needed to supplement",
     creation_fn=create_meta_model,
     platform=[PlatformSpecification(PlatformType.SIMULATED_TIME, "CYST"), PlatformSpecification(PlatformType.REAL_TIME, "CYST")]

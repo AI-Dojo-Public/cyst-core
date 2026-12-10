@@ -96,7 +96,9 @@ def create_switch(msg: EnvironmentMessaging, res: EnvironmentResources, id: str,
 
 
 service_description = ActiveServiceDescription(
-    "sdn_switch",
-    "A switch of the mock SDN, which forwards by the flows from its controller",
-    create_switch
+    name="sdn_switch",
+    version="0.7.0",
+    description="A switch of the mock SDN, which forwards by the flows from its controller",
+    creation_fn=create_switch,
+    required_capabilities=frozenset()
 )

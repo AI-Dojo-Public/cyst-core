@@ -41,6 +41,14 @@ class GeneralConfigurationImpl(GeneralConfiguration):
     def add_object(self, id: str, obj: Any) -> None:
         self._configurator.add_object(id, obj)
 
+    def ensure_free(self, id: str) -> None:
+        """Fails if an object of the run already has the ID: before the object is constructed."""
+        if self._configurator.has_object(id):
+            raise ValueError(f"The ID '{id}' is already used in the run. IDs must be unique in a run.")
+
+    def has_object(self, id: str) -> bool:
+        return self._configurator.has_object(id)
+
     # Not fancying type removal, but it is unimportant here and only pollutes the code
     def configure(self, *configs) -> None:
         self._configurator.configure(*configs)

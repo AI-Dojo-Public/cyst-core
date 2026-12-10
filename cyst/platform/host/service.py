@@ -1,14 +1,13 @@
 from semver import VersionInfo
 from typing import Any, List, Set, Union, Tuple, Optional, Dict
 
-import cyst
 from cyst.api.host.service import Service, ActiveService, PassiveService, ServiceState
 from cyst.api.logic.access import AccessLevel, AuthenticationToken, Authorization, AuthenticationProvider, AccessScheme
 from cyst.api.logic.data import Data
 from cyst.api.network.node import Node
 from cyst.api.network.session import Session
 
-from cyst.platform.logic.access import AuthorizationImpl
+from cyst.platform.logic.access import AuthorizationImpl, AuthenticationProviderImpl
 from cyst.platform.logic.data import DataImpl
 
 
@@ -153,7 +152,7 @@ class PassiveServiceImpl(ServiceImpl, PassiveService):
 
     def add_provider(self, provider: AuthenticationProvider):
         self._provided_auths.append(provider)
-        if isinstance(provider, cyst.platform.logic.access.AuthenticationProviderImpl):
+        if isinstance(provider, AuthenticationProviderImpl):
             provider.set_service(self._id)
 
     def add_access_scheme(self, scheme: AccessScheme):

@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from deprecated.sphinx import versionchanged
 from typing import Callable, List
 
 from cyst.api.environment.configuration import ActionConfiguration
@@ -40,12 +41,17 @@ class MetadataProvider(ABC):
         """
 
 
+@versionchanged(version="0.7.0", reason="Mandatory version.")
 @dataclass
 class MetadataProviderDescription:
     """ A description of a metadata provider which should be registered into the system.
 
     :param namespace: A namespace of actions that this provider works with.
     :type namespace: str
+
+    :param version: The version of the plugin's own code, not of the package that distributes it. It changes only
+        when the plugin's code does. It is an opaque string: it is compared, never interpreted.
+    :type version: str
 
     :param description: A short description of the provider.
     :type description: str
@@ -59,6 +65,7 @@ class MetadataProviderDescription:
     :type provides: List[str]
     """
     namespace: str
+    version: str
     description: str
     creation_fn: Callable[[], MetadataProvider]
     provides: List[str] = field(default_factory=list)

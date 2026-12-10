@@ -127,7 +127,9 @@ def create_firewall(msg: EnvironmentMessaging, res: EnvironmentResources, id: st
 
 
 service_description = ActiveServiceDescription(
-    "firewall",
-    "An implementation of a firewall service",
-    create_firewall
+    name="firewall",
+    version="0.7.0",
+    description="An implementation of a firewall service",
+    creation_fn=create_firewall,
+    required_capabilities=frozenset()
 )

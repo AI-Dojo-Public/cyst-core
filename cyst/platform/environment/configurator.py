@@ -19,23 +19,30 @@ from cyst.api.configuration.network.switch import SwitchConfig
 from cyst.api.configuration.network.node import NodeConfig
 from cyst.api.host.service import AccessLevel
 from cyst.api.logic.access import AuthenticationTokenSecurity, AuthenticationProviderType
+from cyst.api.logic.data import Data, Volume
 from cyst.api.network.node import Node
 
 from cyst.platform.network.elements import ConnectionImpl
 from cyst.platform.network.node import NodeImpl
 from cyst.platform.host.service import ServiceImpl, PassiveServiceImpl, ServiceState
 from cyst.platform.environment.configuration_data import create_data_from_config
-from cyst.platform.logic.data import VolumeImpl
+from cyst.platform.logic.data import DataImpl, VolumeImpl
 
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Converting configuration description to actual objects
 # ----------------------------------------------------------------------------------------------------------------------
+# Objects whose IDs are unique in a run. (Access control objects aren't yet: they are still created once per use.)
+_UNIQUE_ID_TYPES = (NodeImpl, ServiceImpl, PassiveServiceImpl, VolumeImpl, DataImpl)
+
+
 class Configurator:
     def __init__(self, platform: Platform):
         self._platform = platform
         self._refs: Dict[str, Any] = {}
         self._obj_refs: Dict[str, Any] = {}
+        # The IDs of nodes (routers and switches included) and of services
+        self._unique_ids: Dict[str, Any] = {}
         self._connections: List[ConnectionConfig] = []
         self._sessions: List[SessionConfig] = []
         self._nodes: List[NodeConfig] = []
@@ -49,6 +56,8 @@ class Configurator:
         self._data: List[DataConfig] = []
         self._volumes: List[VolumeConfig] = []
         self._mounts: List[MountConfig] = []
+        # The volumes created so far: a shared one by its ref, the others by the node's ID and the ref
+        self._volume_instances: Dict[Any, Volume] = {}
         self._exploits: List[ExploitConfig] = []
         self._authentication_providers: List[AuthenticationProviderConfig] = []
         self._authentication_tokens: List[AuthenticationTokenConfig] = []
@@ -82,7 +91,71 @@ class Configurator:
         return o
 
     def add_object(self, id: str, obj: Any) -> None:
+        # Nodes and services share one set of IDs in a run; the same object may be added again
+        if isinstance(obj, _UNIQUE_ID_TYPES):
+            if self._unique_ids.get(id, obj) is not obj:
+                raise ValueError(f"The ID '{id}' is already used in the run. IDs must be unique in a run.")
+            self._unique_ids[id] = obj
         self._obj_refs[id] = obj
+
+    def has_object(self, id: str) -> bool:
+        return id in self._unique_ids
+
+    def _volume_of(self, volume_cfg: VolumeConfig, node_id: str) -> Volume:
+        """The volume of a node: its own, created when first mounted there, or the shared one."""
+        key = volume_cfg.ref if volume_cfg.shared else (node_id, volume_cfg.ref)
+        if key not in self._volume_instances:
+            id = volume_cfg.id or (volume_cfg.name if volume_cfg.shared else f"{node_id}.{volume_cfg.name}")
+            volume = self._platform.configuration.data.create_volume(id, volume_cfg.persistent)
+            for data in volume_cfg.data:
+                VolumeImpl.cast_from(volume).add(self._create_data(data, id))
+            self._volume_instances[key] = volume
+        return self._volume_instances[key]
+
+    def _create_data(self, data_cfg: DataConfig, owner_id: str) -> Data:
+        """Data of a service or a volume, its own. Without an ID in the configuration, it is derived from the owner."""
+        return create_data_from_config(self._platform, data_cfg, data_cfg.id or f"{owner_id}.{data_cfg.name}")
+
+    def _create_passive_service(self, service: PassiveServiceConfig, node_id: str) -> Service:
+        """Creates a passive service of a node. Without an ID in the configuration, it is derived from the node."""
+        service_id = service.id or f"{node_id}.{service.name}"
+        s = self._platform.configuration.service.create_passive_service(service.name, service.owner, service.version,
+                                                                        service.local, service.access_level, service_id)
+        # This was pre-split managed in _run method of the environment, but as PassiveServiceImpl is now
+        # platform-specific, there is no clear way to set it there.
+        PassiveServiceImpl.cast_from(s.passive_service).set_state(ServiceState.RUNNING)
+
+        # The service's own data
+        for d in service.public_data:
+            self._platform.configuration.service.public_data(s.passive_service).append(
+                self._create_data(d, service_id))
+        for d in service.private_data:
+            self._platform.configuration.service.private_data(s.passive_service).append(
+                self._create_data(d, service_id))
+        for a in service.public_authorizations:
+            self._platform.configuration.service.public_authorizations(s.passive_service).append(self._obj_refs[a.id])
+        for a in service.private_authorizations:
+            self._platform.configuration.service.private_authorizations(s.passive_service).append(self._obj_refs[a.id])
+
+        for p in service.parameters:
+            self._platform.configuration.service.set_service_parameter(s.passive_service, p[0], p[1])
+
+        # A copy, so that services sharing an object in the configuration don't modify each other's properties.
+        self._platform.configuration.service.properties(s.passive_service).update(deepcopy(service.properties))
+
+        for mount in service.mounts:
+            self._platform.configuration.data.mount(self._volume_of(mount.volume, node_id), mount.path, mount.read_only,
+                                                    service=s)
+
+        for prov in service.authentication_providers:
+            self._platform.configuration.service.provides_auth(s, self._obj_refs[
+                prov.id if isinstance(prov, AuthenticationProviderConfig) else prov])
+
+        for scheme in service.access_schemes:
+            self._platform.configuration.service.set_scheme(s.passive_service, self._obj_refs[
+                scheme.id if isinstance(scheme, AccessSchemeConfig) else scheme])
+
+        return s
 
     def _add_traffic_processors(self, node: Node, processors: List[Union[ActiveServiceConfig, FirewallConfig]],
                                 firewall_id: str = "") -> None:
@@ -162,9 +235,9 @@ class Configurator:
         # --------------------------------------------------------------------------------------------------------------
         # Build order:
         # 1) Authorizations, Data and Exploits
-        # 2) Passive Services
+        # 2) (Passive services are created with their nodes)
         # 3) Interfaces
-        # 4) Nodes, routers and switches
+        # 4) Nodes, routers and switches, with their services
         # 5) Connections, then what needs the whole topology (addresses behind switches)
 
         # 1) Authorizations, Data and Exploits
@@ -255,13 +328,7 @@ class Configurator:
 
                 self._platform.configuration.access.register_authentication_token(self._obj_refs[provider_conf.id], token)
 
-        for data in self._data:
-            create_data_from_config(self._platform, data)
-
-        for volume_cfg in self._volumes:
-            volume = self._platform.configuration.data.create_volume(volume_cfg.id, volume_cfg.persistent)
-            for data in volume_cfg.data:
-                VolumeImpl.cast_from(volume).add(self._obj_refs[data.id])
+        # (Data and volumes are created with the services and nodes that use them)
 
         for exploit in self._exploits:
             params = []
@@ -281,45 +348,6 @@ class Configurator:
 
             self._platform.configuration.exploit.add_exploit(e)
 
-        # 2) Passive Services
-        passive_service_obj = {}
-        for service in self._passive_services:
-            s = self._platform.configuration.service.create_passive_service(service.name, service.owner, service.version,
-                                                                       service.local, service.access_level, service.id)
-            # This was pre-split managed in _run method of the environment, but as PassiveServiceImpl is now
-            # platform-specific, there is no clear way to set it there.
-            PassiveServiceImpl.cast_from(s.passive_service).set_state(ServiceState.RUNNING)
-
-            for d in service.public_data:
-                self._platform.configuration.service.public_data(s.passive_service).append(self._obj_refs[d.id])
-            for d in service.private_data:
-                self._platform.configuration.service.private_data(s.passive_service).append(self._obj_refs[d.id])
-            for a in service.public_authorizations:
-                self._platform.configuration.service.public_authorizations(s.passive_service).append(self._obj_refs[a.id])
-            for a in service.private_authorizations:
-                self._platform.configuration.service.private_authorizations(s.passive_service).append(self._obj_refs[a.id])
-
-            for p in service.parameters:
-                self._platform.configuration.service.set_service_parameter(s.passive_service, p[0], p[1])
-
-            # A copy, so that services sharing an object in the configuration don't modify each other's properties.
-            self._platform.configuration.service.properties(s.passive_service).update(deepcopy(service.properties))
-
-            for mount in service.mounts:
-                self._platform.configuration.data.mount(self._obj_refs[mount.volume.id], mount.path, mount.read_only,
-                                                        service=s)
-
-            for prov in service.authentication_providers:
-                self._platform.configuration.service.provides_auth(s,
-                                                              self._obj_refs[prov.id if isinstance(prov,
-                                                                            AuthenticationProviderConfig) else prov])
-
-            for scheme in service.access_schemes:
-                self._platform.configuration.service.set_scheme(s.passive_service, self._obj_refs[
-                    scheme.id if isinstance(scheme, AccessSchemeConfig) else scheme])
-
-            passive_service_obj[service.id] = s
-
         # 3) Interfaces
         for iface in self._interfaces:
             if isinstance(iface, PortConfig):
@@ -335,11 +363,12 @@ class Configurator:
                 self._platform.configuration.node.add_interface(n, obj_i, obj_i.index)
 
             for mount in node.mounts:
-                self._platform.configuration.data.mount(self._obj_refs[mount.volume.id], mount.path, mount.read_only,
-                                                        node=n)
+                self._platform.configuration.data.mount(self._volume_of(mount.volume, node.id), mount.path,
+                                                        mount.read_only, node=n)
 
+            # A passive service configured on several nodes is a service on each of them
             for service in node.passive_services:
-                self._platform.configuration.node.add_service(n, passive_service_obj[service.id])
+                self._platform.configuration.node.add_service(n, self._create_passive_service(service, node.id))
 
             for service_cfg in node.active_services:
                 s = self._platform.configuration.service.create_active_service(service_cfg.type, service_cfg.owner,
@@ -434,10 +463,11 @@ class Configurator:
 
             services = []
             for service in [session_cfg.src_service, session_cfg.dst_service]:
+                # A service of a node is known by its name there
                 if isinstance(service, str) and service in self._refs:
-                    services.append(self._refs[service].id.split(".")[-1])
+                    services.append(self._refs[service].name)
                 elif isinstance(service, PassiveServiceConfig):
-                    services.append(service.id.split(".")[-1])
+                    services.append(service.name)
                 else:
                     services.append(service)
 

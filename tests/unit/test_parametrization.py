@@ -205,15 +205,34 @@ class TestParametrization(unittest.TestCase):
         e = Environment.create()
         e.configure(*self.all_config, parameters=self.parameters)
         e.control.init()
+
+        # The parameters are applied to the environment's copy of the configuration (looked up by ref, despite the
+        # method's name)
+        general = e.configuration.general
+        target = general.get_configuration_by_id(self.target.ref, NodeConfig)
+        node_1 = general.get_configuration_by_id(self.attacker_node_1.ref, NodeConfig)
+        node_2 = general.get_configuration_by_id(self.attacker_node_2.ref, NodeConfig)
         e.control.cleanup(force=True)
         e.control.commit()
 
-        for passive_service in self.target.passive_services:
-            if passive_service.name == 'bash':
-                self.assertEqual(passive_service.version, '1.4.62')
-                self.assertEqual(passive_service.access_level, AccessLevel.LIMITED)
+        [bash] = [service for service in target.passive_services if service.name == 'bash']
+        self.assertEqual(bash.version, '1.4.62')
+        self.assertEqual(bash.access_level, AccessLevel.LIMITED)
 
         # Check that the correct services are assigned to the attacker nodes
-        self.assertIn(self.attacker_service, self.attacker_node_1.active_services)
-        self.assertIn(self.test_firewall, self.attacker_node_1.active_services)
-        self.assertIn(self.test_firewall, self.attacker_node_2.active_services)
+        self.assertEqual({service.ref for service in node_1.active_services},
+                         {"attacker_service_ref", "test_firewall_ref"})
+        self.assertEqual({service.ref for service in node_2.active_services}, {"test_firewall_ref"})
+
+    def test_the_given_configuration_stays_as_it_was(self):
+        e = Environment.create()
+        e.configure(*self.all_config, parameters=self.parameters)
+        e.control.init()
+        e.control.cleanup(force=True)
+        e.control.commit()
+
+        self.assertEqual(self.target.id, "")
+        self.assertIsInstance(self.target.passive_services[0].version, ConfigParameter)
+        self.assertEqual([type(service) for service in self.attacker_node_1.active_services],
+                         [ConfigParameter, ConfigParameter])
+        self.assertEqual(self.test_firewall.id, "")

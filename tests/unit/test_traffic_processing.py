@@ -283,14 +283,14 @@ class PlainProcessor(ActiveService):
 
 
 TEST_SERVICES = [
-    ActiveServiceDescription("test_probe", "Records traffic", Probe),
-    ActiveServiceDescription("test_load_balancer", "A load balancer with one backend", LoadBalancer),
-    ActiveServiceDescription("test_rogue", "Rewrites without declaring it", Rogue),
-    ActiveServiceDescription("test_steerer", "Forwards by a chosen port", Steerer),
-    ActiveServiceDescription("test_hoarder", "Keeps a control after its call", Hoarder),
-    ActiveServiceDescription("test_annotator", "Sets metadata of passing requests", Annotator),
-    ActiveServiceDescription("test_undeclared_annotator", "Sets metadata without declaring it", UndeclaredAnnotator),
-    ActiveServiceDescription("test_plain", "A processor that isn't a TrafficProcessor", PlainProcessor),
+    ActiveServiceDescription("test_probe", "0.7.0", "Records traffic", Probe, frozenset()),
+    ActiveServiceDescription("test_load_balancer", "0.7.0", "A load balancer with one backend", LoadBalancer, frozenset()),
+    ActiveServiceDescription("test_rogue", "0.7.0", "Rewrites without declaring it", Rogue, frozenset()),
+    ActiveServiceDescription("test_steerer", "0.7.0", "Forwards by a chosen port", Steerer, frozenset()),
+    ActiveServiceDescription("test_hoarder", "0.7.0", "Keeps a control after its call", Hoarder, frozenset()),
+    ActiveServiceDescription("test_annotator", "0.7.0", "Sets metadata of passing requests", Annotator, frozenset()),
+    ActiveServiceDescription("test_undeclared_annotator", "0.7.0", "Sets metadata without declaring it", UndeclaredAnnotator, frozenset()),
+    ActiveServiceDescription("test_plain", "0.7.0", "A processor that isn't a TrafficProcessor", PlainProcessor, frozenset()),
 ]
 
 
