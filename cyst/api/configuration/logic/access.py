@@ -6,16 +6,13 @@ from typing import List, Optional, Union, Tuple
 from uuid import uuid4
 
 from netaddr import IPAddress
-from serde import serialize, coerce
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.logic.access import AccessLevel, AuthenticationTokenSecurity, AuthenticationTokenType, \
                                   AuthenticationProviderType
 from cyst.api.utils.duration import Duration, secs
-from cyst.api.utils.serialization import duration_field
 
 
-@serialize(type_check=coerce)
 @dataclass
 class AuthorizationConfig(ConfigItem):
     """ Configuration of a local authorization.
@@ -35,7 +32,6 @@ class AuthorizationConfig(ConfigItem):
     id: str = ""
 
 
-@serialize(type_check=coerce)
 @dataclass
 class FederatedAuthorizationConfig(ConfigItem):
     """ Configuration of a federated authorization.
@@ -76,7 +72,6 @@ class AuthorizationDomainType(IntEnum):
     FEDERATED = 1
 
 
-@serialize(type_check=coerce)
 @dataclass
 class AuthorizationDomainConfig(ConfigItem):
     """ Configuration of an authorization domain.
@@ -97,7 +92,6 @@ class AuthorizationDomainConfig(ConfigItem):
 
 
 @versionchanged(version="0.7.0", reason="The timeout is a Duration.")
-@serialize(type_check=coerce)
 @dataclass
 class AuthenticationProviderConfig(ConfigItem):
     """ Configuration of an authentication provider
@@ -126,13 +120,12 @@ class AuthenticationProviderConfig(ConfigItem):
     token_type: AuthenticationTokenType
     token_security: AuthenticationTokenSecurity
     ip: Optional[IPAddress] = None
-    timeout: Duration = duration_field(default=secs(0))
+    timeout: Duration = field(default_factory=lambda: secs(0))
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__authentication_provider"
     id: str = ""
 
 
-@serialize(type_check=coerce)
 @dataclass
 class AuthenticationTokenConfig(ConfigItem):
     """ Configuration of an authentication token.
@@ -155,7 +148,6 @@ class AuthenticationTokenConfig(ConfigItem):
     id: str = ""
 
 
-@serialize(type_check=coerce)
 @dataclass
 class AccessSchemeConfig(ConfigItem):
     """ Configuration of an access scheme.

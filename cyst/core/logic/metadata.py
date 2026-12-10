@@ -1,9 +1,8 @@
 from copy import deepcopy
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Set, Type, Union
+from typing import Any, Dict, List, Mapping, Optional, Set, Type, Union
 
 from cyst.api.configuration.logic.metadata import MetadataExtensionConfig
 from cyst.api.environment.message import Message, MessageType
-from cyst.api.environment.metadata_provider import MetadataProvider
 from cyst.api.environment.platform_interface import PlatformMetadata
 from cyst.api.logic.metadata import ExtensionInfo, FlowMetadata, Inheritance, Metadata, \
     MetadataExtensionDescription, T, Visibility
@@ -216,11 +215,6 @@ class MetadataImpl(PlatformMetadata):
 
 
 # ----------------------------------------------------------------------------------------------------------------------
-class RegisteredMetadataProvider(NamedTuple):
-    provider: MetadataProvider
-    provides: List[str]
-
-
 class ProviderMetadata(Metadata):
     """
     The view of a message's metadata a metadata provider gets: agent-level reading, setting restricted to the

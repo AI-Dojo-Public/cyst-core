@@ -1,6 +1,6 @@
 """
 The resolution of plugins: which entry points are kept, filtered out by platform, or refused, both without an
-environment (`Environment.resolve_plugins()`) and as an environment is created. A refused plugin stops the creation.
+environment (`EnvironmentPlugins.resolve()`) and as an environment is created. A refused plugin stops the creation.
 
 The tests add fake entry points to the installed ones, so that they don't depend on what else is installed.
 """
@@ -14,9 +14,11 @@ from unittest import mock
 
 from cyst.api.environment.environment import Environment
 from cyst.api.environment.platform_specification import PlatformSpecification, PlatformType
-from cyst.api.environment.plugins import PluginOutcome, PluginReport, PluginResolutionError
+from cyst.api.environment.plugins import PluginOutcome, PluginReport, PluginResolutionError, EnvironmentPlugins, \
+    PluginDescription
 from cyst.api.host.service import ActiveServiceDescription
 from cyst.api.logic.behavioral_model import BehavioralModelDescription
+from cyst.api.environment.errors import ConfigurationError
 
 
 SIMULATED = PlatformSpecification(PlatformType.SIMULATED_TIME, "CYST")
@@ -63,7 +65,7 @@ class PluginTestCase(unittest.TestCase):
 
     def resolve(self, extra: Dict[str, List[FakeEntryPoint]], platform=None) -> PluginReport:
         with self.added(extra):
-            return Environment.resolve_plugins(platform)
+            return EnvironmentPlugins.resolve(platform)
 
     def entry(self, report: PluginReport, group: str, name: str):
         [entry] = [e for e in report.entries[group] if e.entry_point.startswith(f"{name} = ")]
@@ -73,7 +75,7 @@ class PluginTestCase(unittest.TestCase):
 class ResolutionTest(PluginTestCase):
 
     def test_0000_the_installed_plugins_are_kept(self):
-        report = Environment.resolve_plugins()
+        report = EnvironmentPlugins.resolve()
 
         self.assertIsNone(report.platform)
         self.assertEqual(set(report.entries), {"cyst.platforms", "cyst.data_stores", "cyst.metadata_providers",
@@ -100,10 +102,10 @@ class ResolutionTest(PluginTestCase):
 
     def test_0002_a_platform_by_its_provider_must_be_unambiguous(self):
         # CYST exists both in simulated and real time
-        with self.assertRaisesRegex(RuntimeError, "full PlatformSpecification"):
-            Environment.resolve_plugins("CYST")
-        with self.assertRaisesRegex(RuntimeError, "not registered"):
-            Environment.resolve_plugins("nonexistent")
+        with self.assertRaisesRegex(ConfigurationError, "full PlatformSpecification"):
+            EnvironmentPlugins.resolve("CYST")
+        with self.assertRaisesRegex(ConfigurationError, "not registered"):
+            EnvironmentPlugins.resolve("nonexistent")
 
     def test_0003_nothing_is_constructed(self):
         # The fake records' creation functions fail if called
@@ -113,6 +115,17 @@ class ResolutionTest(PluginTestCase):
 
         self.assertEqual(self.entry(report, "cyst.services", "test_service").outcome, PluginOutcome.KEPT)
         self.assertEqual(self.entry(report, "cyst.models", "test_model").outcome, PluginOutcome.KEPT)
+
+    def test_0004_every_record_has_a_key(self):
+        report = EnvironmentPlugins.resolve()
+
+        for group, entries in report.entries.items():
+            for entry in entries:
+                with self.subTest(entry=entry.entry_point):
+                    self.assertIsInstance(entry.description, PluginDescription)
+                    self.assertIsInstance(entry.description.key, str)
+        platforms = {e.description.key for e in report.entries["cyst.platforms"]}
+        self.assertTrue({"CYST:SIMULATED_TIME", "CYST:REAL_TIME"} <= platforms)
 
 
 class RefusalTest(PluginTestCase):
@@ -217,7 +230,7 @@ class EnvironmentTest(PluginTestCase):
     def test_0001_the_environment_reports_its_plugins(self):
         env = Environment.create()
         try:
-            report = env.infrastructure.plugins
+            report = env.plugins.loaded
             self.assertEqual(report.platform, SIMULATED)
             self.assertIn("scripted_actor", [e.description.name for e in report.entries["cyst.services"]
                                              if e.outcome == PluginOutcome.KEPT])

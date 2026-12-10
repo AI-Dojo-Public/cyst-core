@@ -9,6 +9,7 @@ from cyst.api.logic.access import Authorization, AuthenticationToken, Authentica
     AuthenticationTokenType, AuthenticationProvider, AuthenticationTarget, AuthenticationProviderType, AccessScheme
 from cyst.api.logic.data import Data
 from cyst.api.utils.duration import Duration
+from cyst.api.environment.errors import ConfigurationError
 
 from cyst.platform.logic.data import DataImpl
 
@@ -140,7 +141,7 @@ class AuthenticationTokenImpl(AuthenticationToken):
         # The ID is deliberately not a part of the AuthenticationToken interface, because agents hold tokens. Whoever
         # creates a token has to supply it, so that it can be registered under it.
         if not id:
-            raise ValueError("An authentication token must be created with an ID.")
+            raise ConfigurationError("An authentication token must be created with an ID.")
         self._id = id
         self._type = token_type
         self._security = security
@@ -353,7 +354,7 @@ class AuthenticationProviderImpl(AuthenticationProvider):
         self._id = id
 
         if provider_type != AuthenticationProviderType.LOCAL and ip is None:
-            raise RuntimeError("Non-local provider needs ip address")
+            raise ConfigurationError("Non-local provider needs ip address")
         self._set_address(ip)
 
     @property
@@ -442,15 +443,15 @@ class AuthenticationProviderImpl(AuthenticationProvider):
             pass
         else:
             # A provider is the authentication target of its service, e.g., for the next factor of an access scheme.
-            raise RuntimeError(f"Authentication provider '{self._id}' is already used by the service "
-                               f"'{self._target.service}' and can't be used by '{srv_id}' as well. Each service needs "
-                               f"its own provider. A token can be registered with several of them.")
+            raise ConfigurationError(f"Authentication provider '{self._id}' is already used by the service "
+                                     f"'{self._target.service}' and can't be used by '{srv_id}' as well. Each service "
+                                     f"needs its own provider. A token can be registered with several of them.")
 
     def _set_address(self, ip: IPAddress):
         if self._target.address is None:
             self._target.address = ip
         else:
-            raise RuntimeError
+            raise ConfigurationError(f"The authentication provider '{self._id}' already has an address.")
 
     @staticmethod
     def cast_from(other: AuthenticationProvider):

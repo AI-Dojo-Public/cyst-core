@@ -266,10 +266,11 @@ def _send_message(self: _Environment, message: Message, delay: Duration = secs(0
             # extensions they declare. Values set by several writers are combined by the extension's merge function.
             metadata = PlatformMetadata.cast_from(message.metadata)
             for action in action_queue:
-                for namespace, registered in self._metadata_providers.items():
-                    if action.id.startswith(namespace) and self._metadata_extensions.any_enabled(registered.provides):
-                        view = ProviderMetadata(metadata, self._metadata_extensions, namespace, registered.provides)
-                        registered.provider.set_metadata(action, message, view)
+                for namespace, provider in self._live.of("cyst.metadata_providers").items():
+                    provides = self._live.description("cyst.metadata_providers", namespace).provides
+                    if action.id.startswith(namespace) and self._metadata_extensions.any_enabled(provides):
+                        view = ProviderMetadata(metadata, self._metadata_extensions, namespace, provides)
+                        provider.set_metadata(action, message, view)
 
             # --------------------------------------------------------------------------------------------------------------
             # Send it to the platform. From now on, only the platform and traffic processors change the metadata.

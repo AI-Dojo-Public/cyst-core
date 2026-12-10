@@ -25,13 +25,14 @@ from cyst.api.configuration import NodeConfig, ActiveServiceConfig, AccessLevel,
     DeploymentHookRunConfig
 from cyst.api.environment.control import EnvironmentState
 from cyst.api.environment.environment import Environment
-from cyst.api.environment.plugins import PluginOutcome
+from cyst.api.environment.plugins import PluginOutcome, EnvironmentPlugins, CheckablePlugin
 from cyst.api.host.deployment import DeploymentHook, DeploymentHookDescription, DeploymentHookError, \
     DeploymentHookResolutionError, DeploymentHookCleanupError
 from cyst.api.host.service import ActiveService, ActiveServiceDescription, ActiveServiceWrapper
 from cyst.api.network.node import Node
 
 from cyst.core.environment.deployment import Deployments
+from cyst.core.environment.plugins import LivePlugins
 
 
 # Everything the hooks and services do, in order
@@ -40,10 +41,12 @@ TRACE: List[Tuple] = []
 
 class RecordingHook(DeploymentHook):
 
-    def __init__(self, name: str, fail_deploy: bool = False, fail_teardown: bool = False) -> None:
+    def __init__(self, name: str, fail_deploy: bool = False, fail_teardown: bool = False, ready: Any = True) -> None:
         self.name = name
         self.fail_deploy = fail_deploy
         self.fail_teardown = fail_teardown
+        # What check() returns, or an exception it raises
+        self.ready = ready
 
     async def deploy(self, run_id: str, service_id: str, settings: Optional[Dict[str, Any]]) -> None:
         await asyncio.sleep(0)
@@ -52,7 +55,10 @@ class RecordingHook(DeploymentHook):
             raise DeploymentHookError(service_id, "the cluster is gone")
 
     async def check(self) -> bool:
-        return True
+        TRACE.append(("check", self.name))
+        if isinstance(self.ready, BaseException):
+            raise self.ready
+        return self.ready
 
     async def teardown(self, run_id: str, service_id: Optional[str] = None) -> None:
         TRACE.append(("teardown", self.name, run_id, service_id))
@@ -322,7 +328,7 @@ class SelectionTest(unittest.TestCase):
 
     def resolve(self, hooks: List[DeploymentHookDescription], required=CONTAINER, service_type: str = "atk-agent",
                 **run_config) -> Optional[Tuple[str, Any]]:
-        return Deployments(hooks).resolve_spawned("box.a", service_type, required,
+        return Deployments(hooks, LivePlugins()).resolve_spawned("box.a", service_type, required,
                                                   DeploymentHookRunConfig(**run_config))
 
     def test_0000_the_most_specific_hook(self):
@@ -387,18 +393,81 @@ class SelectionTest(unittest.TestCase):
             return RecordingHook("k8s")
         description = DeploymentHookDescription("k8s", "1.0.0", "Counts its instances", create, ["*"],
                                                 ["cyst.container"])
-        deployments = Deployments([description])
+        deployments = Deployments([description], LivePlugins())
         deployments.resolve_spawned("box.a", "atk-agent", CONTAINER, DeploymentHookRunConfig())
         deployments.resolve_spawned("box.b", "atk-agent", CONTAINER, DeploymentHookRunConfig())
 
         self.assertEqual(len(created), 1)
 
 
+class CheckTest(DeploymentTestCase):
+
+    HOOKS = [hook("up", ["test_agent"], ["cyst.container"]),
+             hook("down", ["test_agent"], ["cyst.container"], ready=False),
+             hook("broken", ["test_agent"], ["cyst.container"], ready=ConnectionError("no route to the cluster"))]
+
+    def test_0000_every_hook_is_checked(self):
+        with self.assertLogs("system", "ERROR") as logs:
+            results = self._env.plugins.check("cyst.deployment_hooks")
+
+        self.assertEqual(results, {"cyst.deployment_hooks": {"up": True, "down": False, "broken": False}})
+        self.assertIn("no route to the cluster", "\n".join(logs.output))
+
+    def test_0001_only_checkable_plugins_are_in_the_result(self):
+        # Of the installed plugins, only the hooks implement CheckablePlugin
+        results = self._env.plugins.check()
+
+        self.assertEqual(list(results), ["cyst.deployment_hooks"])
+        self.assertEqual(self._env.plugins.check("cyst.models"), {})
+
+    def test_0002_an_unknown_group_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "not a plugin group"):
+            self._env.plugins.check("cyst.hooks")
+
+    def test_0003_not_during_run_and_not_after_cleanup(self):
+        errors = []
+
+        async def check_during_run(s):
+            try:
+                self._env.plugins.check()
+            except RuntimeError as e:
+                errors.append(str(e))
+
+        # A behavioral model, or anything in the run, can't check
+        self._env.configure(node())
+        self._env.control.init()
+        with mock.patch.object(Agent, "run", check_during_run):
+            box = self._env.configuration.general.get_object_by_id("box", Node)
+            self._env.configuration.service.create_active_service("test_plain", "agent", "plain", box)
+            self._env.control.run()
+        self.assertEqual(len(errors), 1)
+        self.assertIn("during run()", errors[0])
+
+        self._env.control.cleanup()
+        with self.assertRaisesRegex(RuntimeError, "cleaned up"):
+            self._env.plugins.check()
+
+    def test_0004_a_model_is_checked_if_it_implements_the_interface(self):
+        class Model(CheckablePlugin):
+            async def check(self) -> bool:
+                return False
+
+        # Bypassing private guards, like test_run_loop.py does
+        self._env._behavioral_models["test_checked"] = Model()
+
+        self.assertEqual(self._env.plugins.check("cyst.models"), {"cyst.models": {"test_checked": False}})
+
+    def test_0005_the_loaded_plugins(self):
+        hooks = {entry.description.name for entry in self._env.plugins.loaded.entries["cyst.deployment_hooks"]}
+
+        self.assertTrue({"up", "down", "broken"} <= hooks)
+
+
 class LoadingTest(unittest.TestCase):
 
     def report(self, description: DeploymentHookDescription):
         with installed([description]):
-            report = Environment.resolve_plugins()
+            report = EnvironmentPlugins.resolve()
         [entry] = [e for e in report.entries["cyst.deployment_hooks"] if e.description is description]
         return entry
 

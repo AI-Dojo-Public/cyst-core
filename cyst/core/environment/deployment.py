@@ -8,6 +8,8 @@ from cyst.api.configuration.host.deployment import DeploymentHookConfiguration, 
 from cyst.api.host.deployment import DeploymentHook, DeploymentHookDescription, DeploymentHookError, \
     DeploymentHookResolutionError
 
+from cyst.core.environment.plugins import LivePlugins
+
 
 # What resolution decided for a service: the hook's name and the settings for its deploy(), or None for no hook
 Decision = Optional[Tuple[str, Optional[Dict[str, Any]]]]
@@ -19,9 +21,12 @@ class Deployments:
     a service's hook, deploying, and releasing what was deployed.
     """
 
-    def __init__(self, descriptions: Iterable[DeploymentHookDescription]) -> None:
-        self._descriptions: Dict[str, DeploymentHookDescription] = {d.name: d for d in descriptions}
-        self._hooks: Dict[str, DeploymentHook] = {name: d.creation_fn() for name, d in self._descriptions.items()}
+    def __init__(self, descriptions: Iterable[DeploymentHookDescription], live: LivePlugins) -> None:
+        self._descriptions: Dict[str, DeploymentHookDescription] = {d.key: d for d in descriptions}
+        for key, description in self._descriptions.items():
+            live.add("cyst.deployment_hooks", key, description.creation_fn(), description)
+        # The registry's own mapping
+        self._hooks: Dict[str, DeploymentHook] = live.of("cyst.deployment_hooks")
         # The services whose hook is decided (configured ones are decided by configure())
         self.decided: set = set()
         # Successful deploy() calls, in order: the hook's name and the service's ID

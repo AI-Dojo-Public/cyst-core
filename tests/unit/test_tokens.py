@@ -21,6 +21,7 @@ from cyst.api.environment.environment import Environment
 from cyst.api.host.service import Service
 from cyst.api.logic.access import AuthenticationToken, Authorization, AuthenticationTarget
 from cyst.api.network.node import Node
+from cyst.api.environment.errors import ConfigurationError
 
 
 def provider(id: str) -> AuthenticationProviderConfig:
@@ -189,7 +190,7 @@ class ConfigurationErrorTest(unittest.TestCase):
         )
 
         env = Environment.create()
-        with self.assertRaisesRegex(RuntimeError, "unused_auth"):
+        with self.assertRaisesRegex(ConfigurationError, "unused_auth"):
             env.configure(unused, token, node)
             env.control.init()
 

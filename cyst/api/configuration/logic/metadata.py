@@ -1,12 +1,10 @@
 from dataclasses import dataclass, field
 from typing import List
 from uuid import uuid4
-from serde import serialize, coerce
 
 from cyst.api.configuration.configuration import ConfigItem
 
 
-@serialize(type_check=coerce)
 @dataclass
 class MetadataExtensionConfig(ConfigItem):
     """ Configuration of one metadata extension for a run.
@@ -26,7 +24,6 @@ class MetadataExtensionConfig(ConfigItem):
     id: str = ""
 
 
-@serialize(type_check=coerce)
 @dataclass
 class MetadataConfig(ConfigItem):
     """ Configuration of the metadata extensions enabled in a run.

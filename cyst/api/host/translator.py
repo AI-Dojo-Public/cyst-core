@@ -4,10 +4,11 @@ from deprecated.sphinx import versionadded
 from typing import Any, Callable, Dict, Optional
 
 from cyst.api.environment.message import Message
+from cyst.api.environment.plugins import Plugin, PluginDescription
 
 
 @versionadded(version="0.7.0")
-class Translator(ABC):
+class Translator(Plugin, ABC):
     """
     A translator converts a message into an observation, e.g., the representation an agent's model expects. It works in
     one direction only: what an agent sends back is the service's own business.
@@ -31,7 +32,7 @@ class Translator(ABC):
 
 @versionadded(version="0.7.0")
 @dataclass
-class TranslatorDescription:
+class TranslatorDescription(PluginDescription):
     """
     A description of a translator. It is used to register a new translator into the system.
 
@@ -54,3 +55,16 @@ class TranslatorDescription:
     version: str
     description: str
     creation_fn: Callable[[Optional[Dict[str, Any]]], Translator]
+
+    @property
+    @versionadded(version="0.7.0")
+    def key(self) -> str:
+        """
+        The key of the plugin, unique within its plugin group: its name, i.e., the type of the translator. See
+        :class:`cyst.api.environment.plugins.PluginDescription`.
+
+        :return: The key.
+        """
+        return self.name
+
+

@@ -209,9 +209,9 @@ class TestParametrization(unittest.TestCase):
         # The parameters are applied to the environment's copy of the configuration (looked up by ref, despite the
         # method's name)
         general = e.configuration.general
-        target = general.get_configuration_by_id(self.target.ref, NodeConfig)
-        node_1 = general.get_configuration_by_id(self.attacker_node_1.ref, NodeConfig)
-        node_2 = general.get_configuration_by_id(self.attacker_node_2.ref, NodeConfig)
+        target = general.get_configuration_by_ref(self.target.ref, NodeConfig)
+        node_1 = general.get_configuration_by_ref(self.attacker_node_1.ref, NodeConfig)
+        node_2 = general.get_configuration_by_ref(self.attacker_node_2.ref, NodeConfig)
         e.control.cleanup(force=True)
         e.control.commit()
 

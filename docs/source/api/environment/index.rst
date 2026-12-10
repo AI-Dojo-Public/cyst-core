@@ -29,6 +29,12 @@ cyst.api.environment.control
     :members:
     :show-inheritance:
 
+cyst.api.environment.errors
+---------------------------
+.. automodule:: cyst.api.environment.errors
+    :members:
+    :show-inheritance:
+
 cyst.api.environment.external
 -----------------------------
 This module enables accessing of resources outside the CYST environment in a manner that is conformant to the

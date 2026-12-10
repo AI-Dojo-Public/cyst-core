@@ -3,7 +3,6 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import FrozenSet, List, Mapping, Optional
 
-from serde import serde
 
 
 class DataAccess(Enum):
@@ -18,7 +17,6 @@ class DataAccess(Enum):
     WRITE = auto()
 
 
-@serde
 @dataclass(frozen=True)
 class DataTimes:
     """

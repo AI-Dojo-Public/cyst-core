@@ -23,6 +23,7 @@ from cyst.api.environment.environment import Environment
 from cyst.api.host.service import Service
 from cyst.api.logic.access import AuthenticationToken, Authorization
 from cyst.api.network.node import Node
+from cyst.api.environment.errors import ConfigurationError
 
 
 def provider(id: str) -> AuthenticationProviderConfig:
@@ -74,7 +75,7 @@ class ReferenceTestCase(unittest.TestCase):
     def fails(self, *items) -> str:
         """Configures the items, expecting a failure. Returns its message."""
         env = Environment.create()
-        with self.assertRaises(ValueError) as context:
+        with self.assertRaises(ConfigurationError) as context:
             env.configure(*items)
             env.control.init()
         return str(context.exception)

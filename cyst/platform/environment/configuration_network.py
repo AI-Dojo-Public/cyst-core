@@ -7,6 +7,7 @@ from cyst.api.environment.message import Message, MessageType
 from cyst.api.network.elements import Connection
 from cyst.api.network.node import Node
 from cyst.api.network.session import Session, SessionKind
+from cyst.api.environment.errors import ConfigurationError
 
 from cyst.platform.environment.message import MessageImpl
 from cyst.platform.host.service import ServiceImpl
@@ -77,7 +78,7 @@ def _create_session(self: CYSTPlatform, owner: str, waypoints: List[Union[str, N
         session = self._network.create_session(owner, waypoints, src_service, dst_service, parent, reverse, id, kind)
         if src_service or dst_service:
             if not src_service and dst_service:
-                raise RuntimeError("Both or neither services must be specified during session creation.")
+                raise ConfigurationError("Both or neither services must be specified during session creation.")
 
             src_node: Node
             if isinstance(waypoints[0], str):

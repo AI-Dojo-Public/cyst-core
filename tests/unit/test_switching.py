@@ -33,6 +33,7 @@ from cyst.api.environment.message import Message, MessageType, Response, StatusO
 from cyst.api.host.service import ActiveServiceDescription, Service
 from cyst.api.network.traffic import TrafficControl, TrafficPoint, TrafficProcessor
 from cyst.api.utils.duration import Duration, secs
+from cyst.api.environment.errors import ConfigurationError
 
 from cyst.platform.environment.message import MessageImpl
 
@@ -201,7 +202,7 @@ class SwitchTest(unittest.TestCase):
         self.assertEqual(self.seen("r2"), [(TrafficPoint.FORWARDED, E_IP, 63)])
 
     def test_0005_a_route_without_a_gateway_among_routers_fails(self):
-        with self.assertRaisesRegex(RuntimeError, "needs a gateway"):
+        with self.assertRaisesRegex(ConfigurationError, "needs a gateway"):
             environment(gateway=False, third_router=True)
 
     def test_0006_not_on_the_segment_from_a_host(self):
@@ -240,7 +241,7 @@ class SwitchTest(unittest.TestCase):
         switch = SwitchConfig(id="switch")
         env = bare_environment()
 
-        with self.assertRaisesRegex(RuntimeError, "has no address"):
+        with self.assertRaisesRegex(ConfigurationError, "has no address"):
             env.configure(b, switch, ConnectionConfig(b, -1, switch, 0))
 
 
@@ -297,14 +298,14 @@ class SwitchTest(unittest.TestCase):
         node = self._env.configuration.node
         route = node.create_route(IPNetwork("10.0.4.0/24"), 0, 10)
 
-        with self.assertRaisesRegex(RuntimeError, "needs a gateway"):
+        with self.assertRaisesRegex(ConfigurationError, "needs a gateway"):
             node.add_route(self.node("r1"), route)
         self.assertNotIn(route, node.list_routes(self.node("r1")))
 
     def test_0015_a_port_is_not_replaced(self):
         node = self._env.configuration.node
 
-        with self.assertRaisesRegex(RuntimeError, "already has a port 0"):
+        with self.assertRaisesRegex(ConfigurationError, "already has a port 0"):
             node.add_interface(self.node("a"), node.create_interface("10.0.1.30", "255.255.255.0"), 0)
 
 

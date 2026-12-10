@@ -12,6 +12,7 @@ from cyst.api.logic.access import AccessLevel
 from cyst.api.logic.action import Action, ActionDescription
 from cyst.api.logic.exploit import Exploit, ExploitCategory
 from cyst.api.network.node import Node
+from cyst.api.environment.plugins import Plugin, PluginDescription
 
 
 class ActionStore(ABC):
@@ -137,10 +138,10 @@ class ServiceStore(ABC):
         """
         Creates an active service instance.
 
-        :param type: The name of the active service, under which it is registered into the system.
+        :param type: The type of the service: the name its ActiveServiceDescription is registered under.
         :param owner: The identity of user, under whose identity this service should be running.
-        :param name: The name of the service, under which it is present at the node. Currently, it is used instead
-            of ports to route messages. TODO: The name/id system is retarded and has to be changed.
+        :param name: The name of the service on the node, unique there. Messages are addressed to it, together with
+            the node's IP address.
         :param node: The node at which the service should be instantiated.
         :param service_access_level: The level of access the service has on the system.
         :param id: The ID of the service, unique among all objects of the run. If empty, it is derived as
@@ -261,9 +262,7 @@ class Tracking(ABC):
         """
         Tracks an entry. The entry is stored as a copy, together with the platform's current time.
 
-        Entries are serialized only when a data store backend needs it. To be serializable, an entry should be a
-        dataclass decorated with pyserde's `@serde`, with fields of other types than pyserde handles made serializable,
-        e.g., by the helpers in :mod:`cyst.api.utils.serialization`.
+        An entry should be plain data, e.g., a dataclass, so that a data store backend can store it.
 
         :param category: The category of the entry, namespaced like actions, e.g., "fr:evidence".
         :type category: str
@@ -294,7 +293,7 @@ class Tracking(ABC):
 
 
 @versionadded(version="0.6.0")
-class DataStore(ABC):
+class DataStore(Plugin, ABC):
     """
     Data store receives two kinds of information. The first is the record of the run made by the core: actions,
     messages, signals, and statistics. It can be turned off selectively, and it is write-only. The second is tracking by
@@ -371,7 +370,7 @@ class DataStore(ABC):
 @versionadded(version="0.6.0")
 @versionchanged(version="0.7.0", reason="Mandatory version.")
 @dataclass
-class DataStoreDescription:
+class DataStoreDescription(PluginDescription):
     """
     Entry point for an implementation of a data store backend.
 
@@ -393,3 +392,16 @@ class DataStoreDescription:
     version: str
     description: str
     creation_fn: Callable[[str, Dict[str, str]], DataStore]
+
+    @property
+    @versionadded(version="0.7.0")
+    def key(self) -> str:
+        """
+        The key of the plugin, unique within its plugin group: its backend. See
+        :class:`cyst.api.environment.plugins.PluginDescription`.
+
+        :return: The key.
+        """
+        return self.backend
+
+

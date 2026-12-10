@@ -22,6 +22,7 @@ from cyst.api.host.service import Service, ActiveService, PassiveService
 from cyst.api.logic.access import AuthenticationToken
 from cyst.api.network.node import Node
 from cyst.api.utils.counter import Counter
+from cyst.api.environment.errors import ConfigurationError
 
 
 def create_configuration():
@@ -179,16 +180,16 @@ class UniqueIdTest(unittest.TestCase):
                                    id=id)
 
     def test_0000_a_configured_id_used_twice_fails(self):
-        with self.assertRaisesRegex(ValueError, "'target'"):
+        with self.assertRaisesRegex(ConfigurationError, "'target'"):
             self.start(self.node("target"))
 
     def test_0001_kinds_share_the_ids(self):
         # A service can't have the ID of a node
-        with self.assertRaisesRegex(ValueError, "'router'"):
+        with self.assertRaisesRegex(ConfigurationError, "'router'"):
             self.start(self.node("uid_kinds", self.agent("agent", id="router")))
 
     def test_0002_a_name_used_twice_on_a_node_fails(self):
-        with self.assertRaisesRegex(ValueError, "'uid_names.agent'"):
+        with self.assertRaisesRegex(ConfigurationError, "'uid_names.agent'"):
             self.start(self.node("uid_names", self.agent("agent"), self.agent("agent")))
 
     def test_0003_numbered_names_get_unique_ids(self):
@@ -208,7 +209,7 @@ class UniqueIdTest(unittest.TestCase):
     def test_0004_a_node_created_at_runtime_with_a_used_id_fails(self):
         self.start()
 
-        with self.assertRaisesRegex(ValueError, "'target'"):
+        with self.assertRaisesRegex(ConfigurationError, "'target'"):
             self._env.configuration.node.create_node("target")
 
     def test_0005_a_service_created_at_runtime_with_a_used_id_fails(self):
@@ -216,7 +217,7 @@ class UniqueIdTest(unittest.TestCase):
         node = self._env.configuration.general.get_object_by_id("target", Node)
         services = len(self._env.infrastructure.service_store.get_active_services())
 
-        with self.assertRaisesRegex(ValueError, "'attacker_node.attacker'"):
+        with self.assertRaisesRegex(ConfigurationError, "'attacker_node.attacker'"):
             self._env.configuration.service.create_active_service("scripted_actor", "agent", "agent", node,
                                                                   id="attacker_node.attacker")
         # Nothing was constructed
@@ -236,7 +237,7 @@ class UniqueIdTest(unittest.TestCase):
         self.assertRegex(general.get_object_id(second), r"^target\.probe_\d+$")
         self.assertNotEqual(general.get_object_id(first), general.get_object_id(second))
         # An explicit name used twice still clashes
-        with self.assertRaisesRegex(ValueError, "'target.probe'"):
+        with self.assertRaisesRegex(ConfigurationError, "'target.probe'"):
             self._env.configuration.service.create_active_service("scripted_actor", "agent", "probe", node)
 
     def test_0007_the_service_store_derives_ids_too(self):
@@ -248,7 +249,7 @@ class UniqueIdTest(unittest.TestCase):
         service = store.create_active_service("scripted_actor", "agent", "direct", node)
 
         self.assertIs(store.get_active_service("target.direct"), service)
-        with self.assertRaisesRegex(ValueError, "'target.direct'"):
+        with self.assertRaisesRegex(ConfigurationError, "'target.direct'"):
             store.create_active_service("scripted_actor", "agent", "direct", node)
 
     def test_0008_a_shared_service_configuration_is_a_service_per_node(self):
@@ -274,7 +275,7 @@ class UniqueIdTest(unittest.TestCase):
         # An explicit ID can't be shared by the services
         agent = self.agent("shared_agent", id="the_agent")
 
-        with self.assertRaisesRegex(ValueError, "'the_agent'"):
+        with self.assertRaisesRegex(ConfigurationError, "'the_agent'"):
             self.start(self.node("uid_first", agent), self.node("uid_second", agent))
 
 

@@ -1,7 +1,7 @@
 from abc import abstractmethod, ABC
 from asyncio import Task
 from dataclasses import dataclass
-from deprecated.sphinx import versionchanged
+from deprecated.sphinx import versionadded, versionchanged
 from typing import Callable
 
 from cyst.api.configuration.configuration import ConfigItem
@@ -12,9 +12,10 @@ from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.platform_interface import PlatformInterface
 from cyst.api.environment.platform_specification import PlatformSpecification
 from cyst.api.environment.resources import EnvironmentResources
+from cyst.api.environment.plugins import Plugin, PluginDescription
 
 
-class Platform(ABC):
+class Platform(Plugin, ABC):
     """
     Platform interface provides an abstraction layer for different execution environments, e.g., simulation or
     emulation. When creating a new Environment a platform is instantiated and from then it takes care of message
@@ -66,7 +67,7 @@ class Platform(ABC):
         * GeneralConfiguration:
 
           * :func:`get_configuration`, :func:`save_configuration`, :func:`load_configuration`, and
-            :func:`get_configuration_by_id` should be proxied back to the core. :func:`get_object_by_id` must be
+            :func:`get_configuration_by_ref` should be proxied back to the core. :func:`get_object_by_id` must be
             implemented.
 
         :return: An environment configuration interface.
@@ -137,7 +138,7 @@ class Platform(ABC):
 
 @versionchanged(version="0.7.0", reason="Mandatory version.")
 @dataclass
-class PlatformDescription:
+class PlatformDescription(PluginDescription):
     """
     A description of a platform that is loaded as a module to CYST.
 
@@ -158,3 +159,16 @@ class PlatformDescription:
     version: str
     description: str
     creation_fn: Callable[[PlatformInterface, GeneralConfiguration, EnvironmentResources, ActionConfiguration, ExploitConfiguration, PhysicalConfiguration, EnvironmentInfrastructure], Platform]
+
+    @property
+    @versionadded(version="0.7.0")
+    def key(self) -> str:
+        """
+        The key of the plugin, unique within its plugin group: the string form of its specification, e.g.,
+        "CYST:SIMULATED_TIME". See :class:`cyst.api.environment.plugins.PluginDescription`.
+
+        :return: The key.
+        """
+        return str(self.specification)
+
+

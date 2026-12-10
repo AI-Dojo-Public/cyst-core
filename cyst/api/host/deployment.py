@@ -3,9 +3,12 @@ from dataclasses import dataclass
 from deprecated.sphinx import versionadded
 from typing import Any, Callable, Dict, List, Optional
 
+from cyst.api.environment.errors import ConfigurationError
+from cyst.api.environment.plugins import CheckablePlugin, PluginDescription
+
 
 @versionadded(version="0.7.0")
-class DeploymentHook(ABC):
+class DeploymentHook(CheckablePlugin, ABC):
     """
     A deployment hook prepares the infrastructure an active service needs, e.g., starts the container an agent runs
     in, before the service's run() is called, and releases it when the run ends.
@@ -43,7 +46,8 @@ class DeploymentHook(ABC):
     @abstractmethod
     async def check(self) -> bool:
         """
-        Checks whether the infrastructure behind the hook is operational, independently of any service.
+        Checks whether the infrastructure behind the hook is operational, independently of any service. The environment
+        calls it only when asked to, see :meth:`cyst.api.environment.plugins.EnvironmentPlugins.check`.
 
         :return: Whether it is operational. False is a normal result, not an error.
         """
@@ -84,7 +88,7 @@ class DeploymentHook(ABC):
 
 @versionadded(version="0.7.0")
 @dataclass
-class DeploymentHookDescription:
+class DeploymentHookDescription(PluginDescription):
     """
     A description of a deployment hook, through which it is registered into the system, in the
     `cyst.deployment_hooks` entry-point group. All its fields can be read without creating the hook.
@@ -127,6 +131,17 @@ class DeploymentHookDescription:
     capabilities: List[str]
     own_settings: Optional[Dict[str, Any]] = None
 
+    @property
+    @versionadded(version="0.7.0")
+    def key(self) -> str:
+        """
+        The key of the plugin, unique within its plugin group: its name. See
+        :class:`cyst.api.environment.plugins.PluginDescription`.
+
+        :return: The key.
+        """
+        return self.name
+
 
 @versionadded(version="0.7.0")
 class DeploymentHookError(Exception):
@@ -150,7 +165,7 @@ class DeploymentHookError(Exception):
 
 
 @versionadded(version="0.7.0")
-class DeploymentHookResolutionError(Exception):
+class DeploymentHookResolutionError(ConfigurationError):
     """
     Raised by the environment, never by a hook, when it can't decide the deployment hook of a service: the hook a
     configuration names can't be used, the service requires capabilities no hook provides, several hooks are equally

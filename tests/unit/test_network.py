@@ -22,6 +22,7 @@ from cyst.api.network.firewall import FirewallRule, FirewallPolicy
 from cyst.api.network.node import Node
 from cyst.api.network.traffic import NextHop, TrafficPort
 from cyst.api.utils.duration import secs
+from cyst.api.environment.errors import ConfigurationError
 
 from cyst.platform.network.network import Network
 from cyst.platform.network.routing import RoutingProcessor, route_by_table
@@ -939,7 +940,7 @@ class TestSessions(unittest.TestCase):
         island = env.configuration.node.create_node("island")
         env.configuration.network.add_node(island)
 
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(ConfigurationError):
             self.routed_path(env, ["client", "island"])
         env.control.cleanup(force=True)
         env.control.commit()

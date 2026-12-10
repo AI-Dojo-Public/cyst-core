@@ -11,7 +11,7 @@ from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.environment.platform import PlatformSpecification, Platform
 from cyst.api.environment.platform_interface import PlatformInterface
-from cyst.api.environment.plugins import PluginReport
+from cyst.api.environment.plugins import EnvironmentPlugins
 
 
 class Environment(ABC):
@@ -75,6 +75,16 @@ class Environment(ABC):
         :rtype: EnvironmentInfrastructure
         """
 
+    @versionadded(version="0.7.0")
+    @property
+    @abstractmethod
+    def plugins(self) -> EnvironmentPlugins:
+        """
+        This interface tells which plugins the environment uses, and whether what they depend on is ready.
+
+        :return: The plugins interface.
+        """
+
     @property
     @abstractmethod
     def platform(self) -> Platform:
@@ -84,7 +94,7 @@ class Environment(ABC):
         :rtype: Platform
         """
 
-    @versionchanged(version="0.7.0", reason="The given configuration items are not modified.")
+    @versionchanged(version="0.7.0", reason="The given configuration items are not modified. Invalid configuration raises ConfigurationError.")
     @abstractmethod
     def configure(self, *config_item: ConfigItem, parameters: Dict[str, Any] | None = None) -> 'Environment':
         """
@@ -109,8 +119,12 @@ class Environment(ABC):
 
             e = Environment.create().configure(*config, parameters)
 
+        :raises ConfigurationError: If the configuration is invalid, e.g., an ID is used twice, or an item refers to one
+            that doesn't exist (see :class:`cyst.api.environment.errors.ConfigurationError`).
+        :raises DeploymentHookError: If a deployment hook can't prepare the infrastructure of a configured service.
         """
 
+    @versionchanged(version="0.7.0", reason="What can't be created from its input raises ConfigurationError.")
     @classmethod
     def create(cls, platform: Optional[Union[str, PlatformSpecification]] = None, run_id: str = "") -> 'Environment':
         """
@@ -127,23 +141,10 @@ class Environment(ABC):
         :type run_id: str
 
         :return: An environment instance.
+
+        :raises ConfigurationError: If the environment can't be created from what it is given: a plugin is refused
+            (:class:`cyst.api.environment.plugins.PluginResolutionError`), the platform or the data store backend is
+            not installed, or a runtime setting is invalid.
         """
         import cyst.core.environment.environment
         return cyst.core.environment.environment.create_environment(platform, run_id)
-
-    @versionadded(version="0.7.0")
-    @classmethod
-    def resolve_plugins(cls, platform: Optional[Union[str, PlatformSpecification]] = None) -> PluginReport:
-        """
-        Resolves the installed plugins without creating an environment: which would be used for a platform, which would
-        be filtered out, and which are refused. An environment resolves them the same way when it is created, and fails
-        if any is refused. Resolving imports the plugins' modules and constructs nothing.
-
-        :param platform: The platform to resolve the plugins for, as in create(). If None, no behavioral model is
-            filtered out by platform.
-        :type platform: Optional[Union[str, PlatformSpecification]]
-
-        :return: The report of the resolution. It is returned even if some plugins are refused.
-        """
-        import cyst.core.environment.plugins
-        return cyst.core.environment.plugins.resolve_plugins(platform)

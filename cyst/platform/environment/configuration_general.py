@@ -3,6 +3,7 @@ from typing import Type, Any, List, Optional
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.environment.configuration import GeneralConfiguration, ObjectType, ConfigurationObjectType
 from cyst.api.environment.platform import Platform
+from cyst.api.environment.errors import ConfigurationError
 
 from cyst.platform.environment.configurator import Configurator
 
@@ -24,8 +25,9 @@ class GeneralConfigurationImpl(GeneralConfiguration):
     def load_configuration(self, config: str) -> List[ConfigItem]:
         return self._env_general_configuration.load_configuration(config)
 
-    def get_configuration_by_id(self, id: str, configuration_type: Type[ConfigurationObjectType]) -> ConfigurationObjectType:
-        return self._env_general_configuration.get_configuration_by_id(id, configuration_type)
+    def get_configuration_by_ref(self, ref: str,
+                                 configuration_type: Type[ConfigurationObjectType]) -> ConfigurationObjectType:
+        return self._env_general_configuration.get_configuration_by_ref(ref, configuration_type)
 
     # ------------------------------------------------------------------------------------------------------------------
     # Local methods
@@ -44,7 +46,7 @@ class GeneralConfigurationImpl(GeneralConfiguration):
     def ensure_free(self, id: str) -> None:
         """Fails if an object of the run already has the ID: before the object is constructed."""
         if self._configurator.has_object(id):
-            raise ValueError(f"The ID '{id}' is already used in the run. IDs must be unique in a run.")
+            raise ConfigurationError(f"The ID '{id}' is already used in the run. IDs must be unique in a run.")
 
     def has_object(self, id: str) -> bool:
         return self._configurator.has_object(id)

@@ -21,6 +21,7 @@ from cyst.api.host.service import AccessLevel
 from cyst.api.logic.access import AuthenticationTokenSecurity, AuthenticationProviderType
 from cyst.api.logic.data import Data, Volume
 from cyst.api.network.node import Node
+from cyst.api.environment.errors import ConfigurationError
 
 from cyst.platform.network.elements import ConnectionImpl
 from cyst.platform.network.node import NodeImpl
@@ -66,6 +67,8 @@ class Configurator:
 
     def get_object_by_id(self, id: str, object_type: Type[ObjectType]) -> ObjectType:
 
+        if id not in self._obj_refs:
+            raise KeyError(f"No object has the ID '{id}'.")
         o = self._obj_refs[id]
         error = False
 
@@ -83,10 +86,7 @@ class Configurator:
             error = True
 
         if error:
-            raise AttributeError(
-                "Attempting to cast object with id: {} to an incompatible type: {}. Type is {}".format(id,
-                                                                                                       str(object_type),
-                                                                                                       type(o)))
+            raise TypeError(f"The object with the ID '{id}' is a {type(o).__name__}, not a {object_type.__name__}.")
 
         return o
 
@@ -94,7 +94,7 @@ class Configurator:
         # Nodes and services share one set of IDs in a run; the same object may be added again
         if isinstance(obj, _UNIQUE_ID_TYPES):
             if self._unique_ids.get(id, obj) is not obj:
-                raise ValueError(f"The ID '{id}' is already used in the run. IDs must be unique in a run.")
+                raise ConfigurationError(f"The ID '{id}' is already used in the run. IDs must be unique in a run.")
             self._unique_ids[id] = obj
         self._obj_refs[id] = obj
 
@@ -310,7 +310,7 @@ class Configurator:
 
                     self._platform.configuration.access.add_authorization_to_scheme(authorization, scheme_instance)
                 else:
-                    raise RuntimeError("Wrong object type provided instead of (Federated)AuthorizationConfig")
+                    raise ConfigurationError("Wrong object type provided instead of (Federated)AuthorizationConfig")
 
         # Also add separately defined authentication tokens
         # Currently, we only consider local tokens
@@ -321,8 +321,8 @@ class Configurator:
                 # Providers are instantiated only as parts of access schemes.
                 if not provider_conf or provider_conf.id not in self._obj_refs:
                     name = provider_conf.id if provider_conf else provider_ref
-                    raise RuntimeError(f"Authentication token '{token_cfg.id}' refers to the authentication provider "
-                                       f"'{name}', which is not a part of any access scheme.")
+                    raise ConfigurationError(f"Authentication token '{token_cfg.id}' refers to the authentication "
+                                             f"provider '{name}', which is not a part of any access scheme.")
 
                 if not token:
                     token = self._platform.configuration.access.create_authentication_token(type=provider_conf.token_type,
@@ -332,7 +332,8 @@ class Configurator:
                                                                                             id=token_cfg.id)
                 else:
                     if provider_conf.token_type != token.type:
-                        raise RuntimeError(f"Attempting to bind a token of type {token.type} to a authentication provider of type {provider_conf.token_type}.")
+                        raise ConfigurationError(f"Attempting to bind a token of type {token.type} to a authentication "
+                                                 f"provider of type {provider_conf.token_type}.")
 
                 self._platform.configuration.access.register_authentication_token(self._obj_refs[provider_conf.id], token)
 

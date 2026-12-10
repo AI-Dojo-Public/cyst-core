@@ -27,7 +27,7 @@ from cyst.api.environment.control import EnvironmentState
 from cyst.api.environment.environment import Environment
 from cyst.api.environment.message import Message, Request, Signal, ComponentState, Timeout
 from cyst.api.environment.messaging import EnvironmentMessaging
-from cyst.api.environment.plugins import PluginOutcome
+from cyst.api.environment.plugins import PluginOutcome, EnvironmentPlugins
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import ActiveService, ActiveServiceDescription, ActiveServiceWrapper
 from cyst.api.host.translator import Translator, TranslatorDescription
@@ -401,7 +401,7 @@ class TranslatorTest(unittest.TestCase):
 
     def test_0001_a_translator_without_a_version_is_refused(self):
         with installed(TranslatorDescription("frames", "", "Stacks frames", Frames)):
-            report = Environment.resolve_plugins()
+            report = EnvironmentPlugins.resolve()
 
         [entry] = report.entries["cyst.translators"]
         self.assertEqual(entry.outcome, PluginOutcome.REFUSED)

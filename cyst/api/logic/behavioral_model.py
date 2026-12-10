@@ -14,9 +14,10 @@ from cyst.api.logic.action import Action
 from cyst.api.logic.composite_action import CompositeActionManager
 from cyst.api.network.node import Node
 from cyst.api.utils.duration import Duration
+from cyst.api.environment.plugins import Plugin, PluginDescription
 
 
-class BehavioralModel(ABC):
+class BehavioralModel(Plugin, ABC):
 
     @abstractmethod
     async def action_flow(self, message: Request) -> Tuple[Duration, Response]:
@@ -34,7 +35,7 @@ class BehavioralModel(ABC):
 @versionchanged(version="0.6.0", reason="Added platform specification")
 @versionchanged(version="0.7.0", reason="Mandatory version.")
 @dataclass
-class BehavioralModelDescription:
+class BehavioralModelDescription(PluginDescription):
     """
     TODO: Add text
 
@@ -63,3 +64,16 @@ class BehavioralModelDescription:
     description: str
     creation_fn: Callable[[EnvironmentConfiguration, EnvironmentResources, EnvironmentMessaging, EnvironmentInfrastructure, CompositeActionManager], BehavioralModel]
     platform: Union[PlatformSpecification, List[PlatformSpecification]] = PlatformSpecification(PlatformType.SIMULATED_TIME, "CYST")
+
+    @property
+    @versionadded(version="0.7.0")
+    def key(self) -> str:
+        """
+        The key of the plugin, unique within its plugin group: its namespace. Models for different platforms can
+        share it. See :class:`cyst.api.environment.plugins.PluginDescription`.
+
+        :return: The key.
+        """
+        return self.namespace
+
+
