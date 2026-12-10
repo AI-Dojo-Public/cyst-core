@@ -328,7 +328,11 @@ class Configurator:
 
                 self._platform.configuration.access.register_authentication_token(self._obj_refs[provider_conf.id], token)
 
-        # (Data and volumes are created with the services and nodes that use them)
+        # Data and volumes are created with the services and nodes that use them, except a shared volume: it exists even
+        # if nothing mounts it yet
+        for volume_cfg in self._volumes:
+            if volume_cfg.shared:
+                self._volume_of(volume_cfg, "")
 
         for exploit in self._exploits:
             params = []

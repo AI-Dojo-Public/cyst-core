@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from deprecated.sphinx import versionchanged
 from flags import Flags
 from typing import Optional, Dict, Any, List, Union, Tuple
 from uuid import uuid4
@@ -6,6 +7,7 @@ from uuid import uuid4
 from serde import serialize, coerce
 
 from cyst.api.configuration.configuration import ConfigItem
+from cyst.api.configuration.host.deployment import DeploymentHookConfiguration
 from cyst.api.configuration.logic.access import AuthorizationConfig, AccessSchemeConfig, AuthenticationProviderConfig, AuthenticationTokenConfig
 from cyst.api.configuration.logic.data import DataConfig, MountConfig
 
@@ -27,6 +29,7 @@ class ServiceParameter(Flags):
     SESSION_ACCESS_LEVEL = ()
 
 
+@versionchanged(version="0.7.0", reason="Added the deployment hook.")
 @serialize(type_check=coerce)
 @dataclass
 class ActiveServiceConfig(ConfigItem):
@@ -55,12 +58,19 @@ class ActiveServiceConfig(ConfigItem):
         consult service documentation.
     :type configuration: Optional[Dict[str, Any]]
 
+    :param deployment_hook: The deployment hook that prepares the service's infrastructure before its run() is
+        called, inline or by its ref. It must cover the service's type and provide every capability the service
+        requires. None if the service requires no capability; otherwise None is an error, and so is a hook for a
+        service that requires none. Configuring it fails if the hook can't prepare the infrastructure.
+    :type deployment_hook: Optional[Union[str, DeploymentHookConfiguration]]
+
     """
     type: str
     name: str
     owner: str
     access_level: AccessLevel
     configuration: Optional[Dict[str, Any]] = None
+    deployment_hook: Optional[Union[str, DeploymentHookConfiguration]] = None
     id: str = ""
     ref: str = field(default_factory=lambda: str(uuid4()))
 

@@ -1,5 +1,6 @@
 from cyst.api.configuration.configuration import ConfigItem, ConfigParameter, ConfigParameterSingle, ConfigParameterGroup, ConfigParameterValueType, ConfigParameterGroupType, ConfigParameterGroupEntry, ConfigParametrization
 from cyst.api.configuration.host.service import ActiveServiceConfig, PassiveServiceConfig, ServiceParameter
+from cyst.api.configuration.host.deployment import DeploymentHookConfiguration, DeploymentHookRunConfig
 from cyst.api.configuration.logic.access import AccessLevel, AuthorizationConfig, AccessSchemeConfig, AuthenticationProviderConfig, AuthorizationDomainConfig, AuthorizationDomainType, FederatedAuthorizationConfig, \
     AuthenticationTokenConfig, AuthenticationProviderType, AuthenticationTokenType, AuthenticationTokenSecurity
 from cyst.api.configuration.logic.data import DataConfig, VolumeConfig, MountConfig
@@ -21,4 +22,5 @@ __all__ = ["ActiveServiceConfig", "PassiveServiceConfig", "AccessLevel", "Author
            "FederatedAuthorizationConfig", "RouteConfig", "ConfigItem", "ConfigParameter", "ConfigParametrization", "ConfigParameterGroupEntry",
            "ConfigParameterGroupType", "ConfigParameterSingle", "ConfigParameterGroup", "ConfigParameterValueType", "SessionConfig",
            "AuthenticationTokenConfig", "AuthenticationProviderType", "AuthenticationTokenType", "AuthenticationTokenSecurity",
-           "MetadataConfig", "MetadataExtensionConfig", "VolumeConfig", "MountConfig", "SwitchConfig"]
+           "MetadataConfig", "MetadataExtensionConfig", "VolumeConfig", "MountConfig", "SwitchConfig",
+           "DeploymentHookConfiguration", "DeploymentHookRunConfig"]

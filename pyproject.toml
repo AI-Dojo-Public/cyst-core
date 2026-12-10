@@ -48,7 +48,7 @@ packages = [
     cachetools = ">=5.3.2"
     # 0.29.0 and newer reject IPAddress and ServiceParameter (py-flags) fields in the configuration classes
     pyserde = ">=0.12.5,<0.29"
-    importlib_metadata = ">=6.8.0"
+    jsonschema = ">=4.18"
     jsonpickle = ">=3.0.2"
     deprecated = "^1.2.18"
     sqlalchemy = "^2.0.41"

@@ -247,10 +247,11 @@ def _cleanup(self: _Environment, force: bool) -> Tuple[bool, EnvironmentState, A
             if not force:
                 return _refused(self)
             # A forced cleanup cancels the run first, without the end signal. A run() in progress gets a stop like any
-            # other: it ends at the next step, keeping this outcome.
+            # other: it ends at the next step, keeping this outcome. The outcome is set before the stop is requested,
+            # because the run() may end and report its state before this thread continues.
             self._forced = True
-            self.request_stop(Stop(StopKind.CANCEL, "Forced cleanup."))
             self._state = EnvironmentState.CANCELLED
+            self.request_stop(Stop(StopKind.CANCEL, "Forced cleanup."))
             if not in_run:
                 self._ended = True
                 _cancel_pending(self)
@@ -285,7 +286,8 @@ def _release(self: _Environment, loop_in_use: bool = False) -> None:
 
 
 async def _release_resources(self: _Environment) -> None:
-    """What the run acquired outside the environment. Nothing yet: deployment hooks' teardown and shutdown go here."""
+    """What the run acquired outside the environment: what deployment hooks deployed, then the hooks themselves."""
+    await self._deployments.release(self._runtime_configuration.run_id)
 
 
 def _commit(self: _Environment) -> None:
