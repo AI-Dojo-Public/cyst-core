@@ -34,6 +34,7 @@ class SdnTest(unittest.TestCase):
         self.settle()
 
     def tearDown(self) -> None:
+        self._env.control.cleanup(force=True)
         self._env.control.commit()
 
     def active(self, id: str):

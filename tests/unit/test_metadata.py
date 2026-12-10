@@ -206,8 +206,8 @@ class EnvironmentTestCase(unittest.TestCase):
         self._echo = self._env.resources.action_store.get("cyst:test:echo_success")
 
     def tearDown(self) -> None:
+        self._env.control.cleanup(force=True)
         self._env.control.commit()
-        self._env.cleanup()
 
     def new_request_metadata(self) -> Metadata:
         return self._env.messaging.create_request(TARGET_IP, "lighttpd", self._echo).metadata
@@ -763,8 +763,8 @@ class ExtensionLoadingTestCase(unittest.TestCase):
 
     def tearDown(self) -> None:
         if self._env:
+            self._env.control.cleanup(force=True)
             self._env.control.commit()
-            self._env.cleanup()
 
     @staticmethod
     def entry_points_with(extensions: List[FakeEntryPoint], keep_installed: bool):
@@ -1077,8 +1077,10 @@ class MetadataProviderLoadingTest(unittest.TestCase):
         self.assertEqual(len(provider.calls), 1)
         self.assertEqual(md.get(ObservedNote), ObservedNote("from entry point"))
 
+        env.control.cleanup(force=True)
+
+        env.control.cleanup(force=True)
         env.control.commit()
-        env.cleanup()
 
 
 if __name__ == '__main__':

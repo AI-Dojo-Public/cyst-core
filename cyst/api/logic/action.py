@@ -111,6 +111,7 @@ class ActionParameterDomain(Sequence):
         """
 
 
+@versionchanged(version="0.7.0", reason="The value of a DURATION parameter is a Duration.")
 class ActionParameterType(Enum):
     """
     Specifies a type of action parameters.

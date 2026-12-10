@@ -117,11 +117,11 @@ class Environment(ABC):
         :type platform: Optional[Union[str, PlatformSpecification]
 
         :param run_id: The unique id of the current run. If a non-unique id is selected, it may produce unwanted
-            results when saving the data to a data store.
+            results when saving the data to a data store. A non-empty value takes precedence over the run ID given on
+            the command line or in the CYST_RUN_ID environment variable. Without any, an ID is generated.
         :type run_id: str
-
 
         :return: An environment instance.
         """
         import cyst.core.environment.environment
-        return cyst.core.environment.environment.create_environment(platform)
+        return cyst.core.environment.environment.create_environment(platform, run_id)

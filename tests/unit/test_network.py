@@ -77,6 +77,7 @@ class TestInterface(unittest.TestCase):
 
         self.assertEqual(i5.gateway, IPAddress("10.0.1.1"), "Gateway recomputed")
 
+        env.control.cleanup(force=True)
         env.control.commit()
 
     def test_0001_Port(self):
@@ -90,6 +91,7 @@ class TestInterface(unittest.TestCase):
 
         self.assertIsNotNone(port, "Port created through configuration interface")
 
+        env.control.cleanup(force=True)
         env.control.commit()
 
 
@@ -180,6 +182,7 @@ class TestSessions(unittest.TestCase):
         with self.assertRaises(StopIteration):
             next(it)
 
+        env.control.cleanup(force=True)
         env.control.commit()
 
     def test_0001_multiple_sessions(self):
@@ -262,6 +265,7 @@ class TestSessions(unittest.TestCase):
         with self.assertRaises(StopIteration):
             next(it2)
 
+        env.control.cleanup(force=True)
         env.control.commit()
 
     def test_0002_message_traversal(self):
@@ -658,6 +662,7 @@ class TestSessions(unittest.TestCase):
         response = attacker.get_last_response()
         self.assertEqual([item[0] for item in response.content], ["ssh", "bash"])
 
+        env.control.cleanup(force=True)
         env.control.commit()
 
     def test_0003_active_service_opened_sessions(self):
@@ -795,6 +800,7 @@ class TestSessions(unittest.TestCase):
         response = actor1.get_last_response()
         self.assertTrue(response.status == Status(StatusOrigin.SERVICE, StatusValue.SUCCESS), f"Selected session could not be used to connect the passive service. Reason: {str(response)}")
 
+        env.control.cleanup(force=True)
         env.control.commit()
 
     def test_0004_test_session_configuration(self):
@@ -903,6 +909,7 @@ class TestSessions(unittest.TestCase):
         # TODO: So far, we are considering only the happy path
         self.assertTrue(response.status == Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
 
+        env.control.cleanup(force=True)
         env.control.commit()
 
     # Sessions constructed by routing: the path between consecutive waypoints is their link, or the hops the nodes'
@@ -916,6 +923,7 @@ class TestSessions(unittest.TestCase):
     def test_0005_through_the_routers_by_their_routing(self):
         env = routing_environment()
         self.assertEqual(self.routed_path(env, ["client", "target"]), ["client", "r1", "r2", "target"])
+        env.control.cleanup(force=True)
         env.control.commit()
 
     def test_0006_through_a_host_waypoint(self):
@@ -923,6 +931,7 @@ class TestSessions(unittest.TestCase):
         env = routing_environment()
         self.assertEqual(self.routed_path(env, ["client", "other", "target"]),
                          ["client", "r1", "other", "r1", "r2", "target"])
+        env.control.cleanup(force=True)
         env.control.commit()
 
     def test_0007_to_a_node_nothing_routes_to(self):
@@ -932,6 +941,7 @@ class TestSessions(unittest.TestCase):
 
         with self.assertRaises(RuntimeError):
             self.routed_path(env, ["client", "island"])
+        env.control.cleanup(force=True)
         env.control.commit()
 
 
@@ -1094,6 +1104,7 @@ class TestNextHop(unittest.TestCase):
         self._network: Network = self._env._platform._network
 
     def tearDown(self) -> None:
+        self._env.control.cleanup(force=True)
         self._env.control.commit()
 
     def next_hop(self, node: str, dst: IPAddress):
@@ -1184,6 +1195,7 @@ class TestPortIndexes(unittest.TestCase):
         self._router = self._network.get_node_by_id("router")
 
     def tearDown(self) -> None:
+        self._env.control.cleanup(force=True)
         self._env.control.commit()
 
     def test_0000_ports_by_their_index(self):

@@ -16,14 +16,14 @@ class StopKind(Enum):
     Possible values:
         :PAUSE: A pause was requested; the run can be resumed.
         :FINISH: Nothing is left to do.
-        :LIMIT: An execution limit was reached.
-        :TERMINATE: Termination was requested.
-        :FAULT: An exception in the run's own execution.
+        :LIMIT: An execution limit was exceeded.
+        :CANCEL: A cancellation was requested.
+        :FAULT: An exception in the run's own execution, or an OS signal caught by the environment's own handler.
     """
     PAUSE = auto()
     FINISH = auto()
     LIMIT = auto()
-    TERMINATE = auto()
+    CANCEL = auto()
     FAULT = auto()
 
 
@@ -32,10 +32,19 @@ class Stop:
     kind: StopKind
     reason: str = ""
     exception: Optional[BaseException] = None
+    limit: Optional[str] = None
 
     @property
     def terminal(self) -> bool:
         return self.kind != StopKind.PAUSE
+
+
+class SignalReceived(Exception):
+    """An OS signal caught by the environment's own handler, which ends the run as TERMINATED."""
+
+    def __init__(self, signum: int) -> None:
+        super().__init__(f"Received the signal {signum}.")
+        self.signum = signum
 
 
 class Tasks:
@@ -64,6 +73,7 @@ class Tasks:
         self._owned: weakref.WeakSet[asyncio.Future] = weakref.WeakSet()
         # Tasks that finished with an exception, and whether that was before the run's terminal stop
         self._failed: List[Tuple[asyncio.Task, bool]] = []
+        # Set when a terminal stop is recorded: a task failing from then on failed after the stop
         self.stopped = False
         # Activity is counted, so that a waiter can tell whether anything happened since it last looked, even if it
         # happened before it started waiting.
@@ -187,6 +197,13 @@ class Tasks:
             if not self.in_progress(tasks):
                 return
             await self.wait_for_activity(since)
+
+    def failed_before_stop(self, task: asyncio.Future) -> Optional[bool]:
+        """Whether the task failed before the run's terminal stop, if it is a failed task not swept yet."""
+        for failed, before_stop in self._failed:
+            if failed is task:
+                return before_stop
+        return None
 
     # The sweep
     def sweep(self) -> Tuple[List[BaseException], List[BaseException]]:

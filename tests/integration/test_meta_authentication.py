@@ -219,6 +219,7 @@ class TestMetaAuth(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
+        cls._env.control.cleanup(force=True)
         cls._env.control.commit()
 
     def test_000_no_token_provided(self):
@@ -234,7 +235,7 @@ class TestMetaAuth(unittest.TestCase):
             auth=None
         )
 
-        result, state = self._env.control.run()
+        result, state, _ = self._env.control.run()
         message = self._attacker.get_last_response()
 
         self.assertEqual((True, EnvironmentState.PAUSED), (result, state), "Task run failed.")
@@ -256,7 +257,7 @@ class TestMetaAuth(unittest.TestCase):
             action
         )
 
-        result, state = self._env.control.run()
+        result, state, _ = self._env.control.run()
         message = self._attacker.get_last_response()
 
         self.assertEqual((True, EnvironmentState.PAUSED), (result, state), "Task run failed.")
@@ -287,7 +288,7 @@ class TestMetaAuth(unittest.TestCase):
             action,
         )
 
-        result, state = self._env.control.run()
+        result, state, _ = self._env.control.run()
         message = self._attacker.get_last_response()
 
         self.assertEqual((True, EnvironmentState.PAUSED), (result, state), "Task run failed.")
@@ -311,7 +312,7 @@ class TestMetaAuth(unittest.TestCase):
             action,
         )
 
-        result, state = self._env.control.run()
+        result, state, _ = self._env.control.run()
         message = self._attacker.get_last_response()
 
         self.assertEqual((True, EnvironmentState.PAUSED), (result, state), "Task run failed.")
@@ -335,7 +336,7 @@ class TestMetaAuth(unittest.TestCase):
             action,
         )
 
-        result, state = self._env.control.run()
+        result, state, _ = self._env.control.run()
         message = self._attacker.get_last_response()
 
         self.assertEqual((True, EnvironmentState.PAUSED), (result, state), "Task run failed.")
@@ -369,7 +370,7 @@ class TestMetaAuth(unittest.TestCase):
 
         )
 
-        result, state = self._env.control.run()
+        result, state, _ = self._env.control.run()
         message = self._attacker.get_last_response()
 
         self.assertEqual((True, EnvironmentState.PAUSED), (result, state), "Task run failed.")
@@ -394,7 +395,7 @@ class TestMetaAuth(unittest.TestCase):
             auth=self._ssh_token
         )
 
-        result, state = self._env.control.run()
+        result, state, _ = self._env.control.run()
         message = self._attacker.get_last_response()
 
         self.assertEqual((True, EnvironmentState.PAUSED), (result, state), "Task run failed.")
@@ -417,7 +418,7 @@ class TestMetaAuth(unittest.TestCase):
             auth=self._custom_token
         )
 
-        result, state = self._env.control.run()
+        result, state, _ = self._env.control.run()
         message = self._attacker.get_last_response()
 
         self.assertEqual((True, EnvironmentState.PAUSED), (result, state), "Task run failed.")
@@ -451,7 +452,7 @@ class TestMetaAuth(unittest.TestCase):
 
         )
 
-        result, state = self._env.control.run()
+        result, state, _ = self._env.control.run()
         message = self._attacker.get_last_response()
 
         self.assertEqual((True, EnvironmentState.PAUSED), (result, state), "Task run failed.")

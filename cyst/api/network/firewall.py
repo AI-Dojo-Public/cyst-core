@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from deprecated.sphinx import versionchanged
 from enum import Enum
 from typing import List, Optional, Tuple
 from netaddr import IPAddress, IPNetwork
@@ -40,6 +41,7 @@ class FirewallRule:
     policy: FirewallPolicy
 
 
+@versionchanged(version="0.7.0", reason="The chains follow where the traffic is relative to the firewall's node.")
 class FirewallChainType(Enum):
     """
     A firewall chain represents a set of rules that are applied to a network traffic. The type depends on the direction
@@ -56,6 +58,7 @@ class FirewallChainType(Enum):
     FORWARD = 2
 
 
+@versionchanged(version="0.7.0", reason="A firewall is a traffic processor. Removed add_local_ip and remove_local_ip.")
 class Firewall(ABC):
     """
     Firewall is represented as a collection of chains, with a default policy that is applied, unless specified
@@ -68,8 +71,8 @@ class Firewall(ABC):
 
     The firewall is stateful: responses aren't evaluated, as the response to a request that was let through is always
     let back. Neither are messages travelling in a session, which is established regardless of firewalls on its way.
-    Until switches are modelled, a request passing a router between two hosts of one network doesn't meet the FORWARD
-    chain: the router switches it.
+    A request passing a router between two hosts of one network doesn't meet the FORWARD chain: the router
+    switches it.
     """
     @abstractmethod
     def list_rules(self, chain: Optional[FirewallChainType] = None) -> List[Tuple[FirewallChainType, FirewallPolicy,
@@ -130,6 +133,7 @@ class Firewall(ABC):
         :return: The default policy.
         """
 
+    @versionchanged(version="0.7.0", reason="Added the chain parameter, and it returns only whether the traffic passes.")
     @abstractmethod
     def evaluate(self, chain: FirewallChainType, src_ip: IPAddress, dst_ip: IPAddress,
                  dst_service: str) -> bool:

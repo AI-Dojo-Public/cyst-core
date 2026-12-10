@@ -78,6 +78,7 @@ class ActiveService(ABC):
         Starts the service. This function si automatically called by the environment at the initialization.
         """
 
+    @versionchanged(version="0.7.0", reason="Returns None.")
     @abstractmethod
     async def process_message(self, message: Message) -> None:
         """

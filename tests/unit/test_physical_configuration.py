@@ -87,6 +87,7 @@ class TestPhysicalConfigurationImpl(unittest.TestCase):
         self.config.create_physical_location(self.location_2_id)
 
     def tearDown(self) -> None:
+        self.env.control.cleanup(force=True)
         self.env.control.commit()
 
     def test_0000_create_physical_location_creates_location_with_assets_and_access(self) -> None:
@@ -422,6 +423,7 @@ class TestPhysicalConfiguration(unittest.TestCase):
         self.env.control.init()
 
     def tearDown(self) -> None:
+        self.env.control.cleanup(force=True)
         self.env.control.commit()
 
     def test_0001_physical_configuration_was_set_up_correctly(self) -> None:

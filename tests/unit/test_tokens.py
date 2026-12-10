@@ -93,8 +93,8 @@ class TokenTestCase(unittest.TestCase):
         self.server = self.general.get_object_by_id("server", Node)
 
     def tearDown(self) -> None:
+        self._env.control.cleanup(force=True)
         self._env.control.commit()
-        self._env.cleanup()
 
     def token(self, id: str) -> AuthenticationToken:
         return self.general.get_object_by_id(id, AuthenticationToken)

@@ -205,6 +205,7 @@ class TestParametrization(unittest.TestCase):
         e = Environment.create()
         e.configure(*self.all_config, parameters=self.parameters)
         e.control.init()
+        e.control.cleanup(force=True)
         e.control.commit()
 
         for passive_service in self.target.passive_services:

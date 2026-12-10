@@ -1,19 +1,16 @@
 from __future__ import annotations
 
-import asyncio
-import sys
-
-from heapq import heappush
 from netaddr import IPAddress
-from typing import TYPE_CHECKING, Optional, Any, Union, Dict, List
+from typing import TYPE_CHECKING, Optional, Any, Union, Dict, List, Tuple
 
 from cyst.core.environment.action_records import action_from_request
 from cyst.api.environment.message import Request, Response, Status, Message, MessageType, StatusValue, StatusOrigin, \
-    ComponentState, Signal
+    StatusDetail, ComponentState, Signal
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.platform_interface import PlatformMetadata
 from cyst.api.logic.access import Authorization, AuthenticationTarget, AuthenticationToken
 from cyst.api.logic.action import Action, ActionType
+from cyst.api.host.service import Service
 from cyst.api.network.node import Node
 from cyst.api.network.session import Session, SessionKind
 from cyst.api.utils.duration import Duration, secs
@@ -125,6 +122,82 @@ def extract_metadata_action(action: Action, action_list: List[Action]):
             extract_metadata_action(c, action_list)
 
 
+def _admit_action(self: _Environment, request: Message) -> bool:
+    """
+    Counts a top-level action towards the action limits. A request that would exceed a limit is refused: exactly as
+    many actions as a limit allows take effect.
+
+    :return: Whether the request may be sent.
+    """
+    rc = self._runtime_configuration
+    actor = request.platform_specific["caller_id"]
+
+    # An actor that exceeded its own limit, while the run goes on, gets its requests refused
+    if actor in self._actors_out:
+        _refuse_for_actor(self, request, actor)
+        return False
+
+    count = self._action_counts.get(actor, 0)
+    if 0 < rc.max_action_count_per_actor <= count:
+        if rc.per_actor_limit_exceeded_ends_run:
+            self._record_stop(Stop(StopKind.LIMIT, f"The actor '{actor}' exceeded its limit of "
+                                                   f"{rc.max_action_count_per_actor} actions.",
+                                   limit="max_action_count_per_actor"))
+        else:
+            # Only if the limit was lowered after the actor reached it; otherwise, the actor is out already.
+            _actor_out(self, actor, "max_action_count_per_actor")
+            _refuse_for_actor(self, request, actor)
+        return False
+
+    if 0 < rc.max_action_count <= self._action_total:
+        self._record_stop(Stop(StopKind.LIMIT, f"The actors exceeded their limit of {rc.max_action_count} actions.",
+                               limit="max_action_count"))
+        return False
+
+    count += 1
+    self._action_counts[actor] = count
+    self._action_total += 1
+
+    # An actor that reached its limit, while the run goes on, is told so at once
+    if count == rc.max_action_count_per_actor and not rc.per_actor_limit_exceeded_ends_run:
+        _actor_out(self, actor, "max_action_count_per_actor")
+    return True
+
+
+def _actor_service(self: _Environment, actor: str) -> Tuple[Optional[Service], Optional[Node]]:
+    node_id, service_name = actor.split(".", 1)
+    node = self._general_configuration.get_object_by_id(node_id, Node)
+    return node.services.get(service_name), node
+
+
+def _actor_out(self: _Environment, actor: str, limit: str) -> None:
+    """The actor exceeded its own limit, while the run goes on: it gets a signal, and its later requests are refused."""
+    if actor in self._actors_out:
+        return
+    self._actors_out.add(actor)
+    signal = self.messaging.create_signal(signal_origin="__environment", state=ComponentState.LIMIT_EXCEEDED,
+                                          effect_origin=actor,
+                                          effect_description=f"The actor reached its limit {limit}.",
+                                          effect_parameters={"limit": limit})
+    self._data_store.add_signal(signal)
+    service, node = _actor_service(self, actor)
+    if service:
+        self.execute_task(signal, service, node)
+
+
+def _refuse_for_actor(self: _Environment, request: Message, actor: str) -> None:
+    """A request of an actor that exceeded its own limit fails, without being sent."""
+    response = self.messaging.create_response(request.cast_to(Request),
+                                              Status(StatusOrigin.SYSTEM, StatusValue.FAILURE,
+                                                     StatusDetail.ACTION_LIMIT_EXCEEDED),
+                                              "The actor exceeded its limit on actions.", session=request.session)
+    response.platform_specific["caller_id"] = actor
+    self._active_actions[request.id] = action_from_request(request)
+    service, node = _actor_service(self, actor)
+    if service:
+        self.execute_task(response, service, node)
+
+
 def _send_message(self: _Environment, message: Message, delay: Duration = secs(0)) -> None:
     # A request carries its sender: stamped by the sending service's messaging (ServiceMessaging), or taken over from
     # the request it was created from.
@@ -148,15 +221,11 @@ def _send_message(self: _Environment, message: Message, delay: Duration = secs(0
             # Request are sent to composite action manager to process
             # Responses are processed outside the messaging interface and within the main loop
             if message.type == MessageType.REQUEST:
+                # Top-level composite actions count towards the action limits
+                if not _admit_action(self, message):
+                    return
                 self._cam.execute_request(message, delay)
-                # Top-level composite actions counts towards the action limit
                 caller_id = message.platform_specific["caller_id"]
-                action_count = self._action_counts.get(caller_id, 0) + 1
-                self._action_counts[caller_id] = action_count
-
-                if action_count > self._highest_action_count:
-                    self._highest_action_count = action_count
-                    self._highest_action_actor = caller_id
 
                 action_record = action_from_request(message)
                 # Composite messages do not have an assigned IP, because they are (in theory) executed locally. So, we
@@ -174,16 +243,10 @@ def _send_message(self: _Environment, message: Message, delay: Duration = secs(0
         # ------------------------------------------------------------------------------------------------------------------
         # Direct actions
         elif action_type == ActionType.DIRECT:
-            # Only non-composite-related messages count towards the action limit
+            # Only non-composite-related messages count towards the action limits
             if message.type == MessageType.REQUEST and not self._cam.is_composite(message.id):
-                caller_id = message.platform_specific["caller_id"]
-                action_count = self._action_counts.get(caller_id, 0) + 1
-                self._action_counts[caller_id] = action_count
-
-                if action_count > self._highest_action_count:
-                    self._highest_action_count = action_count
-                    self._highest_action_actor = caller_id
-
+                if not _admit_action(self, message):
+                    return
                 self._active_actions[message.id] = action_from_request(message)
 
             # --------------------------------------------------------------------------------------------------------------

@@ -31,6 +31,7 @@ class Clock(ABC):
         :return: Current time as a datetime structure.
         """
 
+    @versionchanged(version="0.7.0", reason="The delay is a Duration, and the callback returns None.")
     @versionchanged(version="0.6.0", reason="Changed delay type to float and added support for generic callbacks.")
     @abstractmethod
     def timeout(self, callback: Union[ActiveService, Callable[[Message], None]], delay: Duration,

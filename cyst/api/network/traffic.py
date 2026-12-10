@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from deprecated.sphinx import versionadded, versionchanged
 from enum import Enum, auto
 from typing import Any, ClassVar, FrozenSet, List, Optional, Tuple, Type, Union
 
@@ -25,6 +26,7 @@ class TrafficPoint(Enum):
     FORWARDED = auto()
 
 
+@versionchanged(version="0.7.0", reason="Added TUNNEL and FORWARD.")
 class TrafficOperation(Enum):
     """
     Operations on traffic that a traffic processor can use through :class:`TrafficControl`. A processor declares the
@@ -44,6 +46,7 @@ class TrafficOperation(Enum):
     FORWARD = auto()
 
 
+@versionadded(version="0.7.0")
 @dataclass(frozen=True)
 class TrafficPort:
     """
@@ -85,6 +88,7 @@ class TrafficControl(ABC):
         Where the message is, relative to the processor's node.
         """
 
+    @versionadded(version="0.7.0")
     @property
     @abstractmethod
     def ingress(self) -> Optional[int]:
@@ -94,6 +98,7 @@ class TrafficControl(ABC):
         :return: The index, or None if the message is leaving the node it was sent from.
         """
 
+    @versionadded(version="0.7.0")
     @property
     @abstractmethod
     def ports(self) -> List[TrafficPort]:
@@ -103,6 +108,7 @@ class TrafficControl(ABC):
         :return: The ports, in the order of their indices, which needn't be consecutive.
         """
 
+    @versionadded(version="0.7.0")
     @abstractmethod
     def forward(self, port: Optional[int] = None, via: Optional[IPAddress] = None) -> None:
         """
@@ -183,6 +189,7 @@ class TrafficControl(ABC):
         :raises TypeError: If the value does not match the schema of the extension.
         """
 
+    @versionadded(version="0.7.0")
     @abstractmethod
     def enter_tunnel(self, session_id: str) -> bool:
         """
@@ -235,6 +242,7 @@ class TrafficProcessor(ActiveService):
     #: processor whose operations it can't provide.
     operations: ClassVar[FrozenSet[TrafficOperation]] = frozenset()
 
+    @versionchanged(version="0.7.0", reason="Returns a Duration.")
     @abstractmethod
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         """
@@ -252,6 +260,7 @@ class TrafficProcessor(ActiveService):
         """
 
 
+@versionadded(version="0.7.0")
 @dataclass(frozen=True)
 class NextHop:
     """
@@ -267,6 +276,7 @@ class NextHop:
     via: Optional[IPAddress] = None
 
 
+@versionadded(version="0.7.0")
 class ForwardingProcessor(TrafficProcessor):
     """
     A traffic processor that forwards the traffic passing through its node, like a router or an SDN switch does. It

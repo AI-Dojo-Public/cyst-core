@@ -179,6 +179,8 @@ def main() -> None:
     send("web")
     send("ssh")
 
+    # The run is paused after the last response. Running it once more lets it finish, and a finished run can be committed.
+    env.control.run()
     env.control.commit()
 
 

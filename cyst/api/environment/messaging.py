@@ -15,6 +15,7 @@ class EnvironmentMessaging(ABC):
     This interface enables creating and sending of messages within simulation.
     """
 
+    @versionchanged(version="0.7.0", reason="The delay is a Duration.")
     @abstractmethod
     def send_message(self, message: Message, delay: Duration = secs(0)) -> None:
         """
@@ -132,6 +133,7 @@ class EnvironmentMessaging(ABC):
         :type effect_parameters: Optional[Dict[str, Any]]
         """
 
+    @versionadded(version="0.7.0")
     @abstractmethod
     def close_session(self, session: Session) -> None:
         """
@@ -146,6 +148,7 @@ class EnvironmentMessaging(ABC):
         :return: None
         """
 
+    @versionchanged(version="0.7.0", reason="Added the kind parameter.")
     @abstractmethod
     def open_session(self, request: Request, reverse_direction: bool = False,
                      kind: SessionKind = SessionKind.PROXY) -> Session:

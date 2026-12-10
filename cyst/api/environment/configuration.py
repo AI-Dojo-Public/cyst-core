@@ -2,6 +2,7 @@ import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
+from deprecated.sphinx import versionadded, versionchanged
 from typing import Any, List, Optional, Union, Dict, TypeVar, Type, Tuple
 from netaddr import IPAddress, IPNetwork
 
@@ -232,6 +233,7 @@ class NodeConfiguration(ABC):
         :return: An instance of a node in the simulation.
         """
 
+    @versionchanged(version="0.7.0", reason="Removed the messaging parameter.")
     @abstractmethod
     def create_router(self, id: str) -> Node:
         """
@@ -246,6 +248,7 @@ class NodeConfiguration(ABC):
         :return: An instance of a router in the simulation.
         """
 
+    @versionadded(version="0.7.0")
     @abstractmethod
     def create_switch(self, id: str) -> Node:
         """
@@ -308,6 +311,7 @@ class NodeConfiguration(ABC):
         :return: An instance of a network interface.
         """
 
+    @versionchanged(version="0.7.0", reason="Added the gateway parameter.")
     @abstractmethod
     def create_route(self, net: IPNetwork, port: int, metric: int, id: str = "",
                      gateway: Optional[IPAddress] = None) -> Route:
@@ -415,6 +419,7 @@ class NodeConfiguration(ABC):
         :return: None
         """
 
+    @versionchanged(version="0.7.0", reason="Only a TrafficProcessor can be added.")
     @abstractmethod
     def add_traffic_processor(self, node: Node, processor: ActiveService) -> None:
         """
@@ -437,6 +442,7 @@ class NodeConfiguration(ABC):
         :return: None
         """
 
+    @versionchanged(version="0.7.0", reason="Works on any node that routes, and raises on others.")
     @abstractmethod
     def add_route(self, node: Node, *route: Route) -> None:
         """
@@ -453,6 +459,7 @@ class NodeConfiguration(ABC):
             more than one other router.
         """
 
+    @versionchanged(version="0.7.0", reason="Works on any node that routes, and raises on others.")
     @abstractmethod
     def list_routes(self, node: Node) -> List[Route]:
         """
@@ -466,6 +473,7 @@ class NodeConfiguration(ABC):
         :raises RuntimeError: If the node doesn't route.
         """
 
+    @versionadded(version="0.7.0", reason="Replaces add_routing_rule.")
     @abstractmethod
     def add_firewall_rule(self, node: Node, chain: FirewallChainType, rule: FirewallRule) -> None:
         """
@@ -484,6 +492,7 @@ class NodeConfiguration(ABC):
         :raises RuntimeError: If the node doesn't have a firewall.
         """
 
+    @versionadded(version="0.7.0", reason="Replaces set_routing_policy.")
     @abstractmethod
     def set_firewall_policy(self, node: Node, chain: FirewallChainType, policy: FirewallPolicy) -> None:
         """
@@ -862,6 +871,7 @@ class NetworkConfiguration(ABC):
         :return: A list of connections that are connected to the node.
         """
 
+    @versionchanged(version="0.7.0", reason="Added the kind parameter.")
     @abstractmethod
     def create_session(self, owner: str, waypoints: List[Union[str, Node]], src_service: Optional[str] = None,
                        dst_service: Optional[str] = None, parent: Optional[Session] = None, defer: bool = False,
@@ -910,6 +920,7 @@ class NetworkConfiguration(ABC):
         :return: An instance of a created session (unless deferred, than it always return null)
         """
 
+    @versionadded(version="0.7.0")
     @abstractmethod
     def close_session(self, session: Session) -> None:
         """
@@ -939,6 +950,7 @@ class NetworkConfiguration(ABC):
         :return: A new session that is a combination of both the original ones.
         """
 
+    @versionchanged(version="0.7.0", reason="Added the kind parameter.")
     @abstractmethod
     def create_session_from_message(self, message: Message, reverse_direction: bool = False,
                                     kind: SessionKind = SessionKind.PROXY) -> Session:
@@ -1109,6 +1121,7 @@ class AccessConfiguration(ABC):
     Access configuration enables manipulation of authentication and authorization primitives, creation of access schemes
     and evaluation of authentication tokens.
     """
+    @versionchanged(version="0.7.0", reason="The timeout is a Duration.")
     @abstractmethod
     def create_authentication_provider(self, provider_type: AuthenticationProviderType,
                                        token_type: AuthenticationTokenType, security: AuthenticationTokenSecurity,
@@ -1942,11 +1955,18 @@ class DataConfiguration(ABC):
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Runtime configuration of the environment. Can be filled from different sources
+@versionchanged(version="0.7.0", reason="max_action_count counts the actions of all actors together. Added "
+                                        "max_real_time, max_action_count_per_actor, per_actor_limit_exceeded_ends_run, "
+                                        "cleanup_timeout, and install_signal_handlers.")
 @dataclass
 class RuntimeConfiguration:
     """
     Runtime configuration represents parametrization of running core instances. This configuration can come from
     multiple sources, e.g., environment variables, files, or command line parameters.
+
+    Execution limits end the run with the LIMIT_EXCEEDED state, and the name of the limit's field in the run's details.
+    A limit of 0 means no limit. A limit for each actor (an active service that sends requests) either ends the run, or
+    only stops the actor, see per_actor_limit_exceeded_ends_run.
 
     :param data_backend: Specification of the backend for the data store. CYST by default provides two data store
         backends - 'memory' and 'sqlite'.
@@ -1973,16 +1993,37 @@ class RuntimeConfiguration:
     :param config_filename: A path to a file where a configuration for the current run is present.
     :type config_filename: str
 
-    :param max_running_time: An upper limit on an execution time of a run. A platform time is considered, not the real
-        time. The run is not guaranteed to finish at exactly the specified time, rather it will gracefully finish if the
-        running time is exceeded.
+    :param max_running_time: An upper limit on the platform's time of a run, in seconds. The platform's time doesn't
+        move past the limit: what is due at the limit is still processed, then the run ends.
     :type max_running_time: float
 
-    :param max_action_count: An upper limit on the number of executed actions by any actor. When this count is reached,
-        the run terminates. Only the top-level actions (i.e., not actions executed within composite actions) are counted
-        and the run is not guaranteed to finish at exactly the specified action count. Rather, it will gracefully finish
-        if the action count is exceeded.
+    :param max_real_time: An upper limit on the real time spent in run(), in seconds, pauses excluded. When it passes,
+        the run ends; actions in flight are not refused, but the run doesn't wait for them.
+    :type max_real_time: float
+
+    :param max_action_count: An upper limit on the number of actions of all actors together. Only top-level actions
+        are counted: a composite action counts once, the actions within it don't. Exactly this many actions take
+        effect; the request that would exceed the limit is refused, and the run ends.
     :type max_action_count: int
+
+    :param max_action_count_per_actor: An upper limit on the number of actions of each actor, counted as for
+        max_action_count. Exactly this many actions of an actor take effect; its request that would exceed the limit
+        is refused.
+    :type max_action_count_per_actor: int
+
+    :param per_actor_limit_exceeded_ends_run: What happens when an actor exceeds a limit for each actor. If true, the
+        run ends. If false, only the actor stops: when it reaches the limit, it gets a signal with the state
+        LIMIT_EXCEEDED and the name of the limit in effect_parameters["limit"], and each of its later requests fails
+        with SYSTEM/FAILURE and ACTION_LIMIT_EXCEEDED. The run goes on.
+    :type per_actor_limit_exceeded_ends_run: bool
+
+    :param cleanup_timeout: How long, in seconds, a release of the run's external resources may wait for them (see
+        EnvironmentControl.cleanup()). It must be finite and positive.
+    :type cleanup_timeout: float
+
+    :param install_signal_handlers: Whether the environment installs its own handlers of SIGINT and SIGTERM when it is
+        created. A signal they catch ends the run as TERMINATED. By default, signals are left to the application.
+    :type install_signal_handlers: bool
 
     :param other_params: A dictionary of parameters that are not directly consumed by the environment but are passed to
         the other components, agents, etc.
@@ -1996,5 +2037,10 @@ class RuntimeConfiguration:
     config_id: str = ""
     config_filename: str = ""
     max_running_time: float = 0.0
+    max_real_time: float = 0.0
     max_action_count: int = 0
+    max_action_count_per_actor: int = 0
+    per_actor_limit_exceeded_ends_run: bool = False
+    cleanup_timeout: float = 60.0
+    install_signal_handlers: bool = False
     other_params: Dict[str, str] = field(default_factory=lambda: {})

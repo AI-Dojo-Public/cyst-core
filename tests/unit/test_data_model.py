@@ -89,8 +89,8 @@ class DataTestCase(unittest.TestCase):
         self.scratch = general.get_object_by_id("scratch_volume", Volume)
 
     def tearDown(self) -> None:
+        self._env.control.cleanup(force=True)
         self._env.control.commit()
-        self._env.cleanup()
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -139,8 +139,8 @@ class ConfigurationTest(DataTestCase):
         data = env.configuration.data.resolve(pod, "/data/projx/README")
         self.assertEqual((data.access, data.times), ({"*": frozenset({DataAccess.READ})}, DataTimes(modified=-86400.0)))
         self.assertEqual(env.configuration.data.read(pod, "/data/projx/README"), "sha256:readme")
+        env.control.cleanup(force=True)
         env.control.commit()
-        env.cleanup()
 
     def test_0005_data_object_has_no_id_or_properties(self):
         # Not for agents, who may get hold of data objects, e.g., by listing a directory.

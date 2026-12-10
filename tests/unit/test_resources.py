@@ -89,6 +89,7 @@ class ResourceTests(unittest.TestCase):
             os.remove("test_file.txt")
 
     def tearDown(self) -> None:
+        self._env.control.cleanup(force=True)
         self._env.control.commit()
 
     def test_0000_resources(self) -> None:
@@ -136,6 +137,6 @@ class ResourceTests(unittest.TestCase):
         # A run of its own: run() after a finished run is refused. The flow fetches the file with a timeout of 3.
         self._test_file.write_text("hello")
         self._attacker_control.execute_action("192.168.0.1", "", self._env.resources.action_store.get("dummy:action_1"))
-        _, state = self._env.control.run()
-        self.assertEqual(state, EnvironmentState.FINISHED)
+        _, state, _ = self._env.control.run()
+        self.assertEqual(state, EnvironmentState.COMPLETED)
         self.assertGreaterEqual(self._env.resources.clock.current_time(), 3.0, "Timeout for asynchronous operation was correctly applied.")

@@ -45,4 +45,5 @@ class ActionTests(unittest.TestCase):
         self.assertEqual(domain_options[2], 7, "Correct element selection")
         self.assertTrue(domain_range.validate(random.choice(domain_range)), "Everything works")
 
+        env.control.cleanup(force=True)
         env.control.commit()

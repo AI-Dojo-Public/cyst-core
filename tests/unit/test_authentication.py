@@ -173,6 +173,7 @@ class AuthenticationProcessTestSSH(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
+        cls.env.control.cleanup(force=True)
         cls.env.control.commit()
 
     def test_000_invalid_token(self):
@@ -226,6 +227,7 @@ class AuthenticationProcessTestCustomService(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
+        cls.env.control.cleanup(force=True)
         cls.env.control.commit()
 
     def test_000_valid_token_get_next_target(self):
@@ -289,6 +291,7 @@ class AuthenticationAccessManipulationTest(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
+        cls.env.control.cleanup(force=True)
         cls.env.control.commit()
 
     def test_000_add_account(self) -> None:
