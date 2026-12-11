@@ -198,6 +198,35 @@ def _refuse_for_actor(self: _Environment, request: Message, actor: str) -> None:
         self.execute_task(response, service, node)
 
 
+async def _depart(self: _Environment, message: Union[Request, Response], delay: Duration) -> None:
+    """The departure of a message of a direct action: its components, its metadata, then the platform."""
+    # The behavioral model adds the components of a direct action. Actions without a model, such as direct agent-agent
+    # actions, have none.
+    if message.action.namespace in self._behavioral_models:
+        message.action.components.extend(
+            await self._behavioral_models[message.action.namespace].action_components(message))
+
+    # Enrich the message with metadata. The rule of thumb is that actions with components get the metadata from them.
+    # Otherwise, their metadata provider is queried. Providers set values in the metadata the message already carries,
+    # so that nothing written before sending, e.g., by an agent, gets lost.
+    action_queue = []
+    extract_metadata_action(message.action, action_queue)
+
+    # Providers are called only if they set an extension enabled in the run, and they can set only the extensions they
+    # declare. Values set by several writers are combined by the extension's merge function.
+    metadata = PlatformMetadata.cast_from(message.metadata)
+    for action in action_queue:
+        for namespace, provider in self._live.of("cyst.metadata_providers").items():
+            provides = self._live.description("cyst.metadata_providers", namespace).provides
+            if action.id.startswith(namespace) and self._metadata_extensions.any_enabled(provides):
+                view = ProviderMetadata(metadata, self._metadata_extensions, namespace, provides)
+                await provider.set_metadata(action, message, view)
+
+    # Send it to the platform. From now on, only the platform and traffic processors change the metadata.
+    metadata.seal()
+    self._platform.messaging.send_message(message, delay)
+
+
 def _send_message(self: _Environment, message: Message, delay: Duration = secs(0)) -> None:
     # A request carries its sender: stamped by the sending service's messaging (ServiceMessaging), or taken over from
     # the request it was created from.
@@ -249,33 +278,11 @@ def _send_message(self: _Environment, message: Message, delay: Duration = secs(0
                     return
                 self._active_actions[message.id] = action_from_request(message)
 
-            # --------------------------------------------------------------------------------------------------------------
-            # Call the behavioral model to add components to direct actions
-            # We ignore actions without behavioral models, such as direct agent-agent actions.
-            if message.action.namespace in self._behavioral_models:
-                message.action.components.extend(self._behavioral_models[message.action.namespace].action_components(message))
-
-            # --------------------------------------------------------------------------------------------------------------
-            # Enrich the message with metadata. The rule of thumb is that actions with components get the metadata from
-            # them. Otherwise, their metadata provider is queried. Providers set values in the metadata the message
-            # already carries, so that nothing written before sending, e.g., by an agent, gets lost.
-            action_queue = []
-            extract_metadata_action(message.action, action_queue)
-
-            # Providers are called only if they set an extension enabled in the run, and they can set only the
-            # extensions they declare. Values set by several writers are combined by the extension's merge function.
-            metadata = PlatformMetadata.cast_from(message.metadata)
-            for action in action_queue:
-                for namespace, provider in self._live.of("cyst.metadata_providers").items():
-                    provides = self._live.description("cyst.metadata_providers", namespace).provides
-                    if action.id.startswith(namespace) and self._metadata_extensions.any_enabled(provides):
-                        view = ProviderMetadata(metadata, self._metadata_extensions, namespace, provides)
-                        provider.set_metadata(action, message, view)
-
-            # --------------------------------------------------------------------------------------------------------------
-            # Send it to the platform. From now on, only the platform and traffic processors change the metadata.
-            metadata.seal()
-            self._platform.messaging.send_message(message, delay)
+            # The model's components and the metadata providers are awaited, so the message departs in a task of the
+            # environment. The task holds the clock, so the message departs at the time it was sent, unless a provider
+            # awaits an operation with a duration. It starts at once: if nothing in it waits, the message departs before
+            # send_message() returns, as it always did.
+            self._spawn(_depart(self, message, delay), eager=True)
 
         # ------------------------------------------------------------------------------------------------------------------
         # Component actions

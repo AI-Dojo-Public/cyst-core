@@ -144,7 +144,7 @@ class FlowModel:
     async def action_effect(self, message: Request, node: Node):
         raise NotImplementedError
 
-    def action_components(self, message):
+    async def action_components(self, message):
         return []
 
 

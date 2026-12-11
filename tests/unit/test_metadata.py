@@ -26,8 +26,12 @@ Sealing:
 Most tests register extensions through a private hook on the environment, so that they don't depend on what is
 installed. The step 2 tests replace the entry-point lookup instead.
 """
+import asyncio
 import os
+import tempfile
 import unittest
+
+from pathlib import Path
 from dataclasses import dataclass, field, fields
 from importlib.metadata import entry_points
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -39,6 +43,7 @@ from cyst.api.environment.plugins import PluginResolutionError
 from cyst.api.configuration import NodeConfig, PassiveServiceConfig, AccessLevel, ActiveServiceConfig, RouterConfig, \
     InterfaceConfig, ConnectionConfig, FirewallConfig, FirewallChainConfig, MetadataConfig, MetadataExtensionConfig
 from cyst.api.environment.environment import Environment
+from cyst.api.environment.control import EnvironmentState
 from cyst.api.environment.message import Message, MessageType, StatusOrigin, StatusValue, ComponentState
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.metadata_provider import MetadataProvider, MetadataProviderDescription
@@ -212,6 +217,15 @@ class EnvironmentTestCase(unittest.TestCase):
 
     def new_request_metadata(self) -> Metadata:
         return self._env.messaging.create_request(TARGET_IP, "lighttpd", self._echo).metadata
+
+    def departed(self) -> None:
+        """Lets messages sent outside a run depart: the departure, with the metadata providers, is a task."""
+        departed(self._env)
+
+
+def departed(env: Environment) -> None:
+    """Lets messages sent outside a run depart: the departure, with the metadata providers, is a task."""
+    env._loop.run_until_complete(asyncio.sleep(0))
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -656,6 +670,7 @@ class MessageLifecycleTest(EnvironmentTestCase):
     def test_0007_a_request_is_sealed_once_sent(self):
         request = self._attacker.execute_action(TARGET_IP, "lighttpd", self._echo,
                                                 metadata={ObservedNote: ObservedNote("from agent")})
+        self.departed()
 
         self.assert_sealed(request)
         # Reading is unaffected, and so are the values.
@@ -920,7 +935,7 @@ class RecordingProvider(MetadataProvider):
         self.calls: List[Tuple[str, MessageType]] = []
         self.read_truth: List[Optional[TruthLabel]] = []
 
-    def set_metadata(self, action, message, metadata) -> None:
+    async def set_metadata(self, action, message, metadata) -> None:
         self.calls.append((action.id, message.type))
         self.read_truth.append(metadata.get(TruthLabel))
         for extension, value in self.writes.items():
@@ -949,8 +964,10 @@ class MetadataProviderTest(EnvironmentTestCase):
         return provider
 
     def send(self, metadata: Optional[Dict[Union[str, type], Any]] = None) -> Metadata:
-        """Sends the echo action from the attacker. Providers run when it is sent; no simulation run is needed."""
-        return self._attacker.execute_action(TARGET_IP, "lighttpd", self._echo, metadata=metadata).metadata
+        """Sends the echo action from the attacker. Providers run when it departs; no simulation run is needed."""
+        sent = self._attacker.execute_action(TARGET_IP, "lighttpd", self._echo, metadata=metadata).metadata
+        self.departed()
+        return sent
 
     def test_0000_provider_sets_values_on_the_sent_request(self):
         self.add_provider("cyst:test", ["test:observed"], {ObservedNote: ObservedNote("from provider")})
@@ -1002,11 +1019,15 @@ class MetadataProviderTest(EnvironmentTestCase):
 
         self.assertEqual(provider.calls, [])
 
-    def test_0007_writing_an_undeclared_extension_fails(self):
+    def test_0007_writing_an_undeclared_extension_is_a_fault(self):
+        # The provider runs in the message's departure, not in the agent's send_message(): its mistake ends the run
         self.add_provider("cyst:test", ["test:observed"], {RequestOnly: RequestOnly(1)})
+        self._attacker.execute_action(TARGET_IP, "lighttpd", self._echo)
 
-        with self.assertRaises(ValueError):
-            self.send()
+        _, state, info = self._env.control.run()
+
+        self.assertEqual(state, EnvironmentState.TERMINATED)
+        self.assertIsInstance(info.termination.exception, ValueError)
 
     def test_0008_provider_reads_hidden_extensions_as_none(self):
         # Providers model observations, so they get the agent-level view.
@@ -1055,6 +1076,63 @@ class MetadataProviderTest(EnvironmentTestCase):
         self.assertEqual(md.get(Accumulated), Accumulated(["second"]))
 
 
+class WaitingProvider(MetadataProvider):
+    """A provider that awaits something before it writes, e.g., a lookup in an external database."""
+
+    def __init__(self, env: Environment, wait) -> None:
+        self.env = env
+        self.wait = wait
+        self.times: List[Tuple[float, float]] = []
+
+    async def set_metadata(self, action, message, metadata) -> None:
+        before = self.env.resources.clock.current_time()
+        await self.wait(self.env)
+        self.times.append((before, self.env.resources.clock.current_time()))
+        metadata.set(ObservedNote, ObservedNote("looked up"))
+
+
+class AsyncProviderTest(EnvironmentTestCase):
+
+    def run_with(self, wait) -> Tuple[WaitingProvider, Message]:
+        provider = WaitingProvider(self._env, wait)
+        self._env._register_metadata_provider(MetadataProviderDescription(
+            namespace="cyst:test", version="0.7.0", description="Test provider", creation_fn=lambda: provider,
+            provides=["test:observed"]))
+        attacker_service = self._env.configuration.general.get_object_by_id("attacker_node.attacker", Service)
+        attacker = self._env.configuration.service.get_service_interface(attacker_service.active_service,
+                                                                        ScriptedActorControl)
+        request = attacker.execute_action(TARGET_IP, "lighttpd", self._echo)
+        self.assertEqual(self._env.control.run()[1], EnvironmentState.COMPLETED)
+        return provider, request
+
+    def test_0000_a_foreign_wait_keeps_the_time_of_sending(self):
+        async def wait(env):
+            await asyncio.sleep(0.05)
+
+        provider, request = self.run_with(wait)
+
+        # The request departs at once, at the time of sending; the response, which carries the same action, likewise
+        self.assertEqual(provider.times[0], (0.0, 0.0))
+        self.assertEqual(provider.times[1][0], provider.times[1][1])
+        self.assertEqual(request.metadata.get(ObservedNote), ObservedNote("looked up"))
+
+    def test_0001_an_operation_with_a_duration_delays_the_departure(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        table = Path(directory.name) / "mapping.txt"
+        table.write_text("mapping")
+
+        async def wait(env):
+            await env.resources.external.fetch(table.as_uri(), duration=secs(2))
+
+        provider, request = self.run_with(wait)
+
+        # The request departs 2 later; so does the response
+        self.assertEqual(provider.times[0], (0.0, 2.0))
+        self.assertAlmostEqual(provider.times[1][1] - provider.times[1][0], 2.0)
+        self.assertEqual(request.metadata.get(ObservedNote), ObservedNote("looked up"))
+
+
 class MetadataProviderLoadingTest(unittest.TestCase):
 
     def test_0000_provider_from_an_entry_point_keeps_its_declared_extensions(self):
@@ -1078,6 +1156,7 @@ class MetadataProviderLoadingTest(unittest.TestCase):
                                                                    ScriptedActorControl)
         echo = env.resources.action_store.get("cyst:test:echo_success")
         md = attacker.execute_action(TARGET_IP, "lighttpd", echo).metadata
+        departed(env)
 
         self.assertEqual(len(provider.calls), 1)
         self.assertEqual(md.get(ObservedNote), ObservedNote("from entry point"))

@@ -99,9 +99,19 @@ class Tasks:
             self._failed.append((task, not self.stopped))
         self.activity()
 
-    def spawn(self, coro, on_done: Optional[Callable[[asyncio.Task], None]] = None) -> asyncio.Task:
-        """Spawns an environment task: the run doesn't advance time while it is in progress."""
-        task = self._loop.create_task(coro)
+    def spawn(self, coro, on_done: Optional[Callable[[asyncio.Task], None]] = None,
+              eager: bool = False) -> asyncio.Task:
+        """
+        Spawns an environment task: the run doesn't advance time while it is in progress. An eager task runs at once, up
+        to its first wait, if the event loop is running.
+        """
+        if eager:
+            # Not through the loop's task factory, which can't start a task eagerly; so the same bookkeeping here
+            task = asyncio.Task(coro, loop=self._loop, eager_start=True)
+            task.add_done_callback(self._task_done)
+            self.activity()
+        else:
+            task = self._loop.create_task(coro)
         self._environment_tasks.add(task)
         if on_done:
             task.add_done_callback(on_done)

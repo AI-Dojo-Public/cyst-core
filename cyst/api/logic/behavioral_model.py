@@ -27,9 +27,17 @@ class BehavioralModel(Plugin, ABC):
     async def action_effect(self, message: Request, node: Node) -> Tuple[Duration, Response]:
         pass
 
+    @versionchanged(version="0.7.0", reason="Asynchronous.")
     @abstractmethod
-    def action_components(self, message: Union[Request, Response]) -> List[Action]:
-        pass
+    async def action_components(self, message: Union[Request, Response]) -> List[Action]:
+        """
+        The component actions of a direct action, from which the message's metadata are derived.
+
+        :param message: The message carrying the action.
+        :type message: Union[Request, Response]
+
+        :return: The component actions, possibly none.
+        """
 
 
 @versionchanged(version="0.6.0", reason="Added platform specification")
