@@ -30,6 +30,7 @@ from cyst.api.host.deployment import DeploymentHook, DeploymentHookDescription, 
     DeploymentHookResolutionError, DeploymentHookCleanupError
 from cyst.api.host.service import ActiveService, ActiveServiceDescription, ActiveServiceWrapper
 from cyst.api.network.node import Node
+from cyst.api.environment.errors import ConfigurationError
 
 from cyst.core.environment.deployment import Deployments
 from cyst.core.environment.plugins import LivePlugins
@@ -249,6 +250,34 @@ class ConfiguredTest(DeploymentTestCase):
         self.assertLess(max(TRACE.index(entry) for entry in self.trace("deploy")),
                         TRACE.index(("wrap", "box.w", "box.a")))
         self.assertLess(TRACE.index(("run", "box.w")), TRACE.index(("run", "box.a")))
+
+
+class ConfigureOnceTest(DeploymentTestCase):
+
+    def test_0000_a_wrapper_type_that_isnt_one_deploys_nothing(self):
+        k8s = DeploymentHookConfiguration("k8s")
+        with self.assertRaisesRegex(ConfigurationError, "ActiveServiceWrapper"):
+            self._env.configure(node(agent("a", deployment_hook=k8s, wrapper=agent("w", deployment_hook=k8s))))
+
+        self.assertEqual(self._env.control.state, EnvironmentState.CREATED)
+        self.assertEqual(self.trace("deploy"), [])
+
+    def test_0001_a_second_configure_is_refused(self):
+        self._env.configure(node(agent("a", deployment_hook=DeploymentHookConfiguration("k8s"))))
+
+        with self.assertRaisesRegex(RuntimeError, "only once"):
+            self._env.configure(node(agent("b", deployment_hook=DeploymentHookConfiguration("k8s")), id="other"))
+
+        # The first configuration stands, and nothing of the second was deployed
+        self.assertEqual([entry[3] for entry in self.trace("deploy")], ["box.a"])
+        self.assertIsNone(self._env.infrastructure.service_store.get_active_service("other.b"))
+
+    def test_0002_also_after_a_failed_one(self):
+        with self.assertRaises(ConfigurationError):
+            self._env.configure(node(agent("a", deployment_hook=DeploymentHookConfiguration("missing"))))
+
+        with self.assertRaisesRegex(RuntimeError, "only once"):
+            self._env.configure(node(agent("a", deployment_hook=DeploymentHookConfiguration("k8s"))))
 
 
 class SpawnedTest(DeploymentTestCase):

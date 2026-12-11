@@ -60,7 +60,7 @@ class Network(Resolver):
 
     def add_connection(self, n1: NodeImpl, n1_port_index: int, n2: NodeImpl, n2_port_index: int, net: str, connection: Optional[Connection] = None) -> Connection:
         if not n1 or not n2:
-            raise Exception("Could not add connection between nonexistent nodes")
+            raise ConfigurationError("Could not add connection between nonexistent nodes")
 
         if not connection:
             connection = ConnectionImpl()
@@ -93,7 +93,7 @@ class Network(Resolver):
                 Endpoint(n1.id, n1_port_index, n1.port(n1_port_index).ip), connection)
 
         if not success:
-            raise Exception("Could not add connection between nodes {} and {}. Reason: {}".format(n1.id, n2.id, result))
+            raise ConfigurationError(f"Could not add connection between nodes {n1.id} and {n2.id}. Reason: {result}")
 
         connection.hop = Hop(Endpoint(n1.id, n1_port_index, n1.port(n1_port_index).ip),
                              Endpoint(n2.id, n2_port_index, n2.port(n2_port_index).ip))

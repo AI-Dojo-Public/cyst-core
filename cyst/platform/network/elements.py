@@ -5,6 +5,7 @@ from typing import NamedTuple, Optional, Tuple, Union
 from cyst.api.environment.message import Message
 from cyst.api.network.elements import Port, Interface, Connection
 from cyst.api.utils.duration import Duration, msecs, secs
+from cyst.api.environment.errors import ConfigurationError
 
 
 class Resolver(ABC):
@@ -122,7 +123,7 @@ class PortImpl(Port):
         if mask:
             # Had to use more inelegant check, because IP 0.0.0.0 translates to false
             if ip is None or ip == "":
-                raise Exception("Netmask cannot be specified without an IP address")
+                raise ConfigurationError("Netmask cannot be specified without an IP address")
             if type(ip) is str:
                 self._net = IPNetwork(ip + "/" + mask)
             else:
@@ -156,7 +157,7 @@ class PortImpl(Port):
 
     def set_mask(self, value: str) -> None:
         if not self._ip:
-            raise Exception("Netmask cannot be specified without an IP address")
+            raise ConfigurationError("Netmask cannot be specified without an IP address")
 
         # This str dance is necessary, because netaddr does not acknowledge changing IPNetwork IP address
         self._net = IPNetwork(str(self._ip) + "/" + value)
@@ -242,10 +243,11 @@ class InterfaceImpl(PortImpl, Interface):
 
     def connect_gateway(self, ip: IPAddress, connection: Connection, id: str, port: int = 0) -> None:
         if not self._gateway_ip:
-            raise Exception("Trying to connect a gateway to an interface without first specifying network parameters")
+            raise ConfigurationError("Trying to connect a gateway to an interface without first specifying network "
+                                     "parameters")
 
         if self._gateway_ip != ip:
-            raise Exception("Connecting a gateway with wrong configuration")
+            raise ConfigurationError("Connecting a gateway with wrong configuration")
 
         self.connect_endpoint(Endpoint(id, port, ip), connection)
 
