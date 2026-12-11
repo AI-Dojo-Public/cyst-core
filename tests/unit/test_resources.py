@@ -1,142 +1,421 @@
-import pathlib
+"""
+External resources: I/O outside the simulation, in step with the platform's time.
+
+- the operations are awaited: fetch and send, on a URL, opened for the operation, or on a resource opened with open()
+  and used until close(),
+- content is text or bytes; a file can be followed (what was added since the last fetch) and read in chunks,
+- fetch on an opened resource is a poll: it returns what has arrived, possibly nothing,
+- an operation takes at least its duration in the platform's time (timing itself is tested in test_run_loop.py),
+- a failure raises to the caller; an unknown scheme is a ConfigurationError,
+- cleanup() closes what is left open,
+- the kinds of resources are plugins; "file", "http" and "https" are built in.
+"""
 import os
+import tempfile
+import threading
 import unittest
 
-from typing import Tuple, Union, List
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from pathlib import Path
+from typing import Any, Callable, List, Optional, Tuple
+from unittest import mock
+from importlib.metadata import entry_points
+
+import requests
 
 from cyst.api.configuration import NodeConfig, ActiveServiceConfig, AccessLevel
-
-from cyst.api.environment.configuration import EnvironmentConfiguration
 from cyst.api.environment.control import EnvironmentState
 from cyst.api.environment.environment import Environment
-from cyst.api.environment.message import Message, MessageType, Resource, Request, Response, Status, StatusOrigin, StatusValue
-from cyst.api.environment.messaging import EnvironmentMessaging
+from cyst.api.environment.errors import ConfigurationError
+from cyst.api.environment.external import ResourceDriver, ResourceDescription, Content
+from cyst.api.environment.message import Request, Response, Status, StatusOrigin, StatusValue
 from cyst.api.environment.platform_specification import PlatformType, PlatformSpecification
-from cyst.api.environment.resources import EnvironmentResources
-from cyst.api.host.service import Service
-from cyst.api.logic.action import Action, ActionDescription, ActionType
-from cyst.api.logic.composite_action import CompositeActionManager
-from cyst.api.logic.behavioral_model import BehavioralModel, BehavioralModelDescription
-from cyst.api.network.node import Node
+from cyst.api.host.service import ActiveService, ActiveServiceDescription
+from cyst.api.logic.action import ActionDescription, ActionType
 from cyst.api.utils.duration import Duration, secs
 
-from cyst_services.scripted_actor.main import ScriptedActorControl, ScriptedActor
+# What the drivers of a test did, in order
+TRACE: List[Tuple] = []
 
 
-class DummyBehavioralModel(BehavioralModel):
+class Ids(ResourceDriver):
+    """A stand-in for an IDS: it keeps what was sent and gives an alert for each "attack" at the next poll."""
 
-    def __init__(self, configuration: EnvironmentConfiguration, resources: EnvironmentResources,
-                 messaging: EnvironmentMessaging,
-                 composite_action_manager: CompositeActionManager) -> None:
-        self._resources = resources
-        self._messaging = messaging
-        self._test_file = pathlib.Path("test_file.txt").absolute()
-        self._resources.action_store.add(
-            ActionDescription(
-                id="dummy:action_1",
-                type=ActionType.COMPOSITE,
-                platform=[PlatformSpecification(PlatformType.SIMULATED_TIME, "CYST"), PlatformSpecification(PlatformType.REAL_TIME, "CYST")],
-                description="A dummy action to test asynchronous resource handling",
-                parameters=[]
-            )
-        )
+    def __init__(self) -> None:
+        self.alerts: List[str] = []
 
-    async def action_flow(self, message: Request) -> Tuple[Duration, Response]:
-        data = await self._resources.external.fetch_async(self._test_file.as_uri(), timeout=secs(3))
-        response = self._messaging.create_response(message, Status(StatusOrigin.SYSTEM, StatusValue.SUCCESS), content=data)
-        return secs(0), response
+    async def open(self, url, options) -> None:
+        TRACE.append(("open", url.geturl()))
 
-    async def action_effect(self, message: Request, node: Node) -> Tuple[Duration, Response]:
+    async def close(self) -> None:
+        TRACE.append(("close",))
+
+    async def send(self, data: Content, options) -> None:
+        if data == "attack":
+            self.alerts.append(f"alert {len(self.alerts)}")
+
+    async def fetch(self, options) -> Optional[Content]:
+        alerts, self.alerts = self.alerts, []
+        return "\n".join(alerts) or None
+
+
+class FakeEntryPoint:
+
+    def __init__(self, name: str, target: Any) -> None:
+        self.name = name
+        self.target = target
+
+    @property
+    def value(self) -> str:
+        return f"tests.resources:{self.name}"
+
+    def load(self) -> Any:
+        return self.target
+
+
+class Probe(ActiveService):
+    """A service whose run() is given in its configuration."""
+
+    def __init__(self, msg, res, id, args) -> None:
+        self.msg = msg
+        self.res = res
+        self.on_run = (args or {}).get("run")
+
+    async def run(self) -> None:
+        if self.on_run:
+            await self.on_run(self)
+
+    async def process_message(self, message) -> None:
         pass
 
-    def action_components(self, message: Union[Request, Response]) -> List[Action]:
-        pass
 
-
-attacker = NodeConfig(
-    active_services=[
-        ActiveServiceConfig(
-            type="scripted_actor",
-            name="attacker",
-            owner="attacker",
-            access_level=AccessLevel.LIMITED,
-        )
-    ],
-    passive_services=[],
-    interfaces=[],
-    shell="",
-    traffic_processors=[],
-    name="attacker_node"
-)
-
-
-class ResourceTests(unittest.TestCase):
+class ResourceTestCase(unittest.TestCase):
 
     def setUp(self) -> None:
-        self._env = Environment.create().configure(attacker)
+        TRACE.clear()
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.path = Path(self._dir.name)
 
-        self._attacker_service = self._env.configuration.general.get_object_by_id("attacker_node.attacker", Service).active_service
-        self._attacker_control = self._env.configuration.service.get_service_interface(self._attacker_service, ScriptedActorControl)
+    def run_probe(self, run: Callable) -> Environment:
+        """Creates an environment with the "ids" driver and runs a service with the given run()."""
+        def lookup(group: str):
+            extra = [FakeEntryPoint("ids", ResourceDescription("ids", "1.0.0", "A fake IDS", Ids))] \
+                if group == "cyst.resources" else []
+            return list(entry_points(group=group)) + extra
 
-        # As usual, do not try this at home. It is brittle, but makes the tests soooo much clearer.
-        self._model = self._env._behavioral_models["dummy"] = DummyBehavioralModel(self._env.configuration, self._env.resources,
-                                                                                   self._env.messaging, self._env._cam)
+        with mock.patch("cyst.core.environment.plugins.entry_points", side_effect=lookup):
+            env = Environment.create()
+        self.addCleanup(env.control.commit)
+        self.addCleanup(env.control.cleanup, True)
+        # Bypassing private guards, like test_run_loop.py does
+        env._service_store.add_service(ActiveServiceDescription("test_probe", "1.0.0", "A probe", Probe, frozenset()))
+        env.configure(NodeConfig(active_services=[ActiveServiceConfig("test_probe", "probe", "root", AccessLevel.LIMITED,
+                                                                      configuration={"run": run})],
+                                 passive_services=[], interfaces=[], shell="", traffic_processors=[], id="box"))
+        env.control.init()
+        self.outcome = env.control.run()
+        return env
 
-        self._env.control.init()
 
-        self._test_file = pathlib.Path("test_file.txt").absolute()
-        if pathlib.Path.exists(self._test_file):
-            os.remove("test_file.txt")
+class FileTest(ResourceTestCase):
 
-    def tearDown(self) -> None:
-        self._env.control.cleanup(force=True)
-        self._env.control.commit()
+    def test_0000_text_round_trip(self):
+        url = (self.path / "notes.txt").as_uri()
+        got = []
 
-    def test_0000_resources(self) -> None:
+        async def run(s: Probe):
+            await s.res.external.send(url, "hello")
+            await s.res.external.send(url, " world", {"append": True})
+            got.append(await s.res.external.fetch(url))
 
-        self._test_count = 0
+        self.run_probe(run)
 
-        async def run_callback_1(messaging: EnvironmentMessaging, resources: EnvironmentResources):
-            resources.external.send(self._test_file.as_uri(), "hello", params={"mode":"w"}, callback_service=self._attacker_service)
+        self.assertEqual(got, ["hello world"])
 
-        def resource_callback_1(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> None:
-            self.assertTrue(pathlib.Path.exists(self._test_file), "File was written.")
-            self.assertTrue(message.type == MessageType.RESOURCE, "Resource callback correctly fired")
+    def test_0001_bytes(self):
+        url = (self.path / "weights.bin").as_uri()
+        got = []
 
-            self._test_count += 2
+        async def run(s: Probe):
+            await s.res.external.send(url, b"\x00\x01\xff")
+            got.append(await s.res.external.fetch(url, {"binary": True}))
 
-            self._attacker_control.set_message_callback(MessageType.RESOURCE, resource_callback_2)
-            resources.external.fetch(self._test_file.as_uri(), callback_service=self._attacker_service)
+        self.run_probe(run)
 
-        def resource_callback_2(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> None:
-            if isinstance(message, Resource):  # Just for the sake of code inspection
-                data = message.data
-                self.assertEqual(data, "hello", "Resource correctly read.")
+        self.assertEqual(got, [b"\x00\x01\xff"])
 
-            self._test_count += 1
+    def test_0002_a_relative_path(self):
+        got = []
 
-            self._attacker_control.set_message_callback(MessageType.RESOURCE, resource_callback_3)
-            resources.external.fetch(self._test_file.as_uri(), timeout=secs(2), callback_service=self._attacker_service)
+        async def run(s: Probe):
+            # Only for the operations: the environment's own files, e.g., logs, stay where they are
+            cwd = os.getcwd()
+            os.chdir(self._dir.name)
+            try:
+                await s.res.external.send("file:relative.txt", "here")
+                got.append(await s.res.external.fetch("file:relative.txt"))
+            finally:
+                os.chdir(cwd)
 
-        def resource_callback_3(messaging: EnvironmentMessaging, resources: EnvironmentResources, message: Message) -> None:
-            if isinstance(message, Resource):  # Just for the sake of code inspection
-                data = message.data
-                self.assertEqual(data, "hello", "Resource correctly read.")
+        self.run_probe(run)
 
-            self.assertGreaterEqual(resources.clock.current_time(), 2.0, "Timeout for synchronous operation was correctly applied.")
+        self.assertEqual(got, ["here"])
+        self.assertEqual((self.path / "relative.txt").read_text(), "here")
 
-            self._test_count += 2
 
-        self._attacker_control.set_run_callback(run_callback_1)
-        self._attacker_control.set_message_callback(MessageType.RESOURCE, resource_callback_1)
-        self._env.control.run()
+    def test_0003_following_a_file(self):
+        log = self.path / "eve.json"
+        log.write_text("")
+        polls = []
 
-        self.assertEqual(self._test_count, 5, "All synchronous test ran successfully")
+        async def run(s: Probe):
+            eve = await s.res.external.open(log.as_uri(), {"follow": True})
+            polls.append(await s.res.external.fetch(eve))
+            log.write_text("alert 1\n")
+            polls.append(await s.res.external.fetch(eve))
+            with open(log, "a") as f:
+                f.write("alert 2\n")
+            polls.append(await s.res.external.fetch(eve))
+            polls.append(await s.res.external.fetch(eve))
+            # Without the option, the whole file
+            polls.append(await s.res.external.fetch(log.as_uri()))
 
-    def test_0001_resources_in_a_composite_action(self) -> None:
-        # A run of its own: run() after a finished run is refused. The flow fetches the file with a timeout of 3.
-        self._test_file.write_text("hello")
-        self._attacker_control.execute_action("192.168.0.1", "", self._env.resources.action_store.get("dummy:action_1"))
-        _, state, _ = self._env.control.run()
-        self.assertEqual(state, EnvironmentState.COMPLETED)
-        self.assertGreaterEqual(self._env.resources.clock.current_time(), 3.0, "Timeout for asynchronous operation was correctly applied.")
+        self.run_probe(run)
+
+        self.assertEqual(polls, [None, "alert 1\n", "alert 2\n", None, "alert 1\nalert 2\n"])
+
+    def test_0004_reading_in_chunks(self):
+        (self.path / "big.txt").write_text("žluťoučký", encoding="utf-8")
+        chunks = []
+
+        async def run(s: Probe):
+            big = await s.res.external.open((self.path / "big.txt").as_uri(), {"follow": True, "size": 3})
+            while (chunk := await s.res.external.fetch(big)) is not None:
+                chunks.append(chunk)
+
+        self.run_probe(run)
+
+        # A character split between two chunks comes out whole, in the later one
+        self.assertEqual("".join(chunks), "žluťoučký")
+        self.assertTrue(all(len(chunk.encode("utf-8")) <= 3 for chunk in chunks))
+
+
+class IdsHandler(BaseHTTPRequestHandler):
+    """A web IDS: POST /events takes events, GET /alerts gives an alert for each "attack" since the last GET."""
+
+    alerts: List[str] = []
+    headers_seen: List[str] = []
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        IdsHandler.headers_seen.append(self.headers.get("X-Sensor", ""))
+        if self.path != "/events":
+            self.send_error(404)
+            return
+        if body == "attack":
+            IdsHandler.alerts.append(f"alert {len(IdsHandler.alerts)}")
+        self.send_response(204)
+        self.end_headers()
+
+    def do_GET(self):
+        if not self.path.startswith("/alerts"):
+            self.send_error(404)
+            return
+        body = "\n".join(IdsHandler.alerts).encode()
+        IdsHandler.alerts = []
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):
+        pass
+
+
+class WebTest(ResourceTestCase):
+
+    def setUp(self) -> None:
+        super().setUp()
+        IdsHandler.alerts, IdsHandler.headers_seen = [], []
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), IdsHandler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def test_0000_send_and_poll(self):
+        polls = []
+
+        async def run(s: Probe):
+            ids = await s.res.external.open(self.base + "/events", {"headers": {"X-Sensor": "dmz"}})
+            await s.res.external.send(ids, "attack")
+            await s.res.external.send(ids, "benign")
+            await s.res.external.send(ids, "attack")
+            await s.res.external.close(ids)
+            polls.append(await s.res.external.fetch(self.base + "/alerts"))
+            polls.append(await s.res.external.fetch(self.base + "/alerts"))
+
+        self.run_probe(run)
+
+        self.assertEqual(polls, ["alert 0\nalert 1", None])
+        self.assertEqual(IdsHandler.headers_seen, ["dmz", "dmz", "dmz"])
+
+    def test_0001_an_error_status_raises(self):
+        errors = []
+
+        async def run(s: Probe):
+            try:
+                await s.res.external.send(self.base + "/nowhere", "attack")
+            except requests.HTTPError as e:
+                errors.append(e.response.status_code)
+
+        self.run_probe(run)
+
+        self.assertEqual(errors, [404])
+
+
+class OpenedResourceTest(ResourceTestCase):
+
+    def test_0000_fetch_is_a_poll(self):
+        polls = []
+
+        async def run(s: Probe):
+            ids = await s.res.external.open("ids://sensor")
+            polls.append(await s.res.external.fetch(ids))
+            await s.res.external.send(ids, "attack")
+            await s.res.external.send(ids, "benign")
+            await s.res.external.send(ids, "attack")
+            polls.append(await s.res.external.fetch(ids))
+            polls.append(await s.res.external.fetch(ids))
+            await s.res.external.close(ids)
+
+        self.run_probe(run)
+
+        self.assertEqual(polls, [None, "alert 0\nalert 1", None])
+        self.assertEqual(TRACE, [("open", "ids://sensor"), ("close",)])
+
+    def test_0001_a_closed_resource_refuses_operations(self):
+        errors = []
+
+        async def run(s: Probe):
+            ids = await s.res.external.open("ids://sensor")
+            await s.res.external.close(ids)
+            await s.res.external.close(ids)
+            try:
+                await s.res.external.send(ids, "attack")
+            except RuntimeError as e:
+                errors.append(str(e))
+
+        self.run_probe(run)
+
+        self.assertEqual(len(errors), 1)
+        self.assertIn("closed", errors[0])
+        self.assertEqual(TRACE.count(("close",)), 1)
+
+    def test_0002_cleanup_closes_what_is_left_open(self):
+        async def run(s: Probe):
+            await s.res.external.open("ids://sensor")
+
+        env = self.run_probe(run)
+        self.assertNotIn(("close",), TRACE)
+
+        env.control.cleanup()
+        self.assertIn(("close",), TRACE)
+
+    def test_0003_a_url_is_opened_for_one_operation(self):
+        async def run(s: Probe):
+            await s.res.external.send("ids://sensor", "attack")
+
+        self.run_probe(run)
+
+        self.assertEqual(TRACE, [("open", "ids://sensor"), ("close",)])
+
+
+class ErrorTest(ResourceTestCase):
+
+    def test_0000_an_unknown_or_missing_scheme(self):
+        errors = []
+
+        async def run(s: Probe):
+            for url in ("nowhere://x", "no-scheme"):
+                try:
+                    await s.res.external.fetch(url)
+                except ConfigurationError as e:
+                    errors.append(str(e))
+
+        self.run_probe(run)
+
+        self.assertEqual(len(errors), 2)
+        self.assertIn("'nowhere'", errors[0])
+        self.assertIn("no scheme", errors[1])
+
+    def test_0001_a_failed_operation_raises_to_the_caller(self):
+        errors = []
+
+        async def run(s: Probe):
+            try:
+                await s.res.external.fetch((self.path / "missing.txt").as_uri())
+            except FileNotFoundError as e:
+                errors.append(e)
+
+        self.run_probe(run)
+
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(self.outcome[1], EnvironmentState.COMPLETED)
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# A composite action using a resource
+# ----------------------------------------------------------------------------------------------------------------------
+class ReadingModel:
+    """A behavioral model with a composite action that reads a file, taking 3 time units."""
+
+    def __init__(self, env: Environment, url: str) -> None:
+        self._env = env
+        self._url = url
+        self.read: List[Tuple[float, str]] = []
+        env.resources.action_store.add(ActionDescription(
+            id="reading:read", type=ActionType.COMPOSITE,
+            platform=[PlatformSpecification(PlatformType.SIMULATED_TIME, "CYST")],
+            description="Reads a file", parameters=[]))
+
+    async def action_flow(self, message: Request) -> Tuple[Duration, Response]:
+        data = await self._env.resources.external.fetch(self._url, duration=secs(3))
+        self.read.append((self._env.resources.clock.current_time(), data))
+        return secs(0), self._env.messaging.create_response(message, Status(StatusOrigin.SYSTEM, StatusValue.SUCCESS),
+                                                            content=data)
+
+    async def action_effect(self, message, node):
+        raise NotImplementedError
+
+    def action_components(self, message):
+        return []
+
+
+class CompositeActionTest(ResourceTestCase):
+
+    def test_0000_a_composite_action_reads_a_file(self):
+        url = (self.path / "data.txt").as_uri()
+        (self.path / "data.txt").write_text("hello")
+
+        async def run(s: Probe):
+            s.msg.send_message(s.msg.create_request("10.0.0.1", "", s.res.action_store.get("reading:read")))
+
+        env = Environment.create()
+        self.addCleanup(env.control.commit)
+        self.addCleanup(env.control.cleanup, True)
+        model = env._behavioral_models["reading"] = ReadingModel(env, url)
+        env._service_store.add_service(ActiveServiceDescription("test_probe", "1.0.0", "A probe", Probe, frozenset()))
+        env.configure(NodeConfig(active_services=[ActiveServiceConfig("test_probe", "probe", "root", AccessLevel.LIMITED,
+                                                                      configuration={"run": run})],
+                                 passive_services=[], interfaces=[], shell="", traffic_processors=[], id="box"))
+        env.control.init()
+
+        self.assertEqual(env.control.run()[1], EnvironmentState.COMPLETED)
+        self.assertEqual(model.read, [(3.0, "hello")])
+
+
+if __name__ == '__main__':
+    unittest.main()

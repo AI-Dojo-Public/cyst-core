@@ -165,7 +165,8 @@ class _Environment(Environment, PlatformInterface):
         # When platform specification is finalized, create components dependent on the platform specification and
         # components the platform depends on
         self._environment_resources = EnvironmentResourcesImpl(self, self._platform_spec,
-                                                               kept(self._plugins, "cyst.translators"))
+                                                               kept(self._plugins, "cyst.translators"),
+                                                               kept(self._plugins, "cyst.resources"))
         self._service_store = ServiceStoreImpl(self._environment_messaging, self._environment_resources,
                                                self._runtime_configuration, self._general_configuration.get_object_id)
         self._statistics = StatisticsImpl(self._run_id)
@@ -198,7 +199,7 @@ class _Environment(Environment, PlatformInterface):
                                                self._environment_messaging,
                                                self._environment_resources, self._general_configuration,
                                                self.execute_task)
-        ExternalResourcesImpl.cast_from(self._environment_resources.external).attach(self._tasks, self._spawn)
+        ExternalResourcesImpl.cast_from(self._environment_resources.external).attach(self._tasks)
 
         # Services and behavioral models depend on the platform being initialized
         for service_description in kept(self._plugins, "cyst.services"):

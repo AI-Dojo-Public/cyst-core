@@ -6,7 +6,7 @@ from heapq import heappush
 from time import struct_time, localtime
 from typing import TYPE_CHECKING, Any, List, Optional
 
-from cyst.api.environment.external import ExternalResources
+from cyst.api.environment.external import ExternalResources, ResourceDescription
 from cyst.api.environment.clock import Clock
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.environment.platform import PlatformSpecification
@@ -27,17 +27,19 @@ if TYPE_CHECKING:
 # ----------------------------------------------------------------------------------------------------------------------
 class EnvironmentResourcesImpl(EnvironmentResources):
     def __init__(self, env: _Environment, platform: Optional[PlatformSpecification] = None,
-                 translators: Optional[List[TranslatorDescription]] = None):
+                 translators: Optional[List[TranslatorDescription]] = None,
+                 resources: Optional[List[ResourceDescription]] = None):
         self._env = env
         self._action_store = ActionStoreImpl(platform)
         self._exploit_store = ExploitStoreImpl()
         self._translator_store = TranslatorStoreImpl(translators or [])
+        self._resources = resources or []
         self._clock = None
         self._external_resources = None
 
     def init_resources(self, loop: asyncio.AbstractEventLoop, clock: Clock):
         self._clock = clock
-        self._external_resources = ExternalResourcesImpl(loop, clock)
+        self._external_resources = ExternalResourcesImpl(loop, clock, self._resources)
 
     @property
     def action_store(self) -> ActionStore:

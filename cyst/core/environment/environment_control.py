@@ -11,6 +11,7 @@ from cyst.api.environment.message import ComponentState
 
 from cyst.core.environment.run_loop import Stop, StopKind
 from cyst.core.environment.stats import StatisticsImpl
+from cyst.core.environment.external_resources import ExternalResourcesImpl
 
 if TYPE_CHECKING:
     from cyst.core.environment.environment import _Environment
@@ -287,7 +288,9 @@ def _release(self: _Environment, loop_in_use: bool = False) -> None:
 
 
 async def _release_resources(self: _Environment) -> None:
-    """What the run acquired outside the environment: what deployment hooks deployed, then the hooks themselves."""
+    """What the run acquired outside the environment: the external resources left open, what deployment hooks
+    deployed, then the hooks themselves."""
+    await ExternalResourcesImpl.cast_from(self.resources.external).release()
     await self._deployments.release(self._runtime_configuration.run_id)
 
 
