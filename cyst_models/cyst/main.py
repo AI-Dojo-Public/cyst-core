@@ -97,7 +97,7 @@ class CYSTModel(BehavioralModel):
         fn: Callable[[Request, Node], Tuple[Duration, Response]] = getattr(self, "process_" + action_name, self.process_default)
         return fn(message, node)
 
-    def action_components(self, message: Union[Request, Response]) -> List[Action]:
+    async def action_components(self, message: Union[Request, Response]) -> List[Action]:
         # CYST actions are component-less
         return []
 

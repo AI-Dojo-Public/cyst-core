@@ -58,7 +58,7 @@ class METAModel(BehavioralModel):
     async def action_flow(self, message: Request) -> Tuple[Duration, Response]:
         raise RuntimeError("META behavioral model does not support composite actions.")
 
-    def action_components(self, message: Message) -> List[Action]:
+    async def action_components(self, message: Message) -> List[Action]:
         # META actions are component-less
         return []
 

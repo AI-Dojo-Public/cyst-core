@@ -189,7 +189,7 @@ After that, there is the declaration of the model (we'll rename it to AwesomeMod
             def action_effect(self, message: Request, node: Node) -> Tuple[Duration, Response]:
                 pass
 
-            def action_components(self, message: Union[Request, Response]) -> List[Action]:
+            async def action_components(self, message: Union[Request, Response]) -> List[Action]:
                 pass
 
 
@@ -682,7 +682,7 @@ Their structure is similarly simple (renamed from template):
 
                 class AwesomeMetadataProvider(MetadataProvider):
 
-                        def set_metadata(self, action: Action, message: Message, metadata: Metadata) -> None:
+                        async def set_metadata(self, action: Action, message: Message, metadata: Metadata) -> None:
                                 pass
 
 And their registration mechanism is mostly identical to behavioral models:
@@ -719,7 +719,7 @@ statistical properties for punches).
     .. code-block:: python
         :linenos:
 
-        def set_metadata(self, action: Action, message: Message, metadata: Metadata) -> None:
+        async def set_metadata(self, action: Action, message: Message, metadata: Metadata) -> None:
             if action.id == "awesome:tcp_syn_scan":
                 if message.type == MessageType.REQUEST:
                     direction = FlowDirection.REQUEST
@@ -800,7 +800,7 @@ connection is realized through the ``action_components()`` function.
     .. code-block:: python
         :linenos:
 
-        def action_components(self, message: Union[Request, Response]) -> List[Action]:
+        async def action_components(self, message: Union[Request, Response]) -> List[Action]:
 
             components = []
             if message.action.id == "awesome:direct:scan_host":

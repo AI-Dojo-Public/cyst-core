@@ -39,6 +39,10 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
         if isinstance(request, RequestImpl):
             metadata = self._platform._platform_interface.create_metadata(request, MessageType.RESPONSE)
             response = ResponseImpl(request, status, content, session, auth, original_response, metadata=metadata)
+            # A traffic processor replies to the request it is processing (see environment/traffic.py). The reply is
+            # noticed when it is created, because it departs only after its metadata are set.
+            if request.transit and request.transit.processing:
+                request.transit.replied = True
             return response
         else:
             raise ValueError("Malformed request passed to create a response from")

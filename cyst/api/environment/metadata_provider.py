@@ -17,12 +17,17 @@ class MetadataProvider(Plugin, ABC):
     such as flow information. Conclusions drawn from observing traffic, such as IDS alerts, are not metadata (see
     :class:`cyst.api.logic.metadata.Metadata`).
     """
+    @versionchanged(version="0.7.0", reason="Asynchronous.")
     @abstractmethod
-    def set_metadata(self, action: Action, message: Message, metadata: Metadata) -> None:
+    async def set_metadata(self, action: Action, message: Message, metadata: Metadata) -> None:
         """
         Sets the values of metadata extensions that correspond to the given message. Metadata are collected for a
         whole message at the time of sending. Several providers can act on one message, and each of them writes into
         the same metadata.
+
+        It is awaited before the message departs, so it can await, e.g., a lookup in an external database through
+        :class:`cyst.api.environment.external.ExternalResources`. An operation with a duration delays the departure by
+        it; without one, the message departs at the time it was sent.
 
         The provider gets the metadata with the same access as agents: hidden values can be set but not read. It can
         set only the extensions declared in its description's `provides`; setting another one raises ValueError. If the

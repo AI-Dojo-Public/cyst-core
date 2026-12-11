@@ -390,7 +390,7 @@ class ReadingModel:
     async def action_effect(self, message, node):
         raise NotImplementedError
 
-    def action_components(self, message):
+    async def action_components(self, message):
         return []
 
 

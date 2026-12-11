@@ -179,7 +179,7 @@ class CAMModel(BehavioralModel):
         # Time represents a delay on top of all the time it took to process
         return secs(0), response
 
-    def action_components(self, message: Union[Request, Response]) -> List[Action]:
+    async def action_components(self, message: Union[Request, Response]) -> List[Action]:
         # TODO: This will probably be a table one day
         components = []
         if message.action.id == "cam:direct:scan_host":

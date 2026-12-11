@@ -486,9 +486,10 @@ class _Environment(Environment, PlatformInterface):
 
     # ------------------------------------------------------------------------------------------------------------------
     # Internal functions: the run loop
-    def _spawn(self, coro, on_done: Optional[Callable[[asyncio.Task], None]] = None) -> asyncio.Task:
+    def _spawn(self, coro, on_done: Optional[Callable[[asyncio.Task], None]] = None,
+               eager: bool = False) -> asyncio.Task:
         """Spawns an environment task. Without a done callback, an exception it ends with is a fault."""
-        return self._tasks.spawn(coro, on_done or self._retrieve_fault)
+        return self._tasks.spawn(coro, on_done or self._retrieve_fault, eager)
 
     def _retrieve_fault(self, task: asyncio.Task) -> Optional[BaseException]:
         """Retrieves the exception of a finished environment task, and records it as a fault."""
