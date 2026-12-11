@@ -4,7 +4,7 @@ from typing import List, Union, Optional, Dict, Any, Type
 from cyst.api.configuration import AuthenticationTokenConfig
 from cyst.api.environment.configuration import ObjectType
 from cyst.api.environment.platform import Platform
-from cyst.api.host.service import ActiveService, PassiveService, Service
+from cyst.api.host.service import ActiveService, PassiveService, Service, ActiveServiceWrapper
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration.host.service import ActiveServiceConfig, PassiveServiceConfig
 from cyst.api.configuration.logic.access import AuthorizationConfig, AuthenticationProviderConfig, AccessSchemeConfig, \
@@ -429,9 +429,15 @@ class Configurator:
 
             for service_cfg in node.active_services:
                 s = self._create_active_service(service_cfg, n)
-                # A wrapper is a service on the same node, joined to the service before either starts
+                # A wrapper is a service on the same node, joined to the service before either starts. Its type can be
+                # checked only once it is created: it is the class the type's creation function gives.
                 if service_cfg.wrapper:
                     w = self._create_active_service(service_cfg.wrapper, n)
+                    if not isinstance(w.active_service, ActiveServiceWrapper):
+                        raise ConfigurationError(f"The wrapper '{ServiceImpl.cast_from(w).id}' of the service "
+                                                 f"'{ServiceImpl.cast_from(s).id}' is of the type "
+                                                 f"'{service_cfg.wrapper.type}', which doesn't implement "
+                                                 f"ActiveServiceWrapper.")
                     self._platform.configuration.service.wrap_active_service(w, s)
             
             # TODO: The firewall's ID is definitely wrong in the new naming scheme

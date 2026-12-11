@@ -94,16 +94,17 @@ class Environment(ABC):
         :rtype: Platform
         """
 
-    @versionchanged(version="0.7.0", reason="The given configuration items are not modified. Invalid configuration raises ConfigurationError.")
+    @versionchanged(version="0.7.0", reason="The given configuration items are not modified. Invalid configuration "
+                                            "raises ConfigurationError. It can be called only once.")
     @abstractmethod
     def configure(self, *config_item: ConfigItem, parameters: Dict[str, Any] | None = None) -> 'Environment':
         """
         Configures the environment, according to provided configuration items. The items are not modified: the
         environment processes a copy of them (parameters, names, IDs), which get_configuration() of the general
-        configuration returns. This function can be called repeatedly, however, each subsequent call replaces the
-        previous configuration. Therefore, a configuration must be done at once and every later change in the
-        environment setup must be done through the :class:`cyst.api.environment.configuration.EnvironmentConfiguration`
-        interface.
+        configuration returns. It can be called only once, so a configuration is given at once; every later change in
+        the environment setup is done through the
+        :class:`cyst.api.environment.configuration.EnvironmentConfiguration` interface. A second call raises, also
+        after a call that failed: that one may have created a part of the configuration already.
 
         :param config_item: One or more configuration items. The number of items can be arbitrary and it is not
             order-dependent.
@@ -122,6 +123,7 @@ class Environment(ABC):
         :raises ConfigurationError: If the configuration is invalid, e.g., an ID is used twice, or an item refers to one
             that doesn't exist (see :class:`cyst.api.environment.errors.ConfigurationError`).
         :raises DeploymentHookError: If a deployment hook can't prepare the infrastructure of a configured service.
+        :raises RuntimeError: If the environment was configured already.
         """
 
     @versionchanged(version="0.7.0", reason="What can't be created from its input raises ConfigurationError.")

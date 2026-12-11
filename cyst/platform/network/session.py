@@ -6,6 +6,7 @@ from netaddr import IPAddress
 
 from cyst.api.network.node import Node
 from cyst.api.network.session import Session, SessionKind
+from cyst.api.environment.errors import ConfigurationError
 
 from cyst.platform.network.elements import Hop, Endpoint, Resolver
 
@@ -24,7 +25,7 @@ class SessionImpl(Session):
 
         # TODO Remove owners. They don't work and the are not needed
         if not owner:
-            raise Exception("Cannot create a session without an owner")
+            raise ConfigurationError("Cannot create a session without an owner")
 
         self._owner = owner
         self._parent: Optional[SessionImpl] = None
@@ -36,7 +37,7 @@ class SessionImpl(Session):
         #     raise Exception("Cannot link sessions with different owners")
 
         if not path:
-            raise Exception("Cannot create a session without a path")
+            raise ConfigurationError("Cannot create a session without a path")
 
         self._path: List[Hop] = path
 
@@ -53,7 +54,7 @@ class SessionImpl(Session):
                 hop.dst.ip = resolver.resolve_ip(hop.dst.id, hop.dst.port)
 
         if self._parent and self._parent.endpoint == self._path[-1].dst:
-            raise Exception("Cannot create a session sharing an endpoint with a parent")
+            raise ConfigurationError("Cannot create a session sharing an endpoint with a parent")
 
     class ForwardIterator(Iterable):
         def __init__(self, session: 'SessionImpl') -> None:

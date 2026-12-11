@@ -83,6 +83,8 @@ class _Environment(Environment, PlatformInterface):
         # from another thread exclusive.
         self._in_run = False
         self._lifecycle_lock = threading.RLock()
+        # configure() was called
+        self._configured = False
         # Real time spent in run(), for max_real_time: the time of the run() in progress, and before it
         self._run_started: Optional[float] = None
         self._real_time_used = 0.0
@@ -386,6 +388,13 @@ class _Environment(Environment, PlatformInterface):
             pass
 
     def configure(self, *config_item: ConfigItem, parameters: dict[str, Any] | None = None) -> Environment:
+        # Once only: a configuration isn't replaced. A call that failed counts too, it may have created a part of the
+        # configuration already.
+        if self._configured:
+            raise RuntimeError("The environment can be configured only once, and it was configured already. Later "
+                               "changes go through EnvironmentConfiguration.")
+        self._configured = True
+
         # Preprocess all configuration items for easier platform management
         self._general_configuration.preprocess(parameters, *config_item)
         # Configure general stuff

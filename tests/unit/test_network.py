@@ -49,7 +49,7 @@ class TestInterface(unittest.TestCase):
         self.assertEqual(i1.mask, None, "Empty mask constructor")
 
         # Setting mask without IP
-        with self.assertRaises(Exception):
+        with self.assertRaises(ConfigurationError):
             set_iface(i1, mask="255.255.255.0")
 
         i2 = create_iface(ip="127.0.0.1")
@@ -61,7 +61,7 @@ class TestInterface(unittest.TestCase):
             create_iface(ip="276.0.0.1")
 
         # Mask without IP
-        with self.assertRaises(Exception):
+        with self.assertRaises(ConfigurationError):
             create_iface(mask="255.255.255.0")
 
         i5 = create_iface(ip="10.0.0.2", mask="255.0.0.0")
@@ -166,7 +166,7 @@ class TestSessions(unittest.TestCase):
         add_connection(node1, node2, 0, 0)
         add_connection(node2, node3, 1, 0)
 
-        with self.assertRaises(Exception):
+        with self.assertRaises(ConfigurationError):
             create_session("", [node1, node2, node3])
 
         s1 = create_session("node1", [node1, node2, node3])
@@ -243,10 +243,10 @@ class TestSessions(unittest.TestCase):
         with self.assertRaises(StopIteration):
             next(it)
 
-        with self.assertRaises(Exception):
+        with self.assertRaises(KeyError):
             create_session("user2", ["node6", "node7"], parent=s3)
 
-        with self.assertRaises(Exception):
+        with self.assertRaises(ConfigurationError):
             create_session("user1", [node2, node3], parent=s1)
 
         it2 = s3.reverse_iterator

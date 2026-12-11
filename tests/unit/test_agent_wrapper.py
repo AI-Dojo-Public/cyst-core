@@ -33,6 +33,7 @@ from cyst.api.host.service import ActiveService, ActiveServiceDescription, Activ
 from cyst.api.host.translator import Translator, TranslatorDescription
 from cyst.api.network.node import Node
 from cyst.api.utils.duration import secs
+from cyst.api.environment.errors import ConfigurationError
 
 AGENT_IP = IPAddress("10.0.0.2")
 OTHER_IP = IPAddress("10.0.0.3")
@@ -254,8 +255,10 @@ class ConfiguredTest(WrapperTestCase):
         configuration[1].active_services[0].wrapper = ActiveServiceConfig(
             type="test_scripted", name="wrapper", owner="root", access_level=AccessLevel.LIMITED)
 
-        with self.assertRaisesRegex(TypeError, "ActiveServiceWrapper"):
+        # A configuration error, naming both services; the runtime wrap_active_service() raises TypeError instead
+        with self.assertRaisesRegex(ConfigurationError, "'b.wrapper' of the service 'b.other'.*ActiveServiceWrapper"):
             env.configure(*configuration)
+        self.assertEqual(env.control.state, EnvironmentState.CREATED)
 
     def test_0010_a_traffic_processor_cant_have_a_wrapper(self):
         env = self.create()
