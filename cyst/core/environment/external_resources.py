@@ -1,195 +1,199 @@
 import asyncio
+import codecs
 import heapq
-import os
-import pathlib
-import urllib
-import urllib.request
+import io
 
-from enum import Enum, auto
+import requests
+
 from heapq import heappush, heappop
-from typing import Union, Optional, Type, Dict, Tuple, List, Any
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 from urllib.parse import urlparse, ParseResult
-
-from netaddr import IPAddress
+from urllib.request import url2pathname
 
 from cyst.api.environment.clock import Clock
-from cyst.api.environment.message import Resource as ResourceMsg, T, MessageType, Status, StatusValue, StatusOrigin
-from cyst.api.environment.messaging import EnvironmentMessaging
-from cyst.api.environment.external import ExternalResources, Resource, ResourcePersistence, ResourceImpl
-from cyst.api.host.service import Service, ActiveService
-from cyst.api.logic.access import Authorization, AuthenticationToken, AuthenticationTarget
-from cyst.api.logic.metadata import Metadata
-from cyst.api.network.session import Session
+from cyst.api.environment.errors import ConfigurationError
+from cyst.api.environment.external import ExternalResources, Resource, ResourceDriver, ResourceDescription, Content
 from cyst.api.utils.counter import Counter
 from cyst.api.utils.duration import Duration, secs
 
 
-class ResourcesState(Enum):
-    CREATED = auto()
-    INIT = auto()
-    OPENED = auto()
-    CLOSED = auto()
-
-class ResourceOp(Enum):
-    SEND = auto()
-    FETCH = auto()
-
-
 # ----------------------------------------------------------------------------------------------------------------------
-# Resource message is just a thin wrapper over resource contents to enable correct calling of process_message() of
-# active services.
-class ResourceMessage(ResourceMsg):
-    def __init__(self, path: str, status: Status, data: str):
-        self._path = path
-        self._status = status
-        self._data = data
-        self._id = Counter().get("message")
+class OpenedResource(Resource):
+    """A resource opened with open(): its driver, until it is closed."""
+
+    def __init__(self, url: str, driver: ResourceDriver) -> None:
+        self._url = url
+        self.driver = driver
+        self.closed = False
 
     @property
-    def type(self) -> MessageType:
-        return MessageType.RESOURCE
-
-    @property
-    def id(self) -> int:
-        return self._id
-
-    @property
-    def path(self) -> str:
-        return self._path
-
-    @property
-    def status(self) -> Status:
-        return self._status
-
-    @property
-    def data(self) -> Optional[str]:
-        return self._data
-
-    # ------------------------------------------------------------------------------------------------------------------
-    # Unfortunately, these have to be implemented
-    @property
-    def src_ip(self) -> Optional[IPAddress]:
-        raise NotImplementedError("Resources do not implement ordinary Message attributes.")
-
-    @property
-    def dst_ip(self) -> Optional[IPAddress]:
-        raise NotImplementedError("Resources do not implement ordinary Message attributes.")
-
-    @property
-    def src_service(self) -> Optional[str]:
-        raise NotImplementedError("Resources do not implement ordinary Message attributes.")
-
-    @property
-    def dst_service(self) -> str:
-        raise NotImplementedError("Resources do not implement ordinary Message attributes.")
-
-    @property
-    def session(self) -> Optional[Session]:
-        raise NotImplementedError("Resources do not implement ordinary Message attributes.")
-
-    @property
-    def auth(self) -> Optional[Union[Authorization, AuthenticationToken, AuthenticationTarget]]:
-        raise NotImplementedError("Resources do not implement ordinary Message attributes.")
-
-    @property
-    def ttl(self) -> int:
-        raise NotImplementedError("Resources do not implement ordinary Message attributes.")
-
-    @property
-    def metadata(self) -> Metadata:
-        raise NotImplementedError("Resources do not implement ordinary Message attributes.")
-
-    @property
-    def platform_specific(self) -> Dict[str, Any]:
-        raise NotImplementedError("Resources do not implement ordinary Message attributes.")
-
-    def cast_to(self, type: Type[T]) -> T:
-        raise NotImplementedError("Resources do not implement ordinary Message attributes.")
-
-# ----------------------------------------------------------------------------------------------------------------------
-# TODO: FileResource is internally synchronous. Which is not such a problem for intended use cases, but it should
-#       probably be rewritten using aiofiles library.
-class FileResource(ResourceImpl):
-
-    def __init__(self):
-        self._path: Optional[pathlib.Path] = None
-        self._url = ""
-        self._persistent = ResourcePersistence.TRANSIENT
-        self._mode = "r"
-        self._handle = None
-        self._state = ResourcesState.CREATED
-
-    @property
-    def path(self) -> str:
+    def url(self) -> str:
         return self._url
 
-    @property
-    def persistence(self) -> ResourcePersistence:
-        return self._persistent
 
-    def init(self, path: ParseResult, params: Optional[dict[str, str]] = None, persistence: ResourcePersistence = ResourcePersistence.TRANSIENT) -> bool:
-        # TODO: In the current incarnation, when filenames are supplied as a relative path then everything breaks down.
-        self._url = str(path)
-        self._path = urllib.request.url2pathname(path.path)
-        self._persistent = persistence
+# ----------------------------------------------------------------------------------------------------------------------
+class FileDriver(ResourceDriver):
+    """
+    Files. A relative path is relative to the working directory, e.g., "file:data/weights.bin". Options, of the resource
+    or of an operation:
 
-        if params and "mode" in params:
-            self._mode = params["mode"]
+    - binary: fetch gives bytes rather than text (UTF-8); send writes bytes anyway, if given bytes,
+    - append: send appends rather than overwrites,
+    - follow: fetch gives what was added since the previous fetch, or None if nothing was, e.g., to follow a log an
+      IDS writes its alerts to; without it, fetch gives the whole file,
+    - size: with follow, a fetch gives at most that many bytes, e.g., to read a big file in chunks.
 
-        self._state = ResourcesState.INIT
+    The file I/O runs in a thread, so that it doesn't block the event loop.
+    """
 
-        return True
+    def __init__(self) -> None:
+        self._path: Optional[Path] = None
+        self._options: Dict[str, Any] = {}
+        # Where the next followed fetch starts, and the decoder of the text read so far, which keeps a character split
+        # between two fetches and translates newlines, as reading the whole file as text does
+        self._position = 0
+        self._decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")(), translate=True)
 
-    def open(self) -> None:
-        try:
-            self._handle = open(self._path, self._mode)
-        except Exception as e:
-            raise RuntimeError(f"Failed to open a file with path '{self._path}' and mode '{self._mode}'. Reason: " + str(e))
+    async def open(self, url: ParseResult, options: Dict[str, Any]) -> None:
+        self._path = Path(url2pathname(url.path))
+        self._options = options
 
-        self._state = ResourcesState.OPENED
+    async def close(self) -> None:
+        pass
 
-    def close(self) -> None:
-        self._handle.close()
-        self._state = ResourcesState.CLOSED
+    def _option(self, options: Dict[str, Any], name: str) -> bool:
+        return bool(options.get(name, self._options.get(name, False)))
 
-    async def send(self, data: str, params: Optional[dict[str, str]] = None) -> int:
-        if ("w" in self._mode) or ("a" in self._mode):
-            self._handle.write(data)
-        else:
-            raise RuntimeError("File not opened for writing")
-        return len(data)
+    async def fetch(self, options: Dict[str, Any]) -> Optional[Content]:
+        binary = self._option(options, "binary")
+        if not self._option(options, "follow"):
+            if binary:
+                return await asyncio.to_thread(self._path.read_bytes)
+            return await asyncio.to_thread(self._path.read_text, encoding="utf-8")
 
-    async def receive(self, params: Optional[dict[str, str]] = None) -> str:
-        if "r" in self._mode:
-            data = self._handle.read()
-            return data
-        else:
-            raise RuntimeError("File not opened for reading")
+        size = options.get("size", self._options.get("size")) or -1
+
+        def read() -> bytes:
+            with open(self._path, "rb") as f:
+                f.seek(self._position)
+                return f.read(size)
+
+        data = await asyncio.to_thread(read)
+        self._position += len(data)
+        content = data if binary else self._decoder.decode(data)
+        return content or None
+
+    async def send(self, data: Content, options: Dict[str, Any]) -> None:
+        mode = ("a" if self._option(options, "append") else "w") + ("b" if isinstance(data, bytes) else "")
+
+        def write():
+            with open(self._path, mode, **({} if isinstance(data, bytes) else {"encoding": "utf-8"})) as f:
+                f.write(data)
+
+        await asyncio.to_thread(write)
+
+
+file_resource_description = ResourceDescription(
+    scheme="file",
+    version="1.0.0",
+    description="Files, read whole, followed, or in chunks, and written, as text or bytes.",
+    creation_fn=FileDriver
+)
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+class WebDriver(ResourceDriver):
+    """
+    HTTP and HTTPS, through requests. An opened resource is a session: it keeps connections, cookies and headers.
+    Options, of the resource or of an operation:
+
+    - binary: fetch gives bytes rather than text,
+    - headers: HTTP headers, a dictionary,
+    - params: the query parameters, a dictionary,
+    - method: the method of send, POST by default; fetch always uses GET,
+    - timeout: how long, in real seconds, a request may take before it fails; it has nothing to do with the duration of
+      an operation, which is in the platform's time,
+    - auth, verify: passed to requests as they are.
+
+    A response with an error status raises requests.HTTPError. The body of a response to send is not kept. Each request
+    runs in a thread, so that it doesn't block the event loop.
+    """
+
+    def __init__(self) -> None:
+        self._url = ""
+        self._options: Dict[str, Any] = {}
+        self._session: Optional[requests.Session] = None
+
+    async def open(self, url: ParseResult, options: Dict[str, Any]) -> None:
+        self._url = url.geturl()
+        self._options = options
+        self._session = requests.Session()
+
+    async def close(self) -> None:
+        if self._session:
+            self._session.close()
+
+    def _request(self, method: str, options: Dict[str, Any], data: Optional[Content] = None) -> requests.Response:
+        merged = {**self._options, **options}
+        arguments = {name: merged[name] for name in ("headers", "params", "timeout", "auth", "verify") if name in merged}
+        response = self._session.request(method, self._url, data=data, **arguments)
+        response.raise_for_status()
+        return response
+
+    async def fetch(self, options: Dict[str, Any]) -> Optional[Content]:
+        response = await asyncio.to_thread(self._request, "GET", options)
+        binary = options.get("binary", self._options.get("binary", False))
+        return (response.content if binary else response.text) or None
+
+    async def send(self, data: Content, options: Dict[str, Any]) -> None:
+        method = options.get("method", self._options.get("method", "POST"))
+        await asyncio.to_thread(self._request, method, options, data)
+
+
+http_resource_description = ResourceDescription(
+    scheme="http",
+    version="1.0.0",
+    description="HTTP, through requests: fetch is a GET, send a POST or another method.",
+    creation_fn=WebDriver
+)
+
+https_resource_description = ResourceDescription(
+    scheme="https",
+    version="1.0.0",
+    description="HTTPS, through requests: fetch is a GET, send a POST or another method.",
+    creation_fn=WebDriver
+)
 
 
 # ----------------------------------------------------------------------------------------------------------------------
 class ExternalResourcesImpl(ExternalResources):
-    def __init__(self, loop: asyncio.AbstractEventLoop, clock: Clock):
+    """
+    The external resources of an environment. An operation runs as a task of its own, outside the run loop's tasks, so
+    that time can advance while its I/O is in flight; its result is delivered to the awaiting caller by the run loop, no
+    earlier than its deadline (see collect_at()).
+    """
+
+    def __init__(self, loop: asyncio.AbstractEventLoop, clock: Clock,
+                 descriptions: Optional[List[ResourceDescription]] = None) -> None:
         self._loop = loop
         self._clock = clock
+        self._descriptions: Dict[str, ResourceDescription] = {d.key: d for d in descriptions or []}
 
-        # Operations in flight, by the name of their task, with their deadline
-        self._tasks: Dict[str, Tuple[Union[asyncio.Future, ActiveService], asyncio.Task, Resource, float]] = {}
+        # Operations in flight, with the future their caller awaits and their deadline
+        self._in_flight: Dict[asyncio.Task, Tuple[asyncio.Future, float]] = {}
         # Finished operations waiting for their deadline
-        self._finished: List[Tuple[float, int, Union[asyncio.Future, ActiveService], asyncio.Task, Resource]] = []
+        self._finished: List[Tuple[float, int, asyncio.Future, asyncio.Task]] = []
         # The deadlines of all operations not yet delivered
         self._pending: List[float] = []
+        # The resources opened and not closed yet
+        self._opened: List[OpenedResource] = []
 
-        # Set by the environment: owned futures, and spawning of environment tasks
+        # Set by the environment: owned futures
         self._environment_tasks = None
-        self._spawn = None
 
-        self._resources: dict[str, Union[Type, ResourceImpl]] = {}
-        self.register_resource("file", FileResource)
-
-    def attach(self, tasks, spawn) -> None:
+    def attach(self, tasks, spawn=None) -> None:
         self._environment_tasks = tasks
-        self._spawn = spawn
 
     @staticmethod
     def cast_from(o: ExternalResources) -> 'ExternalResourcesImpl':
@@ -198,151 +202,110 @@ class ExternalResourcesImpl(ExternalResources):
         else:
             raise ValueError("Malformed underlying object passed with the ExternalResources interface")
 
-    def register_resource(self, scheme: str, resource: Union[Type, ResourceImpl]) -> bool:
-        if scheme in self._resources:
-            raise RuntimeError(f"Attempting to register already registered resource for scheme {scheme}")
+    # ------------------------------------------------------------------------------------------------------------------
+    # The interface
+    async def open(self, url: str, options: Optional[Dict[str, Any]] = None) -> Resource:
+        driver, parsed = self._driver(url)
+        await driver.open(parsed, dict(options or {}))
+        resource = OpenedResource(url, driver)
+        self._opened.append(resource)
+        return resource
+
+    async def close(self, resource: Resource) -> None:
+        opened = self._opened_resource(resource)
+        if opened.closed:
+            return
+        opened.closed = True
+        self._opened.remove(opened)
+        await opened.driver.close()
+
+    async def fetch(self, resource: Union[str, Resource], options: Optional[Dict[str, Any]] = None,
+                    duration: Duration = secs(0)) -> Optional[Content]:
+        return await self._operation(resource, options, duration, lambda driver, o: driver.fetch(o))
+
+    async def send(self, resource: Union[str, Resource], data: Content, options: Optional[Dict[str, Any]] = None,
+                   duration: Duration = secs(0)) -> None:
+        await self._operation(resource, options, duration, lambda driver, o: driver.send(data, o))
+
+    # ------------------------------------------------------------------------------------------------------------------
+    # Operations
+    def _driver(self, url: str) -> Tuple[ResourceDriver, ParseResult]:
+        parsed = urlparse(url)
+        if not parsed.scheme:
+            raise ConfigurationError(f"The URL '{url}' has no scheme, e.g., 'file:'.")
+        description = self._descriptions.get(parsed.scheme)
+        if description is None:
+            raise ConfigurationError(f"No resource driver is registered for the scheme '{parsed.scheme}' of the URL "
+                                     f"'{url}'. The registered ones are: {', '.join(self._descriptions) or 'none'}.")
+        return description.creation_fn(), parsed
+
+    @staticmethod
+    def _opened_resource(resource: Resource) -> OpenedResource:
+        if not isinstance(resource, OpenedResource):
+            raise ValueError(f"The resource {resource!r} was not opened by the environment's open().")
+        return resource
+
+    async def _operation(self, resource: Union[str, Resource], options: Optional[Dict[str, Any]], duration: Duration,
+                         operation: Callable[[ResourceDriver, Dict[str, Any]], Awaitable[Any]]) -> Any:
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is not self._loop or self._environment_tasks is None:
+            raise RuntimeError("External resources can be used only during a run, from the environment's tasks.")
+
+        options = dict(options or {})
+        if isinstance(resource, str):
+            # A URL is opened for the operation, with its options, and closed after it
+            driver, parsed = self._driver(resource)
+
+            async def io():
+                await driver.open(parsed, options)
+                try:
+                    return await operation(driver, options)
+                finally:
+                    await driver.close()
         else:
-            if (isinstance(resource, type) and not issubclass(resource, ResourceImpl)) and not isinstance(resource, ResourceImpl):
-                raise RuntimeError(f"Resource of wrong type (not implementing ResourceImpl) passed for registration: {resource}")
-            self._resources[scheme] = resource
-            return True
+            opened = self._opened_resource(resource)
+            if opened.closed:
+                raise RuntimeError(f"The resource '{opened.url}' is closed.")
 
-    def create_resource(self, path: str, params: Optional[dict[str, str]] = None, persistence: ResourcePersistence = ResourcePersistence.TRANSIENT) -> Resource:
-        parsed_path = urlparse(path)
+            def io():
+                return operation(opened.driver, options)
 
-        if not parsed_path.scheme:
-            raise RuntimeError(f"Resource path does not contain a scheme: {parsed_path}")
-
-        if parsed_path.scheme not in self._resources:
-            raise RuntimeError(f"Could not create a resource of unknown scheme {parsed_path.scheme}")
-
-        resource_template = self._resources[parsed_path.scheme]
-        if isinstance(resource_template, type):
-            r: ResourceImpl = resource_template()
-        else:
-            r = resource_template
-        r.init(parsed_path, params, persistence)  # Init should throw exception which gets caught by the Task
-
-        if persistence == ResourcePersistence.PERSISTENT:
-            r.open()
-
-        return r
-
-    def release_resource(self, resource: Resource) -> None:
-        if resource.persistence == ResourcePersistence.PERSISTENT:
-            if isinstance(resource, ResourceImpl):
-                resource.close()
-
-    async def send_async(self, resource: Union[str, Resource], data: str, params: Optional[dict[str, str]] = None, timeout: Duration = secs(0)) -> int:
-        r = resource
-        if isinstance(resource, str):
-            r = self.create_resource(resource, params)
-
-        if not isinstance(r, ResourceImpl):
-            raise RuntimeError("Malformed object passed with Resource interface.")
-
-        if r.persistence == ResourcePersistence.TRANSIENT:
-            r.open()
-
-        result = await self._schedule_task(r, ResourceOp.SEND, data, params, timeout)
-
-        if r.persistence == ResourcePersistence.TRANSIENT:
-            r.close()
-
-        return result
-
-    # Not really nice code duplication. But I still need to decide on whether jump into the rabbit hole and go full-on
-    # on asyncio processing in the engine.
-    def send(self, resource: Union[str, Resource], data: str, params: Optional[dict[str, str]] = None, timeout: Duration = secs(0), callback_service: Optional[ActiveService] = None) -> None:
-        r = resource
-        if isinstance(resource, str):
-            r = self.create_resource(resource, params)
-
-        if not isinstance(r, ResourceImpl):
-            raise RuntimeError("Malformed object passed with Resource interface.")
-
-        if r.persistence == ResourcePersistence.TRANSIENT:
-            r.open()
-
-        task = self._loop.create_task(r.send(data, params))
-        self._tasks[task.get_name()] = (callback_service, task, r, self._clock.current_time() + timeout.to_float())
-        task.add_done_callback(self._process_finished_tasks)
-        heappush(self._pending, self._clock.current_time() + timeout.to_float())
-
-    async def fetch_async(self, resource: Union[str, Resource], params: Optional[dict[str, str]] = None, timeout: Duration = secs(0)) -> Optional[str]:
-        r = resource
-        if isinstance(resource, str):
-            r = self.create_resource(resource, params)
-
-        if not isinstance(r, ResourceImpl):
-            raise RuntimeError("Malformed object passed with Resource interface.")
-
-        if r.persistence == ResourcePersistence.TRANSIENT:
-            r.open()
-
-        result = await self._schedule_task(r, ResourceOp.FETCH, "", params, timeout)
-
-        if r.persistence == ResourcePersistence.TRANSIENT:
-            r.close()
-
-        return result
-
-    def fetch(self, resource: Union[str, Resource], params: Optional[dict[str, str]] = None, timeout: Duration = secs(0), callback_service: Optional[ActiveService] = None) -> None:
-        r = resource
-        if isinstance(resource, str):
-            r = self.create_resource(resource, params)
-
-        if not isinstance(r, ResourceImpl):
-            raise RuntimeError("Malformed object passed with Resource interface.")
-
-        if r.persistence == ResourcePersistence.TRANSIENT:
-            r.open()
-
-        task = self._loop.create_task(r.receive(params))
-        self._tasks[task.get_name()] = (callback_service, task, r, self._clock.current_time() + timeout.to_float())
-        task.add_done_callback(self._process_finished_tasks)
-        heappush(self._pending, self._clock.current_time() + timeout.to_float())
-
-    async def _schedule_task(self, resource: ResourceImpl, resource_op: ResourceOp, data: str, params: Optional[dict[str, str]], timeout: Duration = secs(0)) -> None | str | int:
-        # A future the environment owns: the awaiting task is blocked, and time may advance up to the deadline.
-        future = self._environment_tasks.future() if self._environment_tasks else self._loop.create_future()
-
-        if resource_op == ResourceOp.SEND:
-            task = self._loop.create_task(resource.send(data, params))
-        else:
-            task = self._loop.create_task(resource.receive(params))
-
-        deadline = self._clock.current_time() + timeout.to_float()
-        self._tasks[task.get_name()] = (future, task, resource, deadline)
-        task.add_done_callback(self._process_finished_tasks)
+        # A future the environment owns: the awaiting task is blocked, and time may advance up to the deadline
+        future = self._environment_tasks.future()
+        deadline = self._clock.current_time() + duration.to_float()
+        task = self._loop.create_task(io())
+        self._in_flight[task] = (future, deadline)
         heappush(self._pending, deadline)
+        task.add_done_callback(self._finish)
 
-        await future
-        return future.result()
+        return await future
 
-    def _process_finished_tasks(self, task: asyncio.Task):
-        # Move task to finished
-        future_or_service, _, resource, deadline = self._tasks[task.get_name()]
-        heappush(self._finished, (deadline, Counter().get("resource"), future_or_service, task, resource))
-        del self._tasks[task.get_name()]
-
-        if resource.persistence == ResourcePersistence.TRANSIENT:
-            if isinstance(resource, ResourceImpl):
-                resource.close()
-
+    def _finish(self, task: asyncio.Task) -> None:
+        future, deadline = self._in_flight.pop(task)
+        heappush(self._finished, (deadline, Counter().get("resource"), future, task))
         if self._environment_tasks:
             self._environment_tasks.activity()
 
-    # The run loop's view: an operation's timeout is its minimum duration. Its result
-    # is delivered no earlier than its deadline and no earlier than its completion; time doesn't move past the deadline
-    # while it is in flight.
+    async def release(self) -> None:
+        """Ends what the run left: cancels the operations in flight, and closes the opened resources."""
+        for task in list(self._in_flight):
+            task.cancel()
+        for resource in list(self._opened):
+            await self.close(resource)
+
+    # ------------------------------------------------------------------------------------------------------------------
+    # The run loop's view: an operation's duration is its minimum. Its result is delivered no earlier than its deadline
+    # and no earlier than its completion; time doesn't move past the deadline while it is in flight.
     def next_deadline(self) -> Optional[float]:
         """The earliest deadline of an operation not yet delivered."""
         return self._pending[0] if self._pending else None
 
     def in_flight_deadline_reached(self, current_time: float) -> bool:
         """Whether an operation still in flight has reached its deadline."""
-        return any(deadline <= current_time for _, _, _, deadline in self._tasks.values())
+        return any(deadline <= current_time for _, deadline in self._in_flight.values())
 
     def active(self) -> bool:
         """Whether an operation is in flight or waits for delivery."""
@@ -350,32 +313,23 @@ class ExternalResourcesImpl(ExternalResources):
 
     def collect_at(self, current_time: float) -> int:
         """Delivers the finished operations whose deadline has come."""
-        task_count = 0
+        count = 0
 
         while self._finished and self._finished[0][0] <= current_time:
-            deadline, _, future_or_service, task, resource = heappop(self._finished)
+            deadline, _, future, task = heappop(self._finished)
             self._pending.remove(deadline)
-            task_count += 1
+            count += 1
 
-            if isinstance(future_or_service, asyncio.Future):
-                if task.exception():
-                    future_or_service.set_exception(task.exception())
-                else:
-                    future_or_service.set_result(task.result())
-            # A service to call back; without one (a send nobody cares about), the result is dropped.
-            elif future_or_service:
-                if not task.exception():
-                    status = Status(StatusOrigin.SYSTEM, StatusValue.SUCCESS)
-                    message = ResourceMessage(resource.path, status, task.result())
-                else:
-                    status = Status(StatusOrigin.SYSTEM, StatusValue.ERROR)
-                    message = ResourceMessage(resource.path, status, str(task.exception()))
-                if self._spawn:
-                    self._spawn(future_or_service.process_message(message))
-                else:
-                    self._loop.create_task(future_or_service.process_message(message))
+            if future.done():
+                continue
+            if task.cancelled():
+                future.cancel()
+            elif task.exception():
+                future.set_exception(task.exception())
+            else:
+                future.set_result(task.result())
 
-        if task_count:
+        if count:
             heapq.heapify(self._pending)
 
-        return task_count
+        return count

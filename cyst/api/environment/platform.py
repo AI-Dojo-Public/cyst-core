@@ -95,8 +95,7 @@ class Platform(Plugin, ABC):
         Provides access to messaging within the platform. Considering the variable nature of different platforms, they
         are expected to supply their own implementation of different messages (
         :class:`cyst.api.environment.message.Message`, :class:`cyst.api.environment.message.Request`,
-        :class:`cyst.api.environment.message.Response`, :class:`cyst.api.environment.message.Timeout`). They do not have
-        to implement :class:`cyst.api.environment.message.Resource`, as this is a domain of the core.
+        :class:`cyst.api.environment.message.Response`, :class:`cyst.api.environment.message.Timeout`).
 
         :return: An environment messaging interface.
         """

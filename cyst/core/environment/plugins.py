@@ -12,6 +12,7 @@ from cyst.api.environment.platform_specification import PlatformSpecification, P
 from cyst.api.environment.plugins import PluginEntry, PluginOutcome, PluginReport, PluginResolutionError, \
     PluginDescription, Plugin
 from cyst.api.environment.stores import DataStoreDescription
+from cyst.api.environment.external import ResourceDescription
 from cyst.api.host.deployment import DeploymentHookDescription
 from cyst.api.host.service import ActiveServiceDescription
 from cyst.api.host.translator import TranslatorDescription
@@ -133,6 +134,7 @@ GROUPS: Dict[str, PluginGroup] = {group.name: group for group in [
     _ModelGroup("cyst.models", BehavioralModelDescription),
     _HookGroup("cyst.deployment_hooks", DeploymentHookDescription),
     PluginGroup("cyst.translators", TranslatorDescription),
+    PluginGroup("cyst.resources", ResourceDescription),
 ]}
 
 class LivePlugins:

@@ -46,8 +46,8 @@ packages = [
     semver = ">=3.0.2"
     networkx = ">=3.2.1"
     cachetools = ">=5.3.2"
-    # 0.29.0 and newer reject IPAddress and ServiceParameter (py-flags) fields in the configuration classes
     jsonschema = ">=4.18"
+    requests = ">=2.31"
     jsonpickle = ">=3.0.2"
     deprecated = "^1.2.18"
     sqlalchemy = "^2.0.41"
@@ -91,6 +91,11 @@ packages = [
 [tool.poetry.plugins."cyst.platforms"]
     cyst_simulated_time="cyst.platform.main:simulated_time_platform_description"
     cyst_real_time="cyst.platform.main:real_time_platform_description"
+
+[tool.poetry.plugins."cyst.resources"]
+    file="cyst.core.environment.external_resources:file_resource_description"
+    http="cyst.core.environment.external_resources:http_resource_description"
+    https="cyst.core.environment.external_resources:https_resource_description"
 
 [tool.poetry.plugins."cyst.data_stores"]
     data_store_memory="cyst.core.environment.data_store_memory:data_store_memory_description"

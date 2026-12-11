@@ -1,304 +1,216 @@
 from abc import ABC, abstractmethod
-from deprecated.sphinx import versionchanged
-from enum import Enum
-from typing import Union, Optional, Type
+from dataclasses import dataclass
+from deprecated.sphinx import versionadded, versionchanged
+from typing import Any, Callable, Dict, Optional, Union
 from urllib.parse import ParseResult
 
-
-from cyst.api.host.service import ActiveService
+from cyst.api.environment.plugins import Plugin, PluginDescription
 from cyst.api.utils.duration import Duration, secs
 
-class ResourcePersistence(Enum):
-    """
-    Resources can be created in one of the two modes - transient and persistent. In the transient mode, they are
-    opened and closed for each operation on them. In the persistent mode, they get opened on the first operation
-    and must be closed via the :func:`release_resource` function.
 
-    Possible values:
-        :TRANSIENT: Open/close on each operation.
-        :PERSISTENT: Stay opened after the first operation.
-
-    """
-    TRANSIENT = 0
-    PERSISTENT = 1
+#: The content of a resource: text or bytes, as the resource gives it.
+Content = Union[str, bytes]
 
 
+@versionchanged(version="0.7.0", reason="An opened resource, as open() returns it; nothing to implement.")
 class Resource(ABC):
     """
-    Resource interface represents an interface that is user-facing. A user does not interact with the resource directly,
-    but is instead using the :class:`ExternalResources` interface. Therefore, this interface provides only some minimal
-    information about the resource.
+    An opened resource, e.g., a connection to a service outside the simulation. It stays open until it is closed, or
+    until the environment is cleaned up.
     """
-    @property
-    @abstractmethod
-    def path(self) -> str:
-        """
-        The URL of the resource. Technically, many different resources can share the same URL and be differentiated just
-        by the parameters that are provided with particular operations on the :class:`ExternalResources` interface.
-        Therefore, this property is only informative.
-        """
 
     @property
     @abstractmethod
-    def persistence(self) -> ResourcePersistence:
+    def url(self) -> str:
         """
-        The persistence setting of the resource.
+        The URL the resource was opened with.
+
+        :return: The URL.
         """
 
 
-class ResourceImpl(Resource, ABC):
+@versionadded(version="0.7.0")
+class ResourceDriver(Plugin, ABC):
     """
-    This interface represents an implementation of a resource that is used by the :class:`ExternalResource` interface.
-    Any new or custom resources that are added to the system must inherit from both :class:`Resource` and
-    :class:`ResourceImpl`.
+    The implementation of a kind of resource, e.g., files, or a connection to an IDS. The environment creates one driver
+    for each opened resource and calls it from the event loop: all methods must not block it.
     """
-    @abstractmethod
-    def init(self, path: ParseResult, params: Optional[dict[str, str]] = None, persistence: ResourcePersistence = ResourcePersistence.TRANSIENT) -> bool:
-        """
-        This function is called when the resource is initialized after being created.
-
-        :param path: The result of urllib.parse() call on the URL. The scheme is always guaranteed to be the same as
-            the one used when this resource was registered.
-        :type path: ParseResult
-
-        :param params: Arbitrary parameters that may be required for resource initialization. If the resource is created
-            implicitly via the ExternalResources interface, these parameters are shared with the call to
-            :func:`send`/:func:`receive`.
-        :type params: Optional[dict[str, str]]
-
-        :param persistence: Persistence of a result. Implicitly created resources are always transient.
-        :type persistence: ResourcePersistence
-
-        :return: True if the resource was successfully created and False otherwise.
-        """
 
     @abstractmethod
-    def open(self) -> None:
+    async def open(self, url: ParseResult, options: Dict[str, Any]) -> None:
         """
-        This function is called prior to send/receive functions. It should prepare the resource for interactions.
+        Opens the resource.
+
+        :param url: The URL, parsed. Its scheme is the one the driver is registered for.
+        :type url: ParseResult
+
+        :param options: Options of the resource, e.g., whether a file is read as bytes. They are up to the driver.
+        :type options: Dict[str, Any]
 
         :return: None
         """
 
     @abstractmethod
-    def close(self) -> None:
+    async def close(self) -> None:
         """
-        This function closes the resource. Any interaction after closing should fail. Close is either called immediately
-        after :func:`send`/:func:`receive` operation for transient resources, or called when the resource is released
-        for persistent ones.
+        Closes the resource. It is called once, after the last operation.
 
         :return: None
         """
 
     @abstractmethod
-    async def send(self, data: str, params: Optional[dict[str, str]] = None) -> int:
+    async def fetch(self, options: Dict[str, Any]) -> Optional[Content]:
         """
-        This function sends the data to the resource, e.g., writes to the socket, writes to a file, or inserts into
-        a database. Due to its async nature, you should utilize the async I/O operations, as the sync ones can
-        disturb the execution of the rest of the processing.
+        Fetches what the resource has: the content of a file, or what has arrived from a service since the last fetch.
+        It doesn't wait for anything to arrive: if nothing has, it returns None or empty content.
 
-        :param data: The data that should be written.
-        :type data: str
+        :param options: Options of the operation, up to the driver.
+        :type options: Dict[str, Any]
 
-        :param params: Arbitrary parameters that modify the send operation. If the resource was implicitly created,
-            these parameters may contain ones that are related to resource creation.
-        :type params: Optional[dict[str, str]]
-
-        :return: The number of characters that were actually written, even though the expectation here is that this
-            function sends all the data or fails.
+        :return: The content, or None if there is nothing.
         """
 
     @abstractmethod
-    async def receive(self, params: Optional[dict[str, str]] = None) -> Optional[str]:
+    async def send(self, data: Content, options: Dict[str, Any]) -> None:
         """
-        This function read the data from the resource. Due to its async nature, you should utilize the async I/O
-        operations, as the sync ones can disturb the execution of the rest of the processing.
+        Sends data to the resource, e.g., writes it to a file, or to a service. It sends all of it, or raises.
 
-        :param params: Arbitrary parameters that modify the receive operation. If the resource was implicitly created,
-            these parameters may contain ones that are related to resource creation.
-        :type params: Optional[dict[str, str]]
+        :param data: The data.
+        :type data: Content
 
-        :return: The data received from the resource or None if nothing was available or expected, e.g., HEAD HTTP
-            request.
+        :param options: Options of the operation, up to the driver.
+        :type options: Dict[str, Any]
+
+        :return: None
         """
 
 
+@versionadded(version="0.7.0")
+@dataclass
+class ResourceDescription(PluginDescription):
+    """
+    A description of a kind of resource. It is used to register a new resource driver into the system.
+
+    :param scheme: The URL scheme the driver handles, e.g., "file". It is unique among the registered drivers.
+    :type scheme: str
+
+    :param version: The version of the plugin's own code, not of the package that distributes it. It changes only
+        when the plugin's code does. It is an opaque string: it is compared, never interpreted.
+    :type version: str
+
+    :param description: A short description of the resource.
+    :type description: str
+
+    :param creation_fn: A function that creates a driver, one for each opened resource.
+    :type creation_fn: Callable[[], ResourceDriver]
+    """
+    scheme: str
+    version: str
+    description: str
+    creation_fn: Callable[[], ResourceDriver]
+
+    @property
+    def key(self) -> str:
+        """
+        The key of the plugin, unique within its plugin group: its scheme. See
+        :class:`cyst.api.environment.plugins.PluginDescription`.
+
+        :return: The key.
+        """
+        return self.scheme
+
+
+@versionchanged(version="0.7.0", reason="One awaitable interface; resources are plugins; content is text or bytes.")
 class ExternalResources(ABC):
     """
-    External resources represent any resources that are not part of the simulation/emulation runs, such as files,
-    REST APIs, databases, etc. To maintain a sensible and consistent relation to underlying platforms and their time,
-    all such resources must be handled through this interface.
+    External resources are anything outside the simulation: files, databases, or services such as an IDS that analyzes
+    traces of the simulated traffic. All I/O with them goes through this interface, so that it is in step with the
+    platform's time.
 
-    .. warning::
-        Due to technical reasons related to dependence on an underlying platform, ExternalResources can be used only
-        in the init/post-init state, including the attempts to register custom resources. That is, resources cannot be
-        managed from the __init__ methods of behavioral models, platforms, or services.
+    Each operation has a duration: the least time it takes in the platform's time, i.e., the cost of the I/O in the
+    simulation. Its result comes no earlier than that, and no earlier than the I/O completes; time doesn't advance past
+    the end of the duration while the I/O is in flight. A duration of 0 costs no time: the simulation waits for the I/O
+    in the same instant.
 
+    The operations are awaited, e.g., in a service's run() or process_message(), a behavioral model's action_effect(),
+    or a traffic processor's process_traffic(), and only during a run. A constructor can't await, so resources are not
+    for __init__.
+
+    A resource is given by its URL, which opens it for one operation and closes it after, or opened with open() and
+    used until close(). The environment closes what is left open when it is cleaned up. The kinds of resources are
+    plugins, see :class:`ResourceDescription`; "file", "http" and "https" are built in.
     """
 
     @abstractmethod
-    def register_resource(self, scheme: str, resource: Union[Type, ResourceImpl]) -> bool:
+    async def open(self, url: str, options: Optional[Dict[str, Any]] = None) -> Resource:
         """
-        Register a given resource for given scheme.
+        Opens a resource, which stays open until close(). Opening costs no time in the simulation.
 
-        :param scheme: URL scheme, i.e., the part before ://.
-        :type scheme: str
+        :param url: The URL of the resource, with a scheme, e.g., "file:///tmp/data.bin".
+        :type url: str
 
-        :param resource: The resource can either be provided as a type that implements the Resource and ResourceImpl
-            interfaces, or it can be an object instance. If a type is provided then a new instance of the resource is
-            created for each call of :func:`create_resource`, including the implicit call in sending and fetching
-            function. If a resource instance is provided then this resource acts as a singleton and multiple interleaved
-            :func:`open` and :func:`close` calls can happen and the resource must be prepared to handle it gracefully.
-        :type resource: Union[Type, ResourceImpl]
+        :param options: Options of the resource, up to its driver.
+        :type options: Optional[Dict[str, Any]]
 
-        :return: True if the resource was successfully registered. False otherwise.
+        :return: The opened resource.
+
+        :raises ConfigurationError: If no driver is registered for the URL's scheme.
         """
 
     @abstractmethod
-    def create_resource(self, path: str, params: Optional[dict[str, str]] = None, persistence: ResourcePersistence = ResourcePersistence.TRANSIENT) -> Resource:
+    async def close(self, resource: Resource) -> None:
         """
-        Creates an instance of a resource with a given path.
+        Closes an opened resource. Closing a closed resource does nothing.
 
-        :param path: The URL of the resource. Full URL with scheme, e.g., file:// must be supplied to let system
-            choose the correct one.
-        :type path: str
-
-        :param params: Arbitrary set of parameters that will be passed to the resource's init function. If the resource
-            is a singleton (cf. :func:`register_resource`) then these parameters are ignored.
-        :type params: Optional[dict[str, str]]
-
-        :param persistence: The persistence of a resource. The :func:`create_resource` function is usually called
-            implicitly from the other functions, which set the persistence to transient. However, if you do not want
-            the resource to be created and destroyed after each call, set the persistence to
-            ResourcePersistence.PERSISTENT.
-        :type persistence: ResourcePersistence
-
-        :return: An instance of a resource. Otherwise, an exception is thrown.
-        """
-
-    @abstractmethod
-    def release_resource(self, resource: Resource) -> None:
-        """
-        Releases a persistent resource. For a transient resource, this is a no-operation.
-
-        :param resource: An instance of a resource to close.
+        :param resource: The resource.
         :type resource: Resource
 
-        :return: Nothing. This call always succeeds.
+        :return: None
         """
 
-    @versionchanged(version="0.7.0", reason="The timeout is a Duration.")
     @abstractmethod
-    async def send_async(self, resource: Union[str, Resource], data: str, params: Optional[dict[str, str]] = None, timeout: Duration = secs(0)) -> int:
+    async def fetch(self, resource: Union[str, Resource], options: Optional[Dict[str, Any]] = None,
+                    duration: Duration = secs(0)) -> Optional[Content]:
         """
-        Asynchronously send data to a resource. This function is intended to be used by behavioral models and platforms.
-        The agents currently must use the synchronous option.
+        Fetches what a resource has: the content of a file, or what has arrived from a service since the last fetch.
+        It is a poll: if nothing has arrived, it returns None or empty content, and waiting is up to the caller, e.g.,
+        by polling periodically.
 
-        :param resource: Either an instance of a resource, or its URL. When the URL is used, the resource is
-            automatically created and destroyed within the call.
+        :param resource: An opened resource, or a URL, which is opened for this operation, with the options.
         :type resource: Union[str, Resource]
 
-        :param data: Any data will be written to the resource. Technically, this can be empty and the contents can
-            depend on the params.
-        :type data: str
+        :param options: Options of the operation, up to the resource's driver.
+        :type options: Optional[Dict[str, Any]]
 
-        :param params: Parameters for the sending operation. Such as choosing the write or append mode for the file
-            resource.
-        :type params: Optional[dict[str, str]]
+        :param duration: The least time the operation takes in the platform's time.
+        :type duration: Duration
 
-        :param timeout: A maximum time given for the operation to finish. The semantic differs for simulated and
-            emulated environments. For simulated ones, the timeout represents the actual length in the platform's time,
-            whereas for emulated ones, the timeout is the maximum time to finish. That is, simulated send will always
-            take the timeout, and emulated will take up to the timeout.
-        :type timeout: Duration
+        :return: The content, or None if there is nothing.
 
-        :return: The number of bytes written. However, the sending operation is expected to write all of its contents.
-            In case of some error an exception should be thrown.
+        :raises ConfigurationError: If no driver is registered for the URL's scheme.
+        :raises RuntimeError: If the resource is closed, or it is called outside a run.
         """
 
-    @versionchanged(version="0.7.0", reason="The timeout is a Duration.")
     @abstractmethod
-    def send(self, resource: Union[str, Resource], data: str, params: Optional[dict[str, str]] = None, timeout: Duration = secs(0), callback_service: Optional[ActiveService] = None) -> None:
+    async def send(self, resource: Union[str, Resource], data: Content, options: Optional[Dict[str, Any]] = None,
+                   duration: Duration = secs(0)) -> None:
         """
-        Synchronously send data to a resource. This function is expected to be used by agents, but it can be with a
-        bit of over-engineering used by behavioral models and platforms as well. The main difference is that the
-        results of the send operation are send inside a :class:`MessageType.RESOURCE` message.
+        Sends data to a resource, e.g., writes it to a file, or to a service. It sends all of it, or raises.
 
-        :param resource: Either an instance of a resource, or its URL. When the URL is used, the resource is
-            automatically created and destroyed within the call.
+        :param resource: An opened resource, or a URL, which is opened for this operation, with the options.
         :type resource: Union[str, Resource]
 
-        :param data: Any data will be written to the resource. Technically, this can be empty and the contents can
-            depend on the params.
-        :type data: str
+        :param data: The data.
+        :type data: Content
 
-        :param params: Parameters for the sending operation. Such as choosing the write or append mode for the file
-            resource.
-        :type params: Optional[dict[str, str]]
+        :param options: Options of the operation, up to the resource's driver.
+        :type options: Optional[Dict[str, Any]]
 
-        :param timeout: A maximum time given for the operation to finish. The semantic differs for simulated and
-            emulated environments. For simulated ones, the timeout represents the actual length in the platform's time,
-            whereas for emulated ones, the timeout is the maximum time to finish. That is, simulated send will always
-            take the timeout, and emulated will take up to the timeout.
-        :type timeout: Duration
+        :param duration: The least time the operation takes in the platform's time.
+        :type duration: Duration
 
-        :param callback_service: A reference to an active service that will receive the result of the call within
-            a resource message.
-        :type callback_service: Optional[ActiveService] = None
+        :return: None
 
-        :return: None. The sending operation is always expected to write all of its contents. In case of some error
-            an exception is thrown.
-        """
-
-    @versionchanged(version="0.7.0", reason="The timeout is a Duration.")
-    @abstractmethod
-    async def fetch_async(self, resource: Union[str, Resource], params: Optional[dict[str, str]] = None, timeout: Duration = secs(0)) -> Optional[str]:
-        """
-        Asynchronously reads data from a resource. This function is intended to be used by behavioral models and
-        platforms. The agents currently must use the synchronous option.
-
-        :param resource: Either an instance of a resource, or its URL. When the URL is used, the resource is
-            automatically created and destroyed within the call.
-        :type resource: Union[str, Resource]
-
-        :param params: Parameters for the receiving operation.
-        :type params: Optional[dict[str, str]]
-
-        :param timeout: A maximum time given for the operation to finish. The semantic differs for simulated and
-            emulated environments. For simulated ones, the timeout represents the actual length in the platform's time,
-            whereas for emulated ones, the timeout is the maximum time to finish. That is, simulated send will always
-            take the timeout, and emulated will take up to the timeout.
-        :type timeout: Duration
-
-        :return: The data read from the resource. It may return none and still be correct, such as the HEAD HTML
-            request.
-        """
-
-    @versionchanged(version="0.7.0", reason="The timeout is a Duration.")
-    @abstractmethod
-    def fetch(self, resource: Union[str, Resource], params: Optional[dict[str, str]] = None, timeout: Duration = secs(0), callback_service: Optional[ActiveService] = None) -> None:
-        """
-        Synchronously reads data from a resource. This function is expected to be used by agents, but it can be with a
-        bit of over-engineering used by behavioral models and platforms as well. The main difference is that the
-        results of the fetch operation are send inside a :class:`MessageType.RESOURCE` message.
-
-        :param resource: Either an instance of a resource, or its URL. When the URL is used, the resource is
-            automatically created and destroyed within the call.
-        :type resource: Union[str, Resource]
-
-        :param params: Parameters for the receiving operation.
-        :type params: Optional[dict[str, str]]
-
-        :param timeout: A maximum time given for the operation to finish. The semantic differs for simulated and
-            emulated environments. For simulated ones, the timeout represents the actual length in the platform's time,
-            whereas for emulated ones, the timeout is the maximum time to finish. That is, simulated send will always
-            take the timeout, and emulated will take up to the timeout.
-        :type timeout: Duration
-
-        :param callback_service: A reference to an active service that will receive the result of the call within
-            a resource message.
-        :type callback_service: Optional[ActiveService] = None
-
-        :return: The data read from the resource. It may return none and still be correct, such as the HEAD HTML
-            request.
+        :raises ConfigurationError: If no driver is registered for the URL's scheme.
+        :raises RuntimeError: If the resource is closed, or it is called outside a run.
         """

@@ -13,6 +13,7 @@ from cyst.api.logic.metadata import Metadata
 from cyst.api.utils.duration import Duration
 
 
+@versionchanged(version="0.7.0", reason="RESOURCE removed: external resources return their results to the caller.")
 class MessageType(Enum):
     """ The type of the message.
 
@@ -21,17 +22,16 @@ class MessageType(Enum):
         :TIMEOUT: The message is an information about expiration of a timeout.
         :REQUEST: The message is a request.
         :RESPONSE: The message is a response.
-        :RESOURCE: The message carries a resource.
         :SIGNAL: The message is a signaling between the environment and components
 
     """
     TIMEOUT = 0
     REQUEST = 1
     RESPONSE = 2
-    RESOURCE = 3
     SIGNAL = 4
 
 
+@versionchanged(version="0.7.0", reason="RESOURCE removed, with the resource messages.")
 class StatusOrigin(Enum):
     """ Indicates the origin of the status of the response.
 
@@ -40,14 +40,12 @@ class StatusOrigin(Enum):
         :NETWORK: The original request was processed and evaluated at the network or router level.
         :NODE: The original request was processed and evaluated at the node level, without reaching a specific service.
         :SERVICE: The original request was processed and evaluated at the service level.
-        :RESOURCE: The original request was for the resources.
         :SYSTEM: The original request couldn't be evaluated in the environment context. This indicates a system error.
 
     """
     NETWORK = 0
     NODE = 1
     SERVICE = 2
-    RESOURCE = 3
     SYSTEM = 99
 
 
@@ -196,7 +194,7 @@ class Status:
         return result
 
 
-T = TypeVar('T', bound=Union['Request', 'Response', 'Resource', 'Timeout'])
+T = TypeVar('T', bound=Union['Request', 'Response', 'Timeout', 'Signal'])
 
 
 class Message(ABC):
@@ -320,12 +318,12 @@ class Message(ABC):
     @abstractmethod
     def cast_to(self, type: Type[T]) -> T:
         """
-        This function enables typecasting of Message into one of the four derived types: Request, Response, Resource,
-        and Timeout. While technically not necessary due to Python's type system, it conveys intention and also makes
+        This function enables typecasting of Message into one of the four derived types: Request, Response, Timeout,
+        and Signal. While technically not necessary due to Python's type system, it conveys intention and also makes
         a check whether the conversion can actually be done.
 
         :param type: A type to cast the mesasge to.
-        :type type: Type[TypeVar('T', bound=Union['Request', 'Response', 'Resource', 'Timeout'])]
+        :type type: Type[TypeVar('T', bound=Union['Request', 'Response', 'Timeout', 'Signal'])]
 
         :rtype: T
         """
@@ -412,40 +410,6 @@ class Timeout(Message, ABC):
         Any parameter that was included during the invocation of the timeout function.
 
         :rtype: Any
-        """
-
-
-class Resource(Message, ABC):
-    """
-    Resource is a message specialization that is delivered when an asynchronous external resource was requested.
-    """
-    @property
-    @abstractmethod
-    def path(self) -> str:
-        """
-        A URL of the resource.
-
-        :rtype str:
-        """
-
-    @property
-    @abstractmethod
-    def status(self) -> Status:
-        """
-        A result of processing the associated request.
-
-        :rtype: Status
-        """
-
-
-    @property
-    @abstractmethod
-    def data(self) -> Optional[str]:
-        """
-        Data retrieved from the external resource. In case the system failed to extract the data (due to timeout or
-        error), the return is set to None.
-
-        :rtype: Optional[str]
         """
 
 

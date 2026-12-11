@@ -5,7 +5,7 @@ The run loop.
   flight has reached its deadline; a task awaiting something foreign is in progress, so it holds the clock, a task
   awaiting an environment-owned future (a response, a delay, a resource result) is blocked and doesn't,
 - everything due at a time happens before time moves past it, in no guaranteed order,
-- an external operation's timeout is a minimum completion time: the result is delivered no earlier than its deadline and
+- an external operation's duration is a minimum completion time: the result is delivered no earlier than its deadline and
   no earlier than completion, and time doesn't move past the deadline while the operation is in flight,
 - the run completes when nothing is in progress, scheduled, or in flight; tasks a service starts itself don't keep it
   alive,
@@ -41,8 +41,8 @@ from cyst.api.configuration import NodeConfig, RouterConfig, PassiveServiceConfi
     InterfaceConfig, ConnectionConfig, AccessLevel
 from cyst.api.environment.control import EnvironmentState, AuxiliaryInfo, TerminationDetail
 from cyst.api.environment.environment import Environment
-from cyst.api.environment.external import ResourceImpl, ResourcePersistence
-from cyst.api.environment.message import Message, MessageType, Request, Response, Signal, Status, StatusOrigin, \
+from cyst.api.environment.external import ResourceDriver, ResourceDescription
+from cyst.api.environment.message import Message, Request, Response, Signal, Status, StatusOrigin, \
     StatusValue, ComponentState, Timeout
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.platform_specification import PlatformSpecification, PlatformType
@@ -51,6 +51,7 @@ from cyst.api.host.service import ActiveService, ActiveServiceDescription, Servi
 from cyst.api.logic.action import ActionDescription, ActionType
 from cyst.api.network.node import Node
 from cyst.api.utils.duration import Duration, secs
+from cyst.core.environment.external_resources import ExternalResourcesImpl
 from cyst.core.environment.run_loop import SignalReceived
 
 AGENT_IP = IPAddress("10.0.0.2")
@@ -147,34 +148,25 @@ class FlowModel:
         return []
 
 
-class SlowResource(ResourceImpl):
-    """A resource whose operations take `SlowResource.real_duration` seconds of real time."""
+class SlowDriver(ResourceDriver):
+    """A resource whose operations take `SlowDriver.real_duration` seconds of real time, and fail if `fail` is set."""
 
     real_duration = 0.0
+    fail = False
 
-    @property
-    def path(self) -> str:
-        return "slow://anything"
-
-    @property
-    def persistence(self) -> ResourcePersistence:
-        return ResourcePersistence.TRANSIENT
-
-    def init(self, path, params=None, persistence=None) -> bool:
-        return True
-
-    def open(self) -> None:
+    async def open(self, url, options) -> None:
         pass
 
-    def close(self) -> None:
+    async def close(self) -> None:
         pass
 
-    async def send(self, data: str, params=None) -> int:
-        await asyncio.sleep(SlowResource.real_duration)
-        return len(data)
+    async def send(self, data, options) -> None:
+        await asyncio.sleep(SlowDriver.real_duration)
 
-    async def receive(self, params=None) -> Optional[str]:
-        await asyncio.sleep(SlowResource.real_duration)
+    async def fetch(self, options) -> Optional[str]:
+        await asyncio.sleep(SlowDriver.real_duration)
+        if SlowDriver.fail:
+            raise ConnectionError("the IDS is gone")
         return "data"
 
 
@@ -228,7 +220,9 @@ class RunLoopTestCase(unittest.TestCase):
         env.configure(*create_configuration(agent or {}, other or {}))
         if flows:
             self.flow_model = env._behavioral_models["flow"] = FlowModel(env)
-        env.resources.external.register_resource("slow", SlowResource)
+        # Bypassing private guards: the drivers are plugins
+        ExternalResourcesImpl.cast_from(env.resources.external)._descriptions["slow"] = ResourceDescription(
+            "slow", "1.0.0", "A slow resource", SlowDriver)
         if init:
             env.control.init()
         self._env = env
@@ -347,14 +341,15 @@ class TimeTest(RunLoopTestCase):
 class ExternalResourceTimeTest(RunLoopTestCase):
 
     def tearDown(self) -> None:
-        SlowResource.real_duration = 0.0
+        SlowDriver.real_duration = 0.0
+        SlowDriver.fail = False
         super().tearDown()
 
     def test_0000_delivered_at_its_minimum_duration(self):
         delivered: List[float] = []
 
         async def run(s: Scripted):
-            await s.res.external.fetch_async("slow://anything", timeout=secs(3))
+            await s.res.external.fetch("slow://anything", duration=secs(3))
             delivered.append(s.now())
 
         self.configure(agent={"run": run})
@@ -365,12 +360,12 @@ class ExternalResourceTimeTest(RunLoopTestCase):
     def test_0001_time_stops_at_the_deadline_until_the_operation_completes(self):
         # The I/O takes longer in real time than its minimum duration; a later event must not pull time past the
         # deadline while it is in flight.
-        SlowResource.real_duration = 0.2
+        SlowDriver.real_duration = 0.2
         delivered: List[float] = []
 
         async def run(s: Scripted):
             s.res.clock.timeout(lambda m: (True, secs(0)), secs(10))
-            await s.res.external.fetch_async("slow://anything", timeout=secs(1))
+            await s.res.external.fetch("slow://anything", duration=secs(1))
             delivered.append(s.now())
 
         self.configure(agent={"run": run})
@@ -378,24 +373,26 @@ class ExternalResourceTimeTest(RunLoopTestCase):
 
         self.assertEqual(delivered, [1.0])
 
-    def test_0002_a_finished_operation_waits_for_its_deadline(self):
-        # Completed long before its deadline, after which nothing else is scheduled: delivered at the deadline, not
-        # earlier and not never.
-        delivered: List[float] = []
+    def test_0002_a_failure_raises_to_the_caller_at_the_deadline(self):
+        SlowDriver.fail = True
+        caught: List[Tuple[float, str]] = []
 
-        def callback_run(s: Scripted):
-            async def run(s: Scripted):
-                s.res.external.fetch("slow://anything", timeout=secs(2), callback_service=s)
-            return run
+        async def run(s: Scripted):
+            try:
+                await s.res.external.fetch("slow://anything", duration=secs(2))
+            except ConnectionError as e:
+                caught.append((s.now(), str(e)))
 
-        async def message(s: Scripted, m: Message):
-            if m.type == MessageType.RESOURCE:
-                delivered.append(s.now())
+        self.configure(agent={"run": run})
 
-        self.configure(agent={"run": callback_run(None), "message": message})
-        self._env.control.run()
+        self.assertEqual(self._env.control.run()[1], EnvironmentState.COMPLETED)
+        self.assertEqual(caught, [(2.0, "the IDS is gone")])
 
-        self.assertEqual(delivered, [2.0])
+    def test_0003_only_during_a_run(self):
+        self.configure()
+
+        with self.assertRaisesRegex(RuntimeError, "only during a run"):
+            asyncio.run(self._env.resources.external.fetch("slow://anything"))
 
 
 # ----------------------------------------------------------------------------------------------------------------------

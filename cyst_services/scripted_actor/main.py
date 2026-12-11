@@ -109,7 +109,6 @@ class ScriptedActor(ActiveService, ScriptedActorControl):
         type_map = {
             MessageType.REQUEST: "request",
             MessageType.RESPONSE: "response",
-            MessageType.RESOURCE: "resource",
             MessageType.SIGNAL: "signal"
         }
 
