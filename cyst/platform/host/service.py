@@ -2,13 +2,13 @@ from semver import VersionInfo
 from typing import Any, List, Set, Union, Tuple, Optional, Dict
 
 from cyst.api.host.service import Service, ActiveService, PassiveService, ServiceState
-from cyst.api.logic.access import AccessLevel, Authorization, AuthenticationProvider, AccessScheme
+from cyst.api.logic.access import AccessLevel, AuthenticationProvider, AccessScheme
 from cyst.api.logic.data import Data
 from cyst.api.logic.identity import Identity
 from cyst.api.network.node import Node
 from cyst.api.network.session import Session
 
-from cyst.platform.logic.access import AuthorizationImpl, AuthenticationProviderImpl
+from cyst.platform.logic.access import AuthenticationProviderImpl
 from cyst.platform.logic.data import DataImpl
 from cyst.platform.logic.identity import IdentityImpl
 
@@ -118,7 +118,6 @@ class PassiveServiceImpl(ServiceImpl, PassiveService):
         self._local = local
         self._provided_auths: List[AuthenticationProvider] = []
         self._access_schemes: List[AccessScheme] = []
-        self._active_authorizations: List[Authorization] = []
         self._properties: Dict[str, Any] = {}
 
     # ------------------------------------------------------------------------------------------------------------------
@@ -165,24 +164,6 @@ class PassiveServiceImpl(ServiceImpl, PassiveService):
 
     def add_access_scheme(self, scheme: AccessScheme):
         self._access_schemes.append(scheme)
-
-    def add_active_authorization(self, auth: Authorization):
-        self._active_authorizations.append(auth)
-
-
-    def assess_authorization(self, auth: Authorization, access_level: AccessLevel, node: str,
-                             service: str) -> Tuple[bool, str]:
-        auth = AuthorizationImpl.cast_from(auth)
-
-        # workaround for federated authorization
-        if auth.services == ["*"] and (auth.nodes == ["*"] or node in auth.nodes):
-            return True, "Federated authorization is valid"
-
-        for active_auth in map(AuthorizationImpl.cast_from, self._active_authorizations):
-            if auth.matching_id(active_auth) and access_level <= active_auth.access_level and \
-                    node in active_auth.nodes and service in active_auth.services:
-                return True, "Authorization is valid."
-        return False, "Invalid authorization."
 
     @property
     def private_data(self) -> List[Data]:

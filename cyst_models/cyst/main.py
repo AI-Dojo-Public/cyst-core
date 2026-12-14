@@ -54,7 +54,7 @@ class CYSTModel(BehavioralModel):
                                                              "identity's context is bound at the session's end.",
                                                  parameters=[ActionParameter(ActionParameterType.IDENTITY, "identity",
                                                                              any_value),
-                                                             ActionParameter(ActionParameterType.TOKEN, "proofs",
+                                                             ActionParameter(ActionParameterType.PROOF, "proofs",
                                                                              any_value)]))
 
         self._action_store.add(ActionDescription(id="cyst:host:get_services",
@@ -116,15 +116,15 @@ class CYSTModel(BehavioralModel):
 
     def process_test_echo_success(self, message: Request, node: Node) -> Tuple[Duration, Response]:
         return msecs(20), self._messaging.create_response(message, status=Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
-                                                  session=message.session, auth=message.auth)
+                                                  session=message.session)
 
     def process_test_echo_failure(self, message: Request, node: Node) -> Tuple[Duration, Response]:
         return msecs(20), self._messaging.create_response(message, status=Status(StatusOrigin.SERVICE, StatusValue.FAILURE),
-                                                          session=message.session, auth=message.auth)
+                                                          session=message.session)
 
     def process_test_echo_error(self, message: Request, node: Node) -> Tuple[Duration, Response]:
         return msecs(20), self._messaging.create_response(message, status=Status(StatusOrigin.SERVICE, StatusValue.ERROR),
-                                                          session=message.session, auth=message.auth)
+                                                          session=message.session)
 
     # ------------------------------------------------------------------------------------------------------------------
     # CYST:NETWORK
@@ -134,7 +134,7 @@ class CYSTModel(BehavioralModel):
         session = self._configuration.network.create_session_from_message(message)
         if not identity and not proofs:
             return msecs(40), self._messaging.create_response(message, status=Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
-                                                              session=session, auth=message.auth)
+                                                              session=session)
 
         # A login: the session gives what the authenticated identity has, or there is no session at all
         if isinstance(proofs, str):
@@ -147,16 +147,15 @@ class CYSTModel(BehavioralModel):
             if new_session:
                 self._configuration.network.close_session(session)
             return msecs(40), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.ERROR),
-                                                              str(e), session=message.session, auth=message.auth)
+                                                              str(e), session=message.session)
         if context is None:
             if new_session:
                 self._configuration.network.close_session(session)
             return msecs(40), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
                                                                               StatusDetail.AUTHENTICATION_NOT_APPLICABLE),
-                                                              "Authentication failed", session=message.session,
-                                                              auth=message.auth)
+                                                              "Authentication failed", session=message.session)
         return msecs(40), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
-                                                          session=session, auth=message.auth)
+                                                          session=session)
 
     @staticmethod
     def _parameter(message: Request, name: str) -> Any:
@@ -171,7 +170,7 @@ class CYSTModel(BehavioralModel):
             if service.passive_service:
                 services.append((service.name, service.passive_service.version))
         return msecs(40), self._messaging.create_response(message, status=Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
-                                                          session=message.session, auth=message.auth, content=services)
+                                                          session=message.session, content=services)
 
     def process_host_get_remote_services(self, message: Request, node: Node) -> Tuple[Duration, Response]:
         services = []
@@ -179,7 +178,7 @@ class CYSTModel(BehavioralModel):
             if service.passive_service and not service.passive_service.local:
                 services.append((service.name, service.passive_service.version))
         return msecs(40), self._messaging.create_response(message, status=Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
-                                                          session=message.session, auth=message.auth, content=services)
+                                                          session=message.session, content=services)
 
     def process_host_get_local_services(self, message: Request, node: Node) -> Tuple[Duration, Response]:
         services = []
@@ -187,7 +186,7 @@ class CYSTModel(BehavioralModel):
             if service.passive_service and service.passive_service.local:
                 services.append((service.name, service.passive_service.version))
         return msecs(40), self._messaging.create_response(message, status=Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
-                                                          session=message.session, auth=message.auth, content=services)
+                                                          session=message.session, content=services)
 
     # ------------------------------------------------------------------------------------------------------------------
     # CYST:COMPOUND
@@ -214,7 +213,7 @@ class CYSTModel(BehavioralModel):
         if session is not None and session is not message.session and service is not None:
             self._configuration.context.inherit(session, service)
         return msecs(100), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
-                                                           session=session, auth=message.auth)
+                                                           session=session)
 
     # ------------------------------------------------------------------------------------------------------------------
     # CYST:ACTIVE_SERVICE

@@ -1,123 +1,15 @@
-import uuid
 
 from typing import Dict, List, Tuple, Optional
 from netaddr import IPAddress
 
-from cyst.api.logic.access import AccessLevel, Authorization, AuthenticationProvider, AuthenticationTarget, \
+from cyst.api.logic.access import AccessLevel, AuthenticationProvider, AuthenticationTarget, \
     AuthenticationProviderType, AccessScheme, Credential, CredentialSecurity, CredentialType
+from cyst.api.logic.context import ContextKind
 from cyst.api.logic.identity import Identity
 from cyst.api.utils.duration import Duration
 from cyst.api.environment.errors import ConfigurationError
 
 from cyst.platform.logic.identity import IdentityImpl, ScopeImpl
-
-
-class AuthorizationImpl(Authorization):
-    def __init__(self, identity: Optional[Identity] = None, nodes: List[str] = None, services: List[str] = None,
-                 access_level: AccessLevel = AccessLevel.NONE, id: Optional[str] = None, token: Optional[str] = None):
-        if services is None or not services:
-            services = ["*"]
-        if nodes is None or not nodes:
-            nodes = ["*"]
-        self._id = id
-        self._identity = identity
-        self._nodes = nodes
-        self._services = services
-        self._access_level = access_level
-        self._token = token
-        self._expiration: Optional[Duration] = None  # TODO
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, AuthorizationImpl):
-            return NotImplemented
-        if not other:
-            return False
-
-        other = AuthorizationImpl.cast_from(other)
-        return self.id == other.id or (
-                self.identity == other.identity and
-                self.nodes == other.nodes and
-                self.services == other.services and
-                self.access_level == other.access_level and
-                self.token == other.token
-        )
-
-    @property
-    def id(self) -> str:
-        #MYPY: complains about optionality of the id, it is also noted, that it is suspicious in Authorization class
-        return self._id
-
-    @id.setter
-    def id(self, value: str) -> None:
-        self._id = value
-
-    @property
-    def identity(self) -> Identity:
-        return self._identity
-
-    @identity.setter
-    def identity(self, value: Identity) -> None:
-        self._identity = value
-
-    @property
-    def nodes(self) -> List[str]:
-        return self._nodes
-
-    @nodes.setter
-    def nodes(self, value: List[str]) -> None:
-        self._nodes = value
-
-    @property
-    def services(self) -> List[str]:
-        return self._services
-
-    @services.setter
-    def services(self, value: List[str]) -> None:
-        self._services = value
-
-    @property
-    def access_level(self) -> AccessLevel:
-        return self._access_level
-
-    @access_level.setter
-    def access_level(self, value: AccessLevel) -> None:
-        self._access_level = value
-
-    @property
-    def token(self) -> Optional[uuid.UUID]:
-        return self._token #MYPY: Authorization has token as not null, however there are calls to this implementation, that do not set it and therefore it can be null. Is relaxing authorization by making token null the correct choice?
-    #Also UUID and str is not unified
-
-
-    @token.setter
-    def token(self, value: uuid.UUID) -> None:
-        self._token = value #MYPY: uid vs str
-
-    def matching_id(self, other: Authorization):
-        return self.id == AuthorizationImpl.cast_from(other).id
-
-    def __str__(self) -> str:
-        return "[Id: {}, Identity: {}, Nodes: {}, Services: {}, Access Level: {}, Token: {}]".format(self.id,
-                                                                                                     self.identity,
-                                                                                                     self.nodes,
-                                                                                                     self.services,
-                                                                                                     self.access_level.name,
-                                                                                                     self.token)
-
-    def __repr__(self) -> str:
-        return self.__str__()
-
-    @staticmethod
-    def cast_from(o: Authorization) -> 'AuthorizationImpl':
-        if isinstance(o, AuthorizationImpl):
-            return o
-        else:
-            raise ValueError("Malformed underlying object passed with the Authorization interface")
-
-    @property
-    def expiration(self) -> Optional[Duration]:
-        return self._expiration
-
 
 
 class CredentialImpl(Credential):
@@ -188,9 +80,14 @@ class AuthenticationTargetImpl(AuthenticationTarget):
 
 
 class AccessSchemeImpl(AccessScheme):
-    def __init__(self, id: str):
+    def __init__(self, id: str, issues: ContextKind = ContextKind.CHANNEL):
         self._providers: List[Tuple[AuthenticationProvider, int]] = []
         self._id = id
+        self._issues = issues
+
+    @property
+    def issues(self) -> ContextKind:
+        return self._issues
 
     def add_provider(self, provider: AuthenticationProvider):
         self._providers.append((provider, len(self._providers)))

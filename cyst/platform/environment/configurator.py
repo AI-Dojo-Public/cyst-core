@@ -28,7 +28,7 @@ from cyst.platform.network.elements import ConnectionImpl
 from cyst.platform.network.node import NodeImpl
 from cyst.platform.host.service import ServiceImpl, PassiveServiceImpl, ServiceState
 from cyst.platform.environment.configuration_data import create_data_from_config
-from cyst.platform.logic.access import AccessSchemeImpl, AuthenticationProviderImpl, AuthorizationImpl
+from cyst.platform.logic.access import AccessSchemeImpl, AuthenticationProviderImpl
 from cyst.platform.logic.data import DataImpl, VolumeImpl
 from cyst.platform.logic.identity import ScopeImpl
 
@@ -38,7 +38,7 @@ from cyst.platform.logic.identity import ScopeImpl
 # ----------------------------------------------------------------------------------------------------------------------
 # Objects whose IDs are unique in a run. (Access control objects aren't yet: they are still created once per use.)
 _UNIQUE_ID_TYPES = (NodeImpl, ServiceImpl, PassiveServiceImpl, VolumeImpl, DataImpl, AccessSchemeImpl,
-                    AuthenticationProviderImpl, AuthorizationImpl, ScopeImpl)
+                    AuthenticationProviderImpl, ScopeImpl)
 
 
 class Configurator:
@@ -173,7 +173,7 @@ class Configurator:
         key = (service_id, scheme_cfg.ref)
         if key not in self._access_instances:
             access = self._platform.configuration.access
-            scheme = access.create_access_scheme(scheme_cfg.id or f"{service_id}.{scheme_cfg.name}")
+            scheme = access.create_access_scheme(scheme_cfg.id or f"{service_id}.{scheme_cfg.name}", scheme_cfg.issues)
             self._access_instances[key] = scheme
             for provider_cfg in scheme_cfg.authentication_providers:
                 provider = self._provider_of(provider_cfg, service_id)

@@ -2,22 +2,22 @@ from __future__ import annotations
 
 import uuid
 
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, List, Optional, Tuple
 
 from netaddr import IPAddress
 
 from cyst.api.environment.configuration import AccessConfiguration
 from cyst.api.host.service import Service
-from cyst.api.logic.access import Authorization, AccessScheme, AuthenticationProvider, AccessLevel, \
-    AuthenticationProviderType, Credential, CredentialSecurity, CredentialType
+from cyst.api.logic.access import AccessScheme, AuthenticationProvider, AuthenticationProviderType, Credential, \
+    CredentialSecurity, CredentialType
+from cyst.api.logic.context import ContextKind
 from cyst.api.logic.identity import Identity, IdentityState, Scope
 from cyst.api.network.node import Node
 from cyst.api.utils.duration import Duration
 
 from cyst.platform.host.service import PassiveServiceImpl, ServiceImpl
-from cyst.platform.logic.access import AuthenticationProviderImpl, AccessSchemeImpl, AuthorizationImpl, CredentialImpl
-from cyst.platform.logic.identity import IdentityImpl, ScopeImpl, has
-from cyst.platform.network.node import NodeImpl
+from cyst.platform.logic.access import AuthenticationProviderImpl, AccessSchemeImpl, CredentialImpl
+from cyst.platform.logic.identity import IdentityImpl, ScopeImpl
 
 if TYPE_CHECKING:
     from cyst.platform.main import CYSTPlatform
@@ -101,34 +101,36 @@ class AccessConfigurationImpl(AccessConfiguration):
 
     # ------------------------------------------------------------------------------------------------------------------
     # Schemes and authentication
-    def create_access_scheme(self, id: str = "") -> AccessScheme:
+    def create_access_scheme(self, id: str = "", issues: ContextKind = ContextKind.CHANNEL) -> AccessScheme:
+        if issues == ContextKind.OWN:
+            raise ValueError("An access scheme issues channels or tokens; an own context comes with a service.")
         id = id or str(uuid.uuid4())
-        scheme = AccessSchemeImpl(id)
+        scheme = AccessSchemeImpl(id, issues)
         self._platform._general_configuration.add_object(scheme.id, scheme)
         return scheme
 
     def add_provider_to_scheme(self, provider: AuthenticationProvider, scheme: AccessScheme) -> None:
         AccessSchemeImpl.cast_from(scheme).add_provider(provider)
 
-    def authenticate(self, service: Service, node: Node, identity: str, proofs: List[str]) -> Optional[Authorization]:
-        authenticated = self.authenticated(service, identity, proofs)
-        return self._authorization(authenticated, service, node) if authenticated else None
-
-    def authenticated(self, service: Service, identity: str, proofs: List[str]) -> Optional[IdentityImpl]:
-        """The identity of the name that an access scheme of a service accepts the proofs for, or None."""
+    def authenticated(self, service: Service, identity: str, proofs: List[str],
+                      issues: ContextKind) -> Optional[Tuple[IdentityImpl, AccessSchemeImpl]]:
+        """The identity of the name that an access scheme of a service issuing the kind of context accepts the proofs
+        for, with the scheme, or None."""
         if not isinstance(service, PassiveServiceImpl):
             return None
         schemes = [AccessSchemeImpl.cast_from(s) for s in service.access_schemes]
+        schemes = [s for s in schemes if s.issues == issues]
         applicable = [s for s in schemes if len(s.factors) == len(proofs)]
         if not applicable and any(len(s.factors) > len(proofs) for s in schemes):
-            raise ValueError(f"The service {service.id} has no access scheme with {len(proofs)} factor(s), only ones "
-                             f"with more, which need an authentication exchange that isn't modelled yet.")
+            raise ValueError(f"The service {service.id} has no access scheme issuing {issues.name.lower()} contexts "
+                             f"with {len(proofs)} factor(s), only ones with more, which need an authentication "
+                             f"exchange that isn't modelled yet.")
 
         now = self._platform.clock.current_time()
         for scheme in applicable:
             authenticated = self._authenticated(scheme, identity, proofs, now)
             if authenticated:
-                return authenticated
+                return authenticated, scheme
         return None
 
     def _authenticated(self, scheme: AccessSchemeImpl, name: str, proofs: List[str],
@@ -147,21 +149,6 @@ class AccessConfigurationImpl(AccessConfiguration):
             authenticated = identity
         return authenticated
 
-    def _authorization(self, identity: IdentityImpl, service: PassiveServiceImpl, node: Node) -> Authorization:
-        """An authorization at a service, with the access level of the identity's privileges in the node's scope."""
-        identities = self._platform._identity_configuration
-        privileges = identities.privileges(identity, identities.node_scope(node))
-        if has(privileges, AccessLevel.ELEVATED):
-            level = AccessLevel.ELEVATED
-        elif has(privileges, AccessLevel.LIMITED):
-            level = AccessLevel.LIMITED
-        else:
-            level = AccessLevel.NONE
-        authorization = AuthorizationImpl(identity=identity, nodes=[NodeImpl.cast_from(node).id],
-                                          services=[service.name], access_level=level, id=str(uuid.uuid4()))
-        service.add_active_authorization(authorization)
-        return authorization
-
     def create_service_access(self, service: Service, identity: Identity,
                               contents: Optional[List[str]] = None) -> List[Credential]:
         schemes = service.passive_service.access_schemes if service.passive_service else []
@@ -179,11 +166,3 @@ class AccessConfigurationImpl(AccessConfiguration):
             self.register_credential(provider, credential)
             credentials.append(credential)
         return credentials
-
-    def create_authorization(self, identity: Identity, access_level: AccessLevel, id: str,
-                             nodes: Optional[List[str]] = None, services: Optional[List[str]] = None) -> Authorization:
-        id = id or str(uuid.uuid4())
-        authorization = AuthorizationImpl(identity=identity, access_level=access_level, id=id, nodes=nodes,
-                                          services=services)
-        self._platform._general_configuration.add_object(id, authorization)
-        return authorization

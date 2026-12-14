@@ -9,6 +9,7 @@ from netaddr import IPAddress
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.logic.access import AccessLevel, CredentialSecurity, CredentialType, AuthenticationProviderType
+from cyst.api.logic.context import ContextKind
 from cyst.api.utils.duration import Duration, secs
 
 
@@ -76,7 +77,7 @@ class CredentialConfig(ConfigItem):
 
 
 @versionchanged(version="0.7.0", reason="Removed the authorization domain: who can authenticate is given by the "
-                                        "credentials registered with the factors.")
+                                        "credentials registered with the factors. Added the kind of context it issues.")
 @dataclass
 class AccessSchemeConfig(ConfigItem):
     """ Configuration of an access scheme.
@@ -113,8 +114,13 @@ class AccessSchemeConfig(ConfigItem):
 
     :param authentication_providers: A list of authentication providers or their refs.
     :type authentication_providers: List[Union[AuthenticationProviderConfig, str]]
+
+    :param issues: The kind of context a login through the scheme establishes: CHANNEL, bound at the end of a session,
+        e.g., SSH, or TOKEN, referenced by an issued token, e.g., a web login or Kerberos.
+    :type issues: ContextKind
     """
     authentication_providers: List[Union[AuthenticationProviderConfig, str]]
+    issues: ContextKind = ContextKind.CHANNEL
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__access_scheme"
     id: str = ""

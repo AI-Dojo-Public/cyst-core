@@ -449,13 +449,12 @@ def _deliver(self: CYSTPlatform, node: NodeImpl, message: MessageImpl, delay: Du
     if not service:
         # TODO: Parametrization of platform
         reply(self, message, Status(StatusOrigin.NODE, StatusValue.ERROR),
-              f"Nonexistent service {message.dst_service} at node {message.dst_ip}", delay + msecs(20),
-              auth=message.auth)
+              f"Nonexistent service {message.dst_service} at node {message.dst_ip}", delay + msecs(20))
         return
 
     if ServiceImpl.cast_from(service).passive and service.passive_service.state != ServiceState.RUNNING:
         reply(self, message, Status(StatusOrigin.NODE, StatusValue.ERROR),
-              f"Service {message.dst_service} at node {message.dst_ip} is not running", delay, auth=message.auth)
+              f"Service {message.dst_service} at node {message.dst_ip} is not running", delay)
         return
 
     self._platform_interface.execute_task(message, service, node, delay)

@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from netaddr import IPAddress
-from typing import TYPE_CHECKING, Optional, Any, Union, Dict
+from typing import TYPE_CHECKING, Optional, Any, Union, Dict, List
 
 from cyst.api.environment.message import Request, Response, Status, Message, ComponentState, Signal
 from cyst.api.environment.messaging import EnvironmentMessaging
-from cyst.api.logic.access import Authorization, AuthenticationTarget
 from cyst.api.logic.action import Action
 from cyst.api.network.session import Session, SessionKind
 from cyst.api.utils.duration import Duration, secs
@@ -26,19 +25,19 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
 
     def create_request(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Optional[Action] = None,
                        session: Optional[Session] = None,
-                       auth: Optional[Authorization] = None,
+                       tokens: Optional[List[str]] = None,
                        original_request: Optional[Request] = None) -> Request:
         metadata = self._platform._platform_interface.create_metadata(original_request, MessageType.REQUEST)
-        return RequestImpl(dst_ip, dst_service, action, session, auth, original_request, metadata=metadata)
+        return RequestImpl(dst_ip, dst_service, action, session, tokens, original_request, metadata=metadata)
 
     def create_response(self, request: Request, status: Status, content: Optional[Any] = None,
                         session: Optional[Session] = None,
-                        auth: Optional[Union[Authorization, AuthenticationTarget]] = None,
+                        tokens: Optional[List[str]] = None,
                         original_response: Optional[Response] = None):
         # Let's abuse the duck typing and "cast" Request to RequestImpl
         if isinstance(request, RequestImpl):
             metadata = self._platform._platform_interface.create_metadata(request, MessageType.RESPONSE)
-            response = ResponseImpl(request, status, content, session, auth, original_response, metadata=metadata)
+            response = ResponseImpl(request, status, content, session, tokens, original_response, metadata=metadata)
             # A traffic processor replies to the request it is processing (see environment/traffic.py). The reply is
             # noticed when it is created, because it departs only after its metadata are set.
             if request.transit and request.transit.processing:

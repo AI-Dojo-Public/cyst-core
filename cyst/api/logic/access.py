@@ -1,13 +1,14 @@
-import uuid
-
 from abc import ABC, abstractmethod
 from deprecated.sphinx import versionadded, versionchanged
 from enum import IntEnum
-from typing import Optional, List, Tuple
+from typing import Optional, List, Tuple, TYPE_CHECKING
 from netaddr import IPAddress
 
 from cyst.api.logic.identity import Identity
-from cyst.api.utils.duration import Duration
+
+if TYPE_CHECKING:
+    # The context module imports, through services, this one
+    from cyst.api.logic.context import ContextKind
 
 
 class AccessLevel(IntEnum):
@@ -146,52 +147,6 @@ class AuthenticationTarget(ABC):
         """
 
 
-class Authorization(ABC):
-    """
-    Authorization represents a set of permissions that are in effect for the given combination of identity, services
-    and nodes. Aside from identity, authorization does not enable inspecting the services and nodes it is working on.
-    This information must be inferred from other channels.
-    """
-
-    @versionchanged(version="0.7.0", reason="The identity is an Identity, not its name.")
-    @property
-    @abstractmethod
-    def identity(self) -> Identity:
-        """
-        The identity the authorization is for.
-
-        :return: The identity.
-        """
-
-    @property
-    @abstractmethod
-    def access_level(self) -> AccessLevel:
-        """
-        The access level this authorization enables.
-
-        :rtype: AccessLevel
-        """
-
-    @versionchanged(version="0.7.0", reason="Returns a Duration, or None for an authorization that never expires.")
-    @property
-    @abstractmethod
-    def expiration(self) -> Optional[Duration]:
-        """
-        How long this authorization will be effective from the time it was created, in the platform's time.
-
-        :return: The duration of the authorization, or None if it never expires.
-        """
-
-    @property
-    @abstractmethod
-    def token(self) -> uuid.UUID:
-        """
-        A unique data token. This token can be used to compare and discern two or more authorizations.
-
-        :rtype: uuid.UUID
-        """
-
-
 @versionchanged(version="0.7.0", reason="Removed token_is_registered; credentials are managed by AccessConfiguration.")
 class AuthenticationProvider(ABC):
     """
@@ -224,7 +179,7 @@ class AuthenticationProvider(ABC):
 
 
 @versionchanged(version="0.7.0", reason="Removed identities and authorizations: who can authenticate is given by the "
-                                        "credentials registered with the factors.")
+                                        "credentials registered with the factors. Added the kind of context it issues.")
 class AccessScheme(ABC):
     """
     The access scheme represents the highest level of the authentication framework. The scheme is a sequence of
@@ -232,6 +187,17 @@ class AccessScheme(ABC):
     outside actor must undertake to get access to its resources. An identity can authenticate through the scheme if it
     has a credential registered with each factor.
     """
+
+    @versionadded(version="0.7.0")
+    @property
+    @abstractmethod
+    def issues(self) -> 'ContextKind':
+        """
+        The kind of context a login through the scheme establishes: CHANNEL, bound at the end of a session, e.g.,
+        SSH, or TOKEN, referenced by an issued token, e.g., a web login or Kerberos.
+
+        :return: The kind.
+        """
 
     @property
     @abstractmethod

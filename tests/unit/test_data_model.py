@@ -366,7 +366,7 @@ class AccessTest(DataTestCase):
             service = self._env.configuration.service.create_passive_service(
                 "process", owner=identity, version="1.0.0", service_access_level=AccessLevel.ELEVATED)
             self._env.configuration.node.add_service(self.pod, service)
-            context = self._env.configuration.context.get_context(service)
+            [context] = self._env.configuration.context.get_contexts(service)
             self._env.configuration.node.remove_service(self.pod, service)
         return self.data.check_access(data, context, access, self.scope)
 

@@ -21,9 +21,13 @@ class ContextKind(Enum):
             anything else, e.g., an agent's own requests.
         :CHANNEL: A context bound at the end of a session, e.g., a shell from an exploit, or an SSH login. Requests
             through the session are performed under it; the session is its only handle.
+        :TOKEN: A context referenced by an authentication token its authority issued, e.g., a web session cookie or a
+            Kerberos ticket. Requests carrying the token are performed under it at every service the authority
+            authenticates for. Whoever holds the token can use it, including someone who stole it.
     """
     OWN = auto()
     CHANNEL = auto()
+    TOKEN = auto()
 
 
 @versionadded(version="0.7.0")
@@ -52,7 +56,7 @@ class Context(ABC):
     its identity has.
 
     Contexts are for behavioral models. Actors never hold them: they hold a session, whose end a context is bound at,
-    or nothing, for the context of their own service.
+    a token, which references a context, or nothing, for the context of their own service.
     """
 
     @property
@@ -95,7 +99,7 @@ class Context(ABC):
     @abstractmethod
     def node(self) -> Node:
         """
-        The node the context lives on.
+        The node the context lives on: of its service.
 
         :return: The node.
         """
@@ -104,8 +108,8 @@ class Context(ABC):
     @abstractmethod
     def service(self) -> Service:
         """
-        The service the context lives in: the service it is the own context of, or the service at the end of its
-        session.
+        The service the context lives in: the service it is the own context of, the service at the end of its session,
+        or the service it was established at, for a token.
 
         :return: The service.
         """

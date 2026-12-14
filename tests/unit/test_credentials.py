@@ -13,7 +13,7 @@ Credentials and authentication.
 - a disabled credential is refused until it is enabled; a disabled or deleted identity can't authenticate; a changed
   content is the new password,
 - a multi-factor scheme needs all its proofs at once: the exchange, one factor after another, isn't modelled yet,
-- the authorization has the access level of the identity's privileges in the node's scope.
+- the context has the identity's privileges in the node's scope.
 """
 import unittest
 
@@ -25,7 +25,8 @@ from cyst.api.configuration import NodeConfig, PassiveServiceConfig, InterfaceCo
 from cyst.api.environment.environment import Environment
 from cyst.api.environment.errors import ConfigurationError
 from cyst.api.host.service import Service
-from cyst.api.logic.access import Authorization, AuthenticationProvider, CredentialType as Kind
+from cyst.api.logic.access import AuthenticationProvider, CredentialType as Kind
+from cyst.api.logic.context import Context, ContextKind
 from cyst.api.logic.identity import Scope, ScopeType
 from cyst.api.logic.privilege import Privileges
 from cyst.api.network.node import Node
@@ -38,7 +39,8 @@ def local(kind: CredentialType = CredentialType.PASSWORD) -> AuthenticationProvi
 
 def service(name: str, *schemes, owner="root", identities=None) -> PassiveServiceConfig:
     return PassiveServiceConfig(name=name, owner=owner, version="1.0.0", local=False, access_level=AccessLevel.LIMITED,
-                                access_schemes=[AccessSchemeConfig(authentication_providers=s) for s in schemes],
+                                access_schemes=[AccessSchemeConfig(authentication_providers=s, issues=ContextKind.TOKEN)
+                                                for s in schemes],
                                 identities=identities or [])
 
 
@@ -103,8 +105,9 @@ class CredentialTestCase(unittest.TestCase):
         self._env.control.commit()
 
     def authenticate(self, service: str, identity: str, *proofs: str):
-        return self.access.authenticate(self.general.get_object_by_id("server." + service, Service), self.server,
-                                        identity, list(proofs))
+        # A login issuing a token: these tests are about credentials, which need no session
+        return self._env.configuration.context.establish(self.general.get_object_by_id("server." + service, Service),
+                                                         identity, list(proofs))
 
     def account(self, name: str):
         return self.identity.get_identity(self.local, name)
@@ -120,10 +123,10 @@ class CredentialTestCase(unittest.TestCase):
 class AuthenticationTest(CredentialTestCase):
 
     def test_0000_a_registered_proof_is_accepted(self):
-        authorization = self.authenticate("ssh", "root", "toor")
+        context = self.authenticate("ssh", "root", "toor")
 
-        self.assertIsInstance(authorization, Authorization)
-        self.assertIs(authorization.identity, self.account("root"))
+        self.assertIsInstance(context, Context)
+        self.assertIs(context.identity, self.account("root"))
 
     def test_0001_a_wrong_proof_or_name_is_refused(self):
         self.assertIsNone(self.authenticate("ssh", "root", "wrong"))
@@ -137,32 +140,32 @@ class AuthenticationTest(CredentialTestCase):
         found = "s3cr3t"  # what reading the file gives; Data objects carry no content
         self.assertEqual(properties.path, "/srv/app/db.properties")
 
-        self.assertIsInstance(self.authenticate("db", "dbuser", found), Authorization)
+        self.assertIsInstance(self.authenticate("db", "dbuser", found), Context)
 
     def test_0003_a_reused_password_works_elsewhere(self):
         # The operator uses the database's password for SSH
-        self.assertIsInstance(self.authenticate("ssh", "operator", "s3cr3t", "123456"), Authorization)
+        self.assertIsInstance(self.authenticate("ssh", "operator", "s3cr3t", "123456"), Context)
 
     def test_0004_a_credential_of_another_scope_is_refused(self):
         # dbuser is a user of the database, not an account of the server
         self.assertIsNone(self.authenticate("ssh", "dbuser", "s3cr3t"))
 
     def test_0005_a_domain_account(self):
-        authorization = self.authenticate("ssh", "alice", "Winter2017")
+        context = self.authenticate("ssh", "alice", "Winter2017")
 
-        self.assertIsInstance(authorization, Authorization)
-        self.assertEqual(authorization.identity.scope.name, "CORP")
+        self.assertIsInstance(context, Context)
+        self.assertEqual(context.identity.scope.name, "CORP")
 
-    def test_0006_access_level_from_privileges(self):
-        self.assertEqual(self.authenticate("ssh", "root", "toor").access_level, AccessLevel.ELEVATED)
-        self.assertEqual(self.authenticate("ssh", "alice", "Winter2017").access_level, AccessLevel.LIMITED)
+    def test_0006_privileges(self):
+        self.assertEqual(self.authenticate("ssh", "root", "toor").privileges.level, AccessLevel.ELEVATED)
+        self.assertEqual(self.authenticate("ssh", "alice", "Winter2017").privileges.level, AccessLevel.LIMITED)
 
 
 class MultiFactorTest(CredentialTestCase):
 
     def test_0000_all_proofs_at_once(self):
-        self.assertIsInstance(self.authenticate("ssh", "operator", "s3cr3t", "123456"), Authorization)
-        self.assertIsInstance(self.authenticate("vpn", "operator", "s3cr3t", "yubikey"), Authorization)
+        self.assertIsInstance(self.authenticate("ssh", "operator", "s3cr3t", "123456"), Context)
+        self.assertIsInstance(self.authenticate("vpn", "operator", "s3cr3t", "yubikey"), Context)
 
     def test_0001_one_wrong_proof_is_refused(self):
         self.assertIsNone(self.authenticate("ssh", "operator", "s3cr3t", "654321"))
@@ -188,7 +191,7 @@ class StateTest(CredentialTestCase):
         self.assertIsNone(self.authenticate("ssh", "root", "toor"))
 
         self.access.enable_credential(provider, credential)
-        self.assertIsInstance(self.authenticate("ssh", "root", "toor"), Authorization)
+        self.assertIsInstance(self.authenticate("ssh", "root", "toor"), Context)
 
     def test_0001_disabled_or_deleted_identity(self):
         root = self.account("root")
@@ -206,7 +209,7 @@ class StateTest(CredentialTestCase):
         self.access.set_credential_content(credential, "n3w")
 
         self.assertIsNone(self.authenticate("ssh", "root", "toor"))
-        self.assertIsInstance(self.authenticate("ssh", "root", "n3w"), Authorization)
+        self.assertIsInstance(self.authenticate("ssh", "root", "n3w"), Context)
 
     def test_0003_unregistered(self):
         [credential] = self.access.credentials(self.account("root"))
@@ -235,7 +238,7 @@ class RuntimeTest(CredentialTestCase):
 
         self.assertIsNone(self.authenticate("ssh", "guest", "guest"))
         self.access.register_credential(self.provider("ssh"), credential)
-        self.assertIsInstance(self.authenticate("ssh", "guest", "guest"), Authorization)
+        self.assertIsInstance(self.authenticate("ssh", "guest", "guest"), Context)
 
     def test_0002_generated_content(self):
         credential = self.access.create_credential(self.account("guest"), CredentialType.PASSWORD,
@@ -259,7 +262,7 @@ class RuntimeTest(CredentialTestCase):
                                                         ["pw", "key"])
 
         self.assertEqual([c.type for c in credentials], [Kind.PASSWORD, Kind.DEVICE])
-        self.assertIsInstance(self.authenticate("vpn", "guest", "pw", "key"), Authorization)
+        self.assertIsInstance(self.authenticate("vpn", "guest", "pw", "key"), Context)
 
 
 class ConfigurationErrorTest(unittest.TestCase):

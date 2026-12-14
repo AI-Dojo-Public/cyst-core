@@ -6,7 +6,6 @@ from cyst.api.environment.configuration import NetworkConfiguration
 from cyst.api.environment.message import Message, MessageType
 from cyst.api.network.elements import Connection
 from cyst.api.network.node import Node
-from cyst.api.logic.access import Authorization
 from cyst.api.network.session import Session, SessionKind
 from cyst.api.environment.errors import ConfigurationError
 
@@ -130,11 +129,9 @@ def _create_session_from_message(self: CYSTPlatform, message: Message, reverse_d
                                   kind: SessionKind = SessionKind.PROXY) -> Session:
     message = MessageImpl.cast_from(message)
 
-    # The session's owner is a name, until sessions stop having owners
-    if isinstance(message.auth, Authorization) and message.auth.identity:
-        owner = message.auth.identity.name
-    else:
-        owner = message.dst_service
+    # The session's owner is a name, until sessions stop having owners; what a session runs as is the context bound at
+    # its end
+    owner = message.dst_service
     # The hops the request took outside its session
     path = message.transit.routed
     parent = message.session

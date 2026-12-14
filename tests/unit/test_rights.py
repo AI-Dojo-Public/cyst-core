@@ -284,7 +284,7 @@ class AccessTest(RightsTestCase):
         service = self._env.configuration.service.create_passive_service(
             "process", owner=identity, version="1.0.0", service_access_level=AccessLevel.ELEVATED)
         self._env.configuration.node.add_service(self.server, service)
-        context = self._env.configuration.context.get_context(service)
+        [context] = self._env.configuration.context.get_contexts(service)
         self._env.configuration.node.remove_service(self.server, service)
         return context
 

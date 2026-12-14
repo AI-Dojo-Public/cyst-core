@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import uuid
+
 from typing import TYPE_CHECKING, Dict, List, Optional, Union
 
 from cyst.api.environment.configuration import ContextConfiguration
@@ -11,6 +13,7 @@ from cyst.api.network.session import Session
 
 from cyst.platform.environment.message import MessageImpl
 from cyst.platform.host.service import ServiceImpl
+from cyst.platform.logic.access import AccessSchemeImpl
 from cyst.platform.logic.context import ContextImpl
 from cyst.platform.logic.identity import IdentityImpl, cap
 from cyst.platform.network.session import SessionImpl
@@ -27,17 +30,37 @@ class ContextConfigurationImpl(ContextConfiguration):
         self._own: Dict[str, ContextImpl] = {}
         # The contexts bound at the ends of sessions, by the sessions' IDs
         self._bound: Dict[str, ContextImpl] = {}
+        # The token contexts, by their tokens: a token is valid where its issuer authenticates
+        self._tokens: Dict[str, List[ContextImpl]] = {}
 
     # ------------------------------------------------------------------------------------------------------------------
     # Finding contexts
-    def get_context(self, holder: Union[Request, Service, Session]) -> Optional[Context]:
+    def get_contexts(self, holder: Union[Request, Service, Session]) -> List[Context]:
         if isinstance(holder, Service):
-            return self._own_context(ServiceImpl.cast_from(holder))
-        if isinstance(holder, Session):
-            return self._active(self._bound.get(SessionImpl.cast_from(holder).id))
-        if isinstance(holder, Request):
-            return self._performer(MessageImpl.cast_from(holder))
-        raise ValueError(f"A context is of a request, a service, or a session, not of {type(holder).__name__}.")
+            contexts = [self._own_context(ServiceImpl.cast_from(holder))]
+        elif isinstance(holder, Session):
+            contexts = [self._active(self._bound.get(SessionImpl.cast_from(holder).id))]
+        elif isinstance(holder, Request):
+            request = MessageImpl.cast_from(holder)
+            contexts = [self._performer(request), *self._presented(request)]
+        else:
+            raise ValueError(f"Contexts are of a request, a service, or a session, not of {type(holder).__name__}.")
+        return [c for c in contexts if c is not None]
+
+    def _presented(self, request: MessageImpl) -> List[ContextImpl]:
+        """The contexts of the tokens a request carries that are valid at its destination: issued by a provider that
+        is the last factor of a scheme of the destination service issuing tokens."""
+        transit = request.transit
+        if transit is None or not request.tokens:
+            return []
+        node = self._platform._general_configuration.get_object_by_id(transit.current.id, Node)
+        service = node.services.get(request.dst_service)
+        if service is None or not service.passive_service:
+            return []
+        authorities = [AccessSchemeImpl.cast_from(s).factors[-1][0] for s in service.passive_service.access_schemes
+                       if s.factors and AccessSchemeImpl.cast_from(s).issues == ContextKind.TOKEN]
+        return [c for token in request.tokens for c in self._tokens.get(token, [])
+                if c.state == ContextState.ACTIVE and any(c.issuer is a for a in authorities)]
 
     def _performer(self, request: MessageImpl) -> Optional[Context]:
         """The context a request is performed under, where it is: through a session ending here, the context at its
@@ -88,24 +111,43 @@ class ContextConfigurationImpl(ContextConfiguration):
         self._bound[session.id] = context
         return context
 
-    def establish(self, session: Session, identity: str, proofs: List[str]) -> Optional[Context]:
-        session = SessionImpl.cast_from(session)
-        self._check_unbound(session)
+    def establish(self, at: Union[Session, Service], identity: str, proofs: List[str]) -> Optional[Context]:
         general = self._platform._general_configuration
-        node = general.get_object_by_id(session.endpoint.id, Node)
-        service = node.services.get(session.end[1])
-        if service is None:
-            return None
+        access = self._platform._access_configuration
+        identities = self._platform._identity_configuration
 
-        authenticated = self._platform._access_configuration.authenticated(service, identity, proofs)
+        if isinstance(at, Session):
+            # A login over a channel, e.g., SSH: the context is bound at the session's end
+            session = SessionImpl.cast_from(at)
+            self._check_unbound(session)
+            node = general.get_object_by_id(session.endpoint.id, Node)
+            service = node.services.get(session.end[1])
+            authenticated = access.authenticated(service, identity, proofs, ContextKind.CHANNEL) if service else None
+            if authenticated is None:
+                return None
+            scope = identities.node_scope(node)
+            context = ContextImpl(ContextKind.CHANNEL, authenticated[0],
+                                  identities.privileges(authenticated[0], scope), scope, node, service, session)
+            self._bound[session.id] = context
+            return context
+
+        # A login issuing a token, e.g., a web login: the context is referenced by the token, valid where the provider
+        # that verified the last factor authenticates
+        service = ServiceImpl.cast_from(at)
+        node = general.get_object_by_id(service.node_id, Node)
+        authenticated = access.authenticated(service, identity, proofs, ContextKind.TOKEN)
         if authenticated is None:
             return None
-        identities = self._platform._identity_configuration
+        identity, scheme = authenticated
         scope = identities.node_scope(node)
-        context = ContextImpl(ContextKind.CHANNEL, authenticated, identities.privileges(authenticated, scope), scope,
-                              node, service, session)
-        self._bound[session.id] = context
+        token = str(uuid.uuid4())
+        context = ContextImpl(ContextKind.TOKEN, identity, identities.privileges(identity, scope), scope, node, service,
+                              token=token, issuer=scheme.factors[-1][0])
+        self._tokens.setdefault(token, []).append(context)
         return context
+
+    def get_token(self, context: Context) -> Optional[str]:
+        return ContextImpl.cast_from(context).token
 
     def end(self, context: Context) -> None:
         context = ContextImpl.cast_from(context)

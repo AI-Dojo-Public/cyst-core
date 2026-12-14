@@ -7,7 +7,7 @@ from cyst.api.configuration import AuthenticationProviderConfig, PassiveServiceC
     ActiveServiceConfig, RouterConfig, ConnectionConfig, FirewallConfig, FirewallChainConfig
 from cyst.api.host.service import Service
 from cyst.api.logic.access import AccessLevel, AuthenticationProviderType, CredentialType, CredentialSecurity, \
-    AuthenticationProvider, Authorization
+    AuthenticationProvider
 from cyst.api.logic.privilege import Privileges
 from cyst.api.environment.environment import Environment
 from cyst.api.environment.control import EnvironmentState
@@ -132,27 +132,13 @@ class TestMETAIntegration(unittest.TestCase):
         self.assertTrue(message.content and isinstance(message.content, Node), "Received a node description back")
 
         # Remote inspection
-        # Connect the attacker to the target
-        action = self._actions["meta:authenticate"]
+        # Connect the attacker to the target: an SSH login, whose session carries root's context
+        action = self._actions["cyst:network:create_session"]
         action.parameters["identity"].value = "root"
         action.parameters["proofs"].value = ["toor"]
         target = self._target.interfaces[0].ip
 
         self._attacker.execute_action(str(target), "openssh", action)
-
-        result, state, _ = self._env.control.run()
-        message = self._attacker.get_last_response()
-
-        self.assertEqual((result, state), (True, EnvironmentState.PAUSED), "Task ran and was successfully paused.")
-        self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS), "Action was successful")
-        self.assertTrue(message.auth and isinstance(message.auth, Authorization), "Received a session back")
-
-        auth = message.auth
-
-        action = self._actions["cyst:network:create_session"]
-        target = self._target.interfaces[0].ip
-
-        self._attacker.execute_action(str(target), "openssh", action, auth=auth)
 
         result, state, _ = self._env.control.run()
         message = self._attacker.get_last_response()

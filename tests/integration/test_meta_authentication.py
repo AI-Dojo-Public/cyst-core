@@ -1,14 +1,15 @@
 """
-meta:authenticate over the network: an actor sends the name of an identity and a proof for each factor of an access
-scheme of a service, and gets an authorization back, or the reason it didn't.
+Logins over the network: an actor sends the name of an identity and a proof for each factor of an access
+scheme of a service, and gets a token or a session back, or the reason it didn't.
 
 - without an identity or proofs, nothing is authenticated,
-- a wrong proof is refused; a right one gives an authorization for the identity,
+- a wrong proof is refused; a right one gives what the scheme issues: a token, through meta:authenticate, or a
+  session with the identity's context at its end, through cyst:network:create_session,
 - a multi-factor scheme takes all its proofs at once; with fewer, the exchange it would need isn't modelled yet,
 - a domain account is verified by the domain's authority.
 
-Skipped until the later steps of contexts, so that the behaviour isn't forgotten: the exchange of a multi-factor
-scheme, one factor after another, and bearer contexts, artifacts issued by an authentication.
+Skipped until the last step of contexts, so that the behaviour isn't forgotten: the exchange of a multi-factor scheme,
+one factor after another.
 """
 import unittest
 
@@ -17,7 +18,7 @@ from cyst.api.environment.control import EnvironmentState
 from cyst.api.environment.environment import Environment
 from cyst.api.environment.message import Status, StatusOrigin, StatusValue, StatusDetail
 from cyst.api.host.service import Service
-from cyst.api.logic.access import Authorization
+from cyst.api.logic.context import ContextKind
 from cyst.api.logic.identity import ScopeType
 from cyst.api.utils.duration import secs
 from cyst_services.scripted_actor.main import ScriptedActorControl
@@ -61,6 +62,19 @@ ssh_service = PassiveServiceConfig(
                     AccessSchemeConfig(authentication_providers=[kdc_auth])]
 )
 
+# A web application whose logins issue session cookies: its own users' passwords, or a domain account (a Kerberos ticket
+# in reality, a session cookie here)
+webapp = PassiveServiceConfig(
+    name="webapp",
+    owner="www",
+    version="1.0.0",
+    local=False,
+    access_level=AccessLevel.LIMITED,
+    authentication_providers=[local_password_auth(ref="webapp_auth_ref", id="webapp_auth_id")],
+    access_schemes=[AccessSchemeConfig(authentication_providers=["webapp_auth_ref"], issues=ContextKind.TOKEN),
+                    AccessSchemeConfig(authentication_providers=[kdc_auth], issues=ContextKind.TOKEN)]
+)
+
 my_custom_service = PassiveServiceConfig(
     name="my_custom_service",
     owner="custom",
@@ -70,7 +84,8 @@ my_custom_service = PassiveServiceConfig(
     authentication_providers=[local_password_auth("my_custom_service_auth_ref", id="my_custom_service_auth_id"),
                               local_otp_auth("my_custom_service_otp_ref", id="my_custom_service_otp_id")],
     access_schemes=[AccessSchemeConfig(authentication_providers=["my_custom_service_auth_ref",
-                                                                 "my_custom_service_otp_ref"])]
+                                                                 "my_custom_service_otp_ref"],
+                                       issues=ContextKind.TOKEN)]
 )
 
 kdc_service = PassiveServiceConfig(
@@ -85,10 +100,11 @@ kdc_service = PassiveServiceConfig(
 dc = NodeConfig(name="dc_node", active_services=[], passive_services=[kdc_service], shell="bash",
                 traffic_processors=[],
                 interfaces=[InterfaceConfig(IPAddress("192.168.0.2"), IPNetwork("192.168.0.1/24"))])
-target = NodeConfig(name="target_node", active_services=[], passive_services=[ssh_service, my_custom_service],
+target = NodeConfig(name="target_node", active_services=[], passive_services=[ssh_service, webapp, my_custom_service],
                     traffic_processors=[], trusts=[corp],
                     identities=[IdentityConfig("user1", credentials=[
-                        CredentialConfig(["ssh_service_local_auth_ref", "my_custom_service_auth_ref"], content="pw1"),
+                        CredentialConfig(["ssh_service_local_auth_ref", "webapp_auth_ref", "my_custom_service_auth_ref"],
+                                         content="pw1"),
                         CredentialConfig(["my_custom_service_otp_ref"], content="123456")])],
                     shell="bash", interfaces=[InterfaceConfig(IPAddress("192.168.0.4"), IPNetwork("192.168.0.1/24"))])
 
@@ -174,32 +190,31 @@ class TestMetaAuth(unittest.TestCase):
         return self._attacker.get_last_response()
 
     def test_000_nothing_provided(self):
-        message = self.authenticate("ssh")
+        message = self.authenticate("webapp")
 
         self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
                                                 StatusDetail.AUTHENTICATION_NOT_PROVIDED))
         self.assertEqual(message.content, "No identity or proofs provided")
 
     def test_001_wrong_proof(self):
-        message = self.authenticate("ssh", "user1", ["wrong"])
+        message = self.authenticate("webapp", "user1", ["wrong"])
 
         self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
                                                 StatusDetail.AUTHENTICATION_NOT_APPLICABLE))
         self.assertEqual(message.content, "Authentication failed")
 
-    def test_002_good_proof_gets_an_authorization(self):
-        message = self.authenticate("ssh", "user1", ["pw1"])
+    def test_002_good_proof_gets_a_token(self):
+        message = self.authenticate("webapp", "user1", ["pw1"])
 
         self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
-        self.assertIsInstance(message.auth, Authorization)
-        self.assertEqual(message.auth.identity.name, "user1")
+        self.assertEqual(len(message.tokens), 1)
         self.assertEqual(message.content, "Authorized")
 
     def test_003_all_factors_at_once(self):
         message = self.authenticate("my_custom_service", "user1", ["pw1", "123456"])
 
         self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
-        self.assertIsInstance(message.auth, Authorization)
+        self.assertEqual(len(message.tokens), 1)
 
     def test_004_fewer_proofs_than_factors(self):
         message = self.authenticate("my_custom_service", "user1", ["pw1"])
@@ -207,10 +222,10 @@ class TestMetaAuth(unittest.TestCase):
         self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.ERROR))
 
     def test_005_domain_account(self):
-        message = self.authenticate("ssh", "alice", ["Winter2017"])
+        message = self.authenticate("webapp", "alice", ["Winter2017"])
 
         self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
-        self.assertEqual(message.auth.identity.scope.name, "CORP")
+        self.assertEqual(len(message.tokens), 1)
 
     @unittest.skip("Needs contexts: the exchange of a multi-factor scheme keeps a pending context between factors.")
     def test_006_multi_factor_exchange(self):
@@ -247,7 +262,7 @@ class TestMetaAuth(unittest.TestCase):
         message = self._attacker.get_last_response()
 
         self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
-        context = self._env.configuration.context.get_context(message.session)
+        [context] = self._env.configuration.context.get_contexts(message.session)
         self.assertEqual(context.identity.name, "user1")
 
         action = self._actions["cyst:network:create_session"].copy()
@@ -261,14 +276,19 @@ class TestMetaAuth(unittest.TestCase):
                                                 StatusDetail.AUTHENTICATION_NOT_APPLICABLE))
         self.assertIsNone(message.session)
 
-    @unittest.skip("Needs bearer contexts: an authentication can issue an artifact, e.g., a cookie, in the response.")
-    def test_008_authentication_issues_an_artifact(self):
+    def test_008_authentication_issues_a_token(self):
         """
-        Authenticating against a service whose authority gives bearer contexts, e.g., a web login, answers with an
-        issued artifact (a cookie, a ticket), which the actor presents in later requests; those are performed under the
-        context it references. A copied artifact works too (cookie theft); an artifact presented to another authority
-        doesn't. The tests that preceded test_007 asserted a good token swapped for an Authorization in the response.
+        Authenticating against a service whose scheme issues tokens, e.g., a web login, answers with an issued token,
+        which the actor presents in later requests; those are performed under the context it references too, at the
+        services whose token schemes end with the provider that verified it (test_contexts.TokenTest covers that, the
+        copy, and the logout). Each login issues another token, and the response doesn't send back what the request
+        carried.
         """
+        first = self.authenticate("webapp", "user1", ["pw1"]).tokens
+        second = self.authenticate("webapp", "user1", ["pw1"]).tokens
+
+        self.assertEqual(len(first), 1)
+        self.assertNotEqual(first, second)
 
 if __name__ == '__main__':
     unittest.main()

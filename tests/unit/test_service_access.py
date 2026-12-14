@@ -19,7 +19,8 @@ from cyst.api.configuration import NodeConfig, PassiveServiceConfig, InterfaceCo
 from cyst.api.environment.environment import Environment
 from cyst.api.environment.errors import ConfigurationError
 from cyst.api.host.service import Service
-from cyst.api.logic.access import Authorization, AccessScheme, AuthenticationProvider
+from cyst.api.logic.access import AccessScheme, AuthenticationProvider
+from cyst.api.logic.context import Context, ContextKind
 from cyst.api.logic.identity import ScopeType
 from cyst.api.network.node import Node
 
@@ -38,7 +39,8 @@ def remote_provider() -> AuthenticationProviderConfig:
 
 
 def scheme(providers, id: str = "") -> AccessSchemeConfig:
-    return AccessSchemeConfig(authentication_providers=providers, id=id)
+    # Issuing tokens: these tests are about access per service, which needs no session
+    return AccessSchemeConfig(authentication_providers=providers, id=id, issues=ContextKind.TOKEN)
 
 
 def ssh(scheme_cfg: AccessSchemeConfig, **kwargs) -> PassiveServiceConfig:
@@ -70,7 +72,7 @@ class ServiceAccessTestCase(unittest.TestCase):
 
     def authenticate(self, service_id: str, identity: str, proof: str):
         node = self.general.get_object_by_id(service_id.split(".")[0], Node)
-        return self._env.configuration.access.authenticate(self.service(service_id), node, identity, [proof])
+        return self._env.configuration.context.establish(self.service(service_id), identity, [proof])
 
 
 class TemplateTest(ServiceAccessTestCase):
@@ -98,13 +100,13 @@ class TemplateTest(ServiceAccessTestCase):
 
         self._env.configuration.access.create_service_access(self.service("alpha.ssh"), intruder_alpha, ["letmein"])
 
-        self.assertIsInstance(self.authenticate("alpha.ssh", "intruder", "letmein"), Authorization)
+        self.assertIsInstance(self.authenticate("alpha.ssh", "intruder", "letmein"), Context)
         self.assertIsNone(self.authenticate("beta.ssh", "intruder", "letmein"))
 
     def test_0002_a_configured_password_works_on_every_copy(self):
         # The same password set up on both: stolen on one, it works on the other
-        self.assertIsInstance(self.authenticate("alpha.ssh", "user1", "hunter2"), Authorization)
-        self.assertIsInstance(self.authenticate("beta.ssh", "user1", "hunter2"), Authorization)
+        self.assertIsInstance(self.authenticate("alpha.ssh", "user1", "hunter2"), Context)
+        self.assertIsInstance(self.authenticate("beta.ssh", "user1", "hunter2"), Context)
 
     def test_0003_a_generated_password_is_the_same_on_every_copy(self):
         provider = local_provider()
@@ -119,7 +121,7 @@ class TemplateTest(ServiceAccessTestCase):
                     for c in access.credentials(identity.get_identity(
                         identity.get_scope(self.general.get_object_by_id(n, Node)), "user1"))}
         self.assertEqual(len(contents), 1)
-        self.assertIsInstance(self.authenticate("beta.ssh", "user1", contents.pop()), Authorization)
+        self.assertIsInstance(self.authenticate("beta.ssh", "user1", contents.pop()), Context)
 
 
 class SharingTest(ServiceAccessTestCase):
@@ -135,8 +137,8 @@ class SharingTest(ServiceAccessTestCase):
         alpha = self.general.get_object_by_id(f"alpha.ssh.{self.name(shared)}", AccessScheme)
         beta = self.general.get_object_by_id(f"beta.ssh.{self.name(shared)}", AccessScheme)
         self.assertIs(alpha.factors[0][0], beta.factors[0][0])
-        self.assertIsInstance(self.authenticate("alpha.ssh", "user1", "pw"), Authorization)
-        self.assertIsInstance(self.authenticate("beta.ssh", "user1", "pw"), Authorization)
+        self.assertIsInstance(self.authenticate("alpha.ssh", "user1", "pw"), Context)
+        self.assertIsInstance(self.authenticate("beta.ssh", "user1", "pw"), Context)
 
     def test_0001_a_remote_provider_needs_a_scope(self):
         with self.assertRaises(ConfigurationError):

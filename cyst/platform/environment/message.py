@@ -4,7 +4,6 @@ from netaddr import *
 
 from cyst.api.environment.message import MessageType, Message, Request, Response, Status, Timeout, T, Signal, ComponentState
 from cyst.api.host.service import ActiveService
-from cyst.api.logic.access import Authorization, AuthenticationTarget
 from cyst.api.logic.action import Action
 from cyst.api.logic.metadata import Metadata
 from cyst.api.network.session import Session
@@ -25,7 +24,7 @@ class Content:
 class MessageImpl(Message):
     def __init__(self, type: MessageType, src_ip: IPAddress = None, dst_ip: IPAddress = None,
                  dst_service: str = "", session: Session = None,
-                 auth: Optional[Union[Authorization, AuthenticationTarget]] = None, force_id: int = -1,
+                 tokens: Optional[List[str]] = None, force_id: int = -1,
                  *, metadata: Metadata) -> None:
 
         super(MessageImpl, self).__init__()
@@ -41,7 +40,7 @@ class MessageImpl(Message):
         # The addressing as the sender gave it. The platform fills in the source when the message is sent.
         self._intent = Addressing(src_ip, "", dst_ip, dst_service)
         self._session = session
-        self._auth = auth
+        self._tokens = list(tokens or [])
 
         # The message's travel, once it travels (see transit.py)
         self._transit: Optional[Transit] = None
@@ -135,17 +134,13 @@ class MessageImpl(Message):
         self._session = value
 
     @property
-    def auth(self) -> Optional[Union[Authorization, AuthenticationTarget]]:
-        return self._auth
-
-    @auth.setter
-    def auth(self, value: Union[Authorization, AuthenticationTarget]) -> None:
-        self._auth = value
+    def tokens(self) -> List[str]:
+        return self._tokens
 
     def __str__(self) -> str:
-        result = "Message: [ID: {}, Type: {}, Origin: {}, Source: {}, Target: {}, Session: {}, Authorization: {}]"\
+        result = "Message: [ID: {}, Type: {}, Origin: {}, Source: {}, Target: {}, Session: {}, Tokens: {}]"\
                  .format(self.id, self.type.name, self._transit.origin if self._transit else None, self.src_ip,
-                         self.dst_ip, self.session, self.auth)
+                         self.dst_ip, self.session, self.tokens)
         return result
 
     def __lt__(self, other) -> bool:
@@ -182,25 +177,25 @@ class MessageImpl(Message):
 
 class RequestImpl(MessageImpl, Request):
     def __init__(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Action = None,
-                 session: Session = None, auth: Optional[Union[Authorization, AuthenticationTarget]] = None,
+                 session: Session = None, tokens: Optional[List[str]] = None,
                  original_request: Optional[Request] = None, *, metadata: Metadata):
 
         if type(dst_ip) is str:
             dst_ip = IPAddress(dst_ip)
 
         # A request created from another one, e.g., a step of a composite action, is sent on behalf of the original
-        # request's sender: it takes its session, authentication, source service and sender, unless given. Where it is
+        # request's sender: it takes its session, tokens, source service and sender, unless given. Where it is
         # sent from follows from the sender, when it is sent.
         _session = session
         if not _session and original_request:
             _session = original_request.session
 
-        _auth = auth
-        if not _auth and original_request:
-            _auth = original_request.auth
+        _tokens = tokens
+        if not _tokens and original_request:
+            _tokens = original_request.tokens
 
         super(RequestImpl, self).__init__(MessageType.REQUEST, None, dst_ip, dst_service,
-                                          session=_session, auth=_auth, metadata=metadata)
+                                          session=_session, tokens=_tokens, metadata=metadata)
 
         if original_request:
             self.src_service = original_request.src_service
@@ -217,9 +212,9 @@ class RequestImpl(MessageImpl, Request):
 
     def __str__(self) -> str:
         origin = self._transit.origin if self._transit else None
-        result = "Request: [ID: {}, Type: {}, Origin: {}, Source: {}, Target: {}, Destination service: {}, Source service: {}, Action: {}, Session: {}, Authorization: {}]"\
+        result = "Request: [ID: {}, Type: {}, Origin: {}, Source: {}, Target: {}, Destination service: {}, Source service: {}, Action: {}, Session: {}, Tokens: {}]"\
                    .format(self.id, self.type.name, origin.ip if origin else None, self.src_ip, self.dst_ip, self.dst_service, self.src_service, self.action.id,
-                           self.session, self.auth)
+                           self.session, self.tokens)
         return result
 
     @staticmethod
@@ -233,14 +228,14 @@ class RequestImpl(MessageImpl, Request):
 class ResponseImpl(MessageImpl, Response):
     def __init__(self, request: MessageImpl, status: Status = None,
                  content: Any = None, session: Session = None,
-                 auth: Optional[Union[Authorization, AuthenticationTarget]] = None,
+                 tokens: Optional[List[str]] = None,
                  original_response: Optional[Response] = None, *, metadata: Metadata) -> None:
 
         # A response goes from where its request is addressed to where it came from, by the request's own addressing
         # at the point it has reached, under any layers of sessions.
         answered = request.transit.inner if request.transit else request.intent
         super(ResponseImpl, self).__init__(MessageType.RESPONSE, answered.dst_ip, answered.src_ip,
-                                           session=session, auth=auth, force_id=request.id, metadata=metadata)
+                                           session=session, tokens=tokens, force_id=request.id, metadata=metadata)
 
         self._status = status
         self._content = content
@@ -262,8 +257,8 @@ class ResponseImpl(MessageImpl, Response):
 
     def __str__(self) -> str:
         origin = self._transit.origin if self._transit else None
-        result = "Response: [ID: {}, Type: {}, Origin: {}, Source: {}, Target: {}, Status: {}, Content: {}, Session: {}, Authorization: {}]"\
-                   .format(self.id, self.type.name, origin.ip if origin else None, self.src_ip, self.dst_ip, self._status, self._content, self.session, self.auth)
+        result = "Response: [ID: {}, Type: {}, Origin: {}, Source: {}, Target: {}, Status: {}, Content: {}, Session: {}, Tokens: {}]"\
+                   .format(self.id, self.type.name, origin.ip if origin else None, self.src_ip, self.dst_ip, self._status, self._content, self.session, self.tokens)
         return result
 
     @property
@@ -412,8 +407,8 @@ class SignalImpl(Signal):
         return None
 
     @property
-    def auth(self) -> Optional[Union[Authorization, AuthenticationTarget]]:
-        return None
+    def tokens(self) -> List[str]:
+        return []
 
     @property
     def ttl(self) -> int:

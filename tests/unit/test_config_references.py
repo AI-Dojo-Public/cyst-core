@@ -20,7 +20,7 @@ from cyst.api.configuration import NodeConfig, PassiveServiceConfig, InterfaceCo
     CredentialSecurity, IdentityConfig
 from cyst.api.environment.environment import Environment
 from cyst.api.host.service import Service
-from cyst.api.logic.access import Authorization
+from cyst.api.logic.context import Context, ContextKind
 from cyst.api.network.node import Node
 from cyst.api.environment.errors import ConfigurationError
 
@@ -43,7 +43,7 @@ def server(providers: List[AuthenticationProviderConfig], scheme_providers: List
         passive_services=[PassiveServiceConfig(
             name="ssh", owner=owner, version="8.9.0", local=False, access_level=AccessLevel.LIMITED,
             authentication_providers=providers,
-            access_schemes=[AccessSchemeConfig(authentication_providers=scheme_providers)],
+            access_schemes=[AccessSchemeConfig(authentication_providers=scheme_providers, issues=ContextKind.TOKEN)],
             id=f"{id}.ssh")],
         shell="",
         traffic_processors=[],
@@ -81,10 +81,9 @@ class ReferenceTestCase(unittest.TestCase):
 
     def authorizes(self) -> bool:
         general = self._env.configuration.general
-        node = general.get_object_by_id("server", Node)
-        result = self._env.configuration.access.authenticate(general.get_object_by_id("server.ssh", Service), node,
-                                                             "user1", ["secret"])
-        return isinstance(result, Authorization)
+        result = self._env.configuration.context.establish(general.get_object_by_id("server.ssh", Service), "user1",
+                                                           ["secret"])
+        return isinstance(result, Context)
 
 
 # ----------------------------------------------------------------------------------------------------------------------

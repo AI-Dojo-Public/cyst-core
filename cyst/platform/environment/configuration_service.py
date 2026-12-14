@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, List, Optional, Any, Type, Dict, Union
 
 from cyst.api.environment.configuration import ServiceConfiguration, ServiceParameter, ActiveServiceInterfaceType
 from cyst.api.host.service import PassiveService, Service, ActiveService
-from cyst.api.logic.access import AccessScheme, AuthenticationProvider, Authorization, AccessLevel
+from cyst.api.logic.access import AccessScheme, AuthenticationProvider, AccessLevel
 from cyst.api.logic.data import Data
 from cyst.api.logic.identity import Identity
 from cyst.api.network.node import Node

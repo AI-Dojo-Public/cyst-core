@@ -54,10 +54,11 @@ class METAModel(BehavioralModel):
                                                  platform=[PlatformSpecification(PlatformType.SIMULATED_TIME, "CYST"), PlatformSpecification(PlatformType.REAL_TIME, "CYST")],
                                                  description="Authentication against a service, with the name of an "
                                                              "identity and a proof for each factor of its access "
-                                                             "scheme, e.g., a password.",
+                                                             "scheme, e.g., a password. A scheme issuing tokens "
+                                                             "answers with a token, e.g., a session cookie.",
                                                  parameters=[ActionParameter(ActionParameterType.IDENTITY, "identity",
                                                                              any_value),
-                                                             ActionParameter(ActionParameterType.TOKEN, "proofs",
+                                                             ActionParameter(ActionParameterType.PROOF, "proofs",
                                                                              any_value)]))
 
     async def action_flow(self, message: Request) -> Tuple[Duration, Response]:
@@ -91,7 +92,7 @@ class METAModel(BehavioralModel):
             return msecs(0), self._messaging.create_response(message, Status(StatusOrigin.NETWORK, StatusValue.FAILURE), error, session=message.session)
 
         return msecs(40), self._messaging.create_response(message, Status(StatusOrigin.NODE, StatusValue.SUCCESS),
-                                                          node, session=message.session, auth=message.auth)
+                                                          node, session=message.session)
 
     def process_authenticate(self, message: Request, node: Node) -> Tuple[Duration, Response]:
         # An actor gives the name of an identity and the proofs, one for each factor of an access scheme of the
@@ -105,31 +106,31 @@ class METAModel(BehavioralModel):
         if not identity or not proofs:
             return msecs(20), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
                                                                               StatusDetail.AUTHENTICATION_NOT_PROVIDED),
-                                                              "No identity or proofs provided", session=message.session,
-                                                              auth=message.auth)
+                                                              "No identity or proofs provided", session=message.session)
 
         service = node.services.get(message.dst_service)
         if service is None:
             return msecs(20), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
                                                                               StatusDetail.AUTHENTICATION_NOT_PROVIDED),
                                                               "Service does not exist on this node",
-                                                              session=message.session, auth=message.auth)
+                                                              session=message.session)
 
         try:
-            result = self._configuration.access.authenticate(service, node, identity, list(proofs))
+            # A login whose scheme issues tokens, e.g., a web login: the context is referenced by an issued token
+            context = self._configuration.context.establish(service, identity, list(proofs))
         except ValueError as e:
             # Only schemes with more factors than proofs: the exchange they need isn't modelled
             return msecs(20), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.ERROR),
-                                                              str(e), session=message.session, auth=message.auth)
+                                                              str(e), session=message.session)
 
-        if result is None:
+        if context is None:
             return msecs(20), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
                                                                               StatusDetail.AUTHENTICATION_NOT_APPLICABLE),
-                                                              "Authentication failed", session=message.session,
-                                                              auth=message.auth)
+                                                              "Authentication failed", session=message.session)
 
         return msecs(20), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
-                                                          "Authorized", session=message.session, auth=result)
+                                                          "Authorized", session=message.session,
+                                                          tokens=[self._configuration.context.get_token(context)])
 
     @staticmethod
     def _parameter(message: Request, name: str) -> Any:

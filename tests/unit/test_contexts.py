@@ -10,6 +10,9 @@ Contexts: under which identity something acts.
 - an exploit taking a service over binds the service's own context at the end of the new session (inherit); a session
   created with the name of an identity and proofs is a login, binding that identity's context at its end
   (establish); a session created with neither binds nothing,
+- a login through a scheme issuing tokens answers with a token; requests carrying it are performed under its context
+  too, at the services whose token schemes end with the provider that verified it, and nowhere else; a copy works as
+  well as the original; an ended token context is revoked,
 - privileges are fixed when a context is established; a context ends with its session, or when ended; the own
   context of a service can't be ended.
 """
@@ -55,13 +58,25 @@ class WhoAmIModel(BehavioralModel):
             platform=[PlatformSpecification(PlatformType.SIMULATED_TIME, "CYST"),
                       PlatformSpecification(PlatformType.REAL_TIME, "CYST")],
             description="The identity a request is performed under", parameters=[]))
+        resources.action_store.add(ActionDescription(
+            id="ctx:logout", type=ActionType.DIRECT,
+            platform=[PlatformSpecification(PlatformType.SIMULATED_TIME, "CYST"),
+                      PlatformSpecification(PlatformType.REAL_TIME, "CYST")],
+            description="Ends the contexts of the tokens the request carries", parameters=[]))
 
     async def action_flow(self, message: Request) -> Tuple[Duration, Response]:
         raise RuntimeError("No composite actions")
 
     async def action_effect(self, message: Request, node: Node) -> Tuple[Duration, Response]:
-        context = self._configuration.context.get_context(message)
-        content = (context.identity.name, context.privileges.level) if context else None
+        # What the request is performed under, and the contexts of the tokens it carries
+        contexts = self._configuration.context.get_contexts(message)
+        if message.action.id == "ctx:logout":
+            for context in contexts:
+                if context.kind == ContextKind.TOKEN:
+                    self._configuration.context.end(context)
+        performer = next((c for c in contexts if c.kind != ContextKind.TOKEN), None)
+        content = {"as": (performer.identity.name, performer.privileges.level) if performer else None,
+                   "tokens": [c.identity.name for c in contexts if c.kind == ContextKind.TOKEN]}
         return msecs(1), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
                                                          content, session=message.session)
 
@@ -72,11 +87,18 @@ class WhoAmIModel(BehavioralModel):
 ssh_password = AuthenticationProviderConfig(provider_type=AuthenticationProviderType.LOCAL,
                                             credential_type=CredentialType.PASSWORD,
                                             credential_security=CredentialSecurity.SEALED)
+web_password = AuthenticationProviderConfig(provider_type=AuthenticationProviderType.LOCAL,
+                                            credential_type=CredentialType.PASSWORD,
+                                            credential_security=CredentialSecurity.SEALED)
+shop_password = AuthenticationProviderConfig(provider_type=AuthenticationProviderType.LOCAL,
+                                             credential_type=CredentialType.PASSWORD,
+                                             credential_security=CredentialSecurity.SEALED)
 
 target = NodeConfig(
     identities=[IdentityConfig("root", privileges=Privileges(Level.ELEVATED),
                                credentials=[CredentialConfig([ssh_password], content="toor")]),
-                IdentityConfig("user1", credentials=[CredentialConfig([ssh_password], content="pw1")])],
+                IdentityConfig("user1", credentials=[CredentialConfig([ssh_password], content="pw1"),
+                                                     CredentialConfig([web_password, shop_password], content="web1")])],
     active_services=[],
     passive_services=[
         PassiveServiceConfig(name="ssh", owner="root", version="8.9.0", access_level=Level.ELEVATED, local=False,
@@ -87,6 +109,13 @@ target = NodeConfig(
         # The owner, created from its name, gets the levels of the services naming it
         PassiveServiceConfig(name="lighttpd", owner="www", version="1.4.62", access_level=Level.LIMITED, local=False),
         PassiveServiceConfig(name="php", owner="www", version="8.1.0", access_level=Level.ELEVATED, local=True),
+        # Web logins, each issuing its own session cookies
+        PassiveServiceConfig(name="webapp", owner="www", version="1.0.0", access_level=Level.LIMITED, local=False,
+                             access_schemes=[AccessSchemeConfig(authentication_providers=[web_password],
+                                                                issues=ContextKind.TOKEN)]),
+        PassiveServiceConfig(name="shop", owner="www", version="1.0.0", access_level=Level.LIMITED, local=False,
+                             access_schemes=[AccessSchemeConfig(authentication_providers=[shop_password],
+                                                                issues=ContextKind.TOKEN)]),
     ],
     interfaces=[InterfaceConfig(IPAddress("192.168.0.2"), IPNetwork("192.168.0.0/24"))],
     shell="", traffic_processors=[], id="target")
@@ -129,29 +158,37 @@ class ContextTestCase(unittest.TestCase):
         self.attacker_service = general.get_object_by_id("attacker_node.attacker", Service)
         self.attacker = self._env.configuration.service.get_service_interface(self.attacker_service.active_service,
                                                                              ScriptedActorControl)
-        self.actions = {a.id: a for prefix in ("cyst", "ctx")
+        self.actions = {a.id: a for prefix in ("cyst", "ctx", "meta")
                         for a in self._env.resources.action_store.get_prefixed(prefix)}
 
     def tearDown(self) -> None:
         self._env.control.cleanup(force=True)
         self._env.control.commit()
 
-    def send(self, target: str, service: str, action_id: str, session=None, **parameters) -> Response:
+    def send(self, target: str, service: str, action_id: str, session=None, tokens=None, **parameters) -> Response:
         action = self.actions[action_id].copy()
         for name, value in parameters.items():
             action.parameters[name].value = value
         if action_id == "cyst:compound:session_after_exploit":
             action.set_exploit(self._env.resources.exploit_store.get_exploit(id="http_exploit")[0])
-        self.attacker.execute_action(target, service, action, session=session)
+        self.attacker.execute_action(target, service, action, session=session, tokens=tokens)
         result, state, _ = self._env.control.run()
         self.assertEqual((result, state), (True, EnvironmentState.PAUSED))
         return self.attacker.get_last_response()
 
     def whoami(self, session=None, target: str = "192.168.0.2") -> Any:
-        return self.send(target, "ssh", "ctx:whoami", session=session).content
+        return self.send(target, "ssh", "ctx:whoami", session=session).content["as"]
+
+    def token_identities(self, service: str, tokens: List[str]) -> List[str]:
+        return self.send("192.168.0.2", service, "ctx:whoami", tokens=tokens).content["tokens"]
 
     def service(self, name: str) -> Service:
         return self.target.services[name]
+
+    def first(self, holder):
+        """The context of a service or a session, which has at most one."""
+        contexts = self.context.get_contexts(holder)
+        return contexts[0] if contexts else None
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -160,26 +197,26 @@ class ContextTestCase(unittest.TestCase):
 class OwnContextTest(ContextTestCase):
 
     def test_0000_a_service_runs_as_its_owner(self):
-        own = self.context.get_context(self.service("ssh"))
+        own = self.first(self.service("ssh"))
 
         self.assertEqual((own.kind, own.identity.name, own.privileges.level), (ContextKind.OWN, "root", Level.ELEVATED))
         self.assertIs(own.service, self.service("ssh"))
         self.assertIsNone(own.session)
 
     def test_0001_capped_by_the_access_level(self):
-        self.assertEqual(self.context.get_context(self.service("cron")).privileges.level, Level.LIMITED)
+        self.assertEqual(self.first(self.service("cron")).privileges.level, Level.LIMITED)
 
     def test_0002_an_owner_from_a_name_gets_the_highest_level(self):
         www = self.service("lighttpd").owner
 
         self.assertEqual(self._env.configuration.identity.held_privileges(www).level, Level.ELEVATED)
         # Still capped by each service's own level
-        self.assertEqual(self.context.get_context(self.service("lighttpd")).privileges.level, Level.LIMITED)
-        self.assertEqual(self.context.get_context(self.service("php")).privileges.level, Level.ELEVATED)
+        self.assertEqual(self.first(self.service("lighttpd")).privileges.level, Level.LIMITED)
+        self.assertEqual(self.first(self.service("php")).privileges.level, Level.ELEVATED)
 
     def test_0003_can_not_be_ended(self):
         with self.assertRaises(ValueError):
-            self.context.end(self.context.get_context(self.service("ssh")))
+            self.context.end(self.first(self.service("ssh")))
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -194,14 +231,14 @@ class RequestTest(ContextTestCase):
         session = self.send("192.168.0.2", "ssh", "cyst:network:create_session").session
 
         self.assertIsNotNone(session)
-        self.assertIsNone(self.context.get_context(session))
+        self.assertEqual(self.context.get_contexts(session), [])
         self.assertIsNone(self.whoami(session))
 
     def test_0002_a_login_gives_the_identity(self):
         response = self.send("192.168.0.2", "ssh", "cyst:network:create_session", identity="user1", proofs=["pw1"])
 
         self.assertEqual(response.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
-        bound = self.context.get_context(response.session)
+        bound = self.first(response.session)
         self.assertEqual((bound.kind, bound.identity.name), (ContextKind.CHANNEL, "user1"))
         self.assertEqual(self.whoami(response.session), ("user1", Level.LIMITED))
 
@@ -220,7 +257,7 @@ class RequestTest(ContextTestCase):
 
     def test_0005_a_local_request_is_performed_under_the_sender(self):
         # The attacker asks its own node: it acts as itself
-        self.assertEqual(self.send("127.0.0.1", "", "ctx:whoami").content, ("attacker", Level.LIMITED))
+        self.assertEqual(self.send("127.0.0.1", "", "ctx:whoami").content["as"], ("attacker", Level.LIMITED))
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -237,7 +274,7 @@ class OperationTest(ContextTestCase):
         context = self.context.establish(session, "root", ["toor"])
 
         self.assertEqual((context.identity.name, context.privileges.level), ("root", Level.ELEVATED))
-        self.assertIs(self.context.get_context(session), context)
+        self.assertIs(self.first(session), context)
         self.assertIsNone(self.context.establish(self.session(), "root", ["wrong"]))
 
     def test_0001_one_context_at_a_session_end(self):
@@ -263,7 +300,7 @@ class OperationTest(ContextTestCase):
         self._env.configuration.network.close_session(session)
 
         self.assertEqual(context.state, ContextState.ENDED)
-        self.assertIsNone(self.context.get_context(session))
+        self.assertEqual(self.context.get_contexts(session), [])
 
     def test_0004_end(self):
         session = self.session()
@@ -280,7 +317,69 @@ class OperationTest(ContextTestCase):
 
         self._env.configuration.identity.set_privileges(user1, Privileges(Level.ELEVATED))
 
-        self.assertEqual(self.context.get_context(session).privileges.level, Level.LIMITED)
+        self.assertEqual(self.first(session).privileges.level, Level.LIMITED)
+
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Tokens
+# ----------------------------------------------------------------------------------------------------------------------
+class TokenTest(ContextTestCase):
+
+    def login(self, service: str = "webapp", proof: str = "web1") -> Response:
+        return self.send("192.168.0.2", service, "meta:authenticate", identity="user1", proofs=[proof])
+
+    def test_0000_a_login_issues_a_token(self):
+        response = self.login()
+
+        self.assertEqual(response.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
+        self.assertEqual(len(response.tokens), 1)
+        self.assertIsNone(response.session)
+
+    def test_0001_a_failed_login_issues_nothing(self):
+        response = self.login(proof="wrong")
+
+        self.assertEqual(response.status, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
+                                                 StatusDetail.AUTHENTICATION_NOT_APPLICABLE))
+        self.assertEqual(response.tokens, [])
+
+    def test_0002_the_token_is_valid_where_its_issuer_authenticates(self):
+        [token] = self.login().tokens
+
+        self.assertEqual(self.token_identities("webapp", [token]), ["user1"])
+        # The shop verifies the same password, but through its own provider: the webapp's cookie means nothing there
+        self.assertEqual(self.token_identities("shop", [token]), [])
+        self.assertEqual(self.token_identities("ssh", [token]), [])
+
+    def test_0003_a_token_does_not_change_what_a_request_is_performed_under(self):
+        [token] = self.login().tokens
+
+        content = self.send("192.168.0.2", "webapp", "ctx:whoami", tokens=[token]).content
+        self.assertEqual((content["as"], content["tokens"]), (None, ["user1"]))
+
+    def test_0004_a_copy_works(self):
+        # Whoever holds the token can use it: a cookie read from a browser profile is the same string
+        stolen = "".join(self.login().tokens[0])
+
+        self.assertEqual(self.token_identities("webapp", [stolen]), ["user1"])
+
+    def test_0005_an_unknown_token_is_nothing(self):
+        self.assertEqual(self.token_identities("webapp", ["forged"]), [])
+
+    def test_0006_a_logged_out_token(self):
+        [token] = self.login().tokens
+
+        self.send("192.168.0.2", "webapp", "ctx:logout", tokens=[token])
+
+        self.assertEqual(self.token_identities("webapp", [token]), [])
+
+    def test_0007_a_login_over_a_channel_needs_a_channel_scheme(self):
+        # The webapp issues tokens, so a session login to it has no scheme to go through
+        response = self.send("192.168.0.2", "webapp", "cyst:network:create_session", identity="user1",
+                             proofs=["web1"])
+
+        self.assertEqual(response.status.value, StatusValue.FAILURE)
+        self.assertIsNone(response.session)
 
 
 if __name__ == '__main__':

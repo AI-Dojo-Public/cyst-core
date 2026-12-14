@@ -12,8 +12,8 @@ from cyst.api.environment.message import Message, Request
 from cyst.api.environment.physical import PhysicalAccess, PhysicalLocation, PhysicalConnection
 from cyst.api.host.service import Service, PassiveService, ActiveService
 from cyst.api.logic.action import ActionParameterDomain
-from cyst.api.logic.context import Context
-from cyst.api.logic.access import Authorization, AccessLevel, CredentialType, CredentialSecurity, Credential, \
+from cyst.api.logic.context import Context, ContextKind
+from cyst.api.logic.access import AccessLevel, CredentialType, CredentialSecurity, Credential, \
     AuthenticationProviderType, AuthenticationProvider, AccessScheme, AuthenticationTarget
 from cyst.api.logic.data import Data, DataAccess, Mount, Volume
 from cyst.api.logic.identity import Group, Identity, IdentityState, Scope, ScopeType
@@ -1176,7 +1176,8 @@ class AccessConfiguration(ABC):
 
     A provider verifies the identities of one scope (see :class:`cyst.api.logic.access.AuthenticationProvider`). A
     credential of an identity of that scope can be registered with it. An identity can authenticate through an access
-    scheme of a service if it has a credential registered with each of its factors and presents a proof equal to each.
+    scheme of a service if it has a credential registered with each of its factors and presents a proof equal to each;
+    authenticating is establishing a context (see :func:`ContextConfiguration.establish`).
     """
     @versionchanged(version="0.7.0", reason="The timeout is a Duration. Tokens became credentials. A remote or proxy "
                                             "provider is given the scope it is the authority of.")
@@ -1346,8 +1347,9 @@ class AccessConfiguration(ABC):
         :return: None
         """
 
+    @versionchanged(version="0.7.0", reason="Added the kind of context the scheme issues.")
     @abstractmethod
-    def create_access_scheme(self, id: str = "") -> AccessScheme:
+    def create_access_scheme(self, id: str = "", issues: ContextKind = ContextKind.CHANNEL) -> AccessScheme:
         """
         Creates an empty access scheme. The access scheme is a sequence of authentication providers, which provides
         means to describe multiple authentication schemes within one service or multi-factor authentication.
@@ -1356,7 +1358,11 @@ class AccessConfiguration(ABC):
                    will generate a unique one.
         :type id: str
 
-        :return: An empty access scheme.
+        :param issues: The kind of context a login through the scheme establishes: CHANNEL, bound at the end of a
+            session, e.g., SSH, or TOKEN, referenced by an issued token, e.g., a web login or Kerberos.
+        :type issues: ContextKind
+
+        :return: An empty access scheme. Raises ValueError for the kind OWN.
         """
 
     @abstractmethod
@@ -1371,36 +1377,6 @@ class AccessConfiguration(ABC):
         :type scheme: AccessScheme
 
         :return: None
-        """
-
-    @versionadded(version="0.7.0", reason="Replaces evaluate_token_for_service.")
-    @abstractmethod
-    def authenticate(self, service: Service, node: Node, identity: str, proofs: List[str]) -> Optional[Authorization]:
-        """
-        Authenticates against a service: whether one of its access schemes accepts the proofs for the identity of the
-        name, in the scope its factors verify. The proofs are given one for each factor, in order, as in a login form
-        with a password and a one-time code; each must equal the content of a credential of the identity registered
-        with its factor. An identity that is disabled or deleted can't authenticate, and neither can a credential that
-        is disabled.
-
-        A scheme with more factors than proofs given would need an authentication exchange, with a challenge for the
-        next factor, which isn't modelled yet.
-
-        :param service: The service.
-        :type service: Service
-
-        :param node: The node of the service.
-        :type node: Node
-
-        :param identity: The name of the identity, as an actor gives it, e.g., "alice".
-        :type identity: str
-
-        :param proofs: The proofs, one for each factor, e.g., a password.
-        :type proofs: List[str]
-
-        :return: An authorization for the identity at the service, with the access level of its privileges in the
-            scope of the service's node, or None if no scheme with as many factors as proofs accepts them. Raises
-            ValueError if the service has no such scheme, only ones with more factors.
         """
 
     @versionchanged(version="0.7.0", reason="Creates credentials of an identity, not tokens of a name, and no longer "
@@ -1422,32 +1398,6 @@ class AccessConfiguration(ABC):
         :type contents: Optional[List[str]]
 
         :return: The credentials, one for each factor. Raises ValueError if the service has no access scheme.
-        """
-
-    @versionchanged(version="0.7.0", reason="The identity is an Identity.")
-    @abstractmethod
-    def create_authorization(self, identity: Identity, access_level: AccessLevel, id: str,
-                             nodes: Optional[List[str]] = None, services: Optional[List[str]] = None) -> Authorization:
-        """
-        Creates an authorization for an identity. The authorization gives the identity access to selected nodes and
-        services with a given access level. Authorizations are replaced by contexts later.
-
-        :param identity: The identity the authorization is for.
-        :type identity: Identity
-
-        :param access_level: An access level this authorization provides.
-        :type access_level: AccessLevel
-
-        :param id: A unique ID of this authorization.
-        :type id: str
-
-        :param nodes: A list of node IDs this authorization works on. All nodes if not provided.
-        :type nodes: Optional[List[str]]
-
-        :param services: A list of service names this authorization works on. All services if not provided.
-        :type services: Optional[List[str]]
-
-        :return: The authorization.
         """
 
 
@@ -1960,7 +1910,7 @@ class DataConfiguration(ABC):
                      scope: Optional[Scope] = None) -> bool:
         """
         Checks whether data can be accessed under a context, e.g., the context a request is performed under (see
-        :func:`ContextConfiguration.get_context`). The owner can always read and write. The privileges DATA_READ_ANY
+        :func:`ContextConfiguration.get_contexts`). The owner can always read and write. The privileges DATA_READ_ANY
         and DATA_WRITE_ANY of :mod:`cyst.api.logic.privilege`, implied by ELEVATED, give the rights to any data; the
         privileges are the context's. Otherwise, the access list decides: an entry for the context's identity, or for a
         group it is a member of, Everyone included. An anonymous caller is a member of Everyone only if the scope it
@@ -2453,33 +2403,37 @@ class IdentityConfiguration(ABC):
 @versionadded(version="0.7.0")
 class ContextConfiguration(ABC):
     """
-    Context configuration enables behavioral models to work with contexts: to find under which context a request is
-    performed, and to change contexts by a fixed set of operations, which have counterparts on real systems. Contexts
-    are read-only otherwise (see :class:`cyst.api.logic.context.Context`).
+    Context configuration enables behavioral models to work with contexts: to find the contexts something acts under,
+    and to change contexts by a fixed set of operations, which have counterparts on real systems. Contexts are
+    read-only otherwise (see :class:`cyst.api.logic.context.Context`).
 
     Every service has its own context, the identity it is owned by, with the owner's privileges in the node's scope,
     capped by the service's access level. A context can be bound at the end of a session: inherited from a service that
-    was taken over, or established by authenticating. Closing a session ends the context bound at its end.
+    was taken over, or established by a login whose access scheme issues channels. A login whose scheme issues tokens
+    establishes a context referenced by a token instead, which requests carry. Closing a session ends the context bound
+    at its end.
     """
 
     @abstractmethod
-    def get_context(self, holder: Union[Request, Service, Session]) -> Optional[Context]:
+    def get_contexts(self, holder: Union[Request, Service, Session]) -> List[Context]:
         """
-        Finds the context of a request, a service, or a session.
+        Finds the contexts of a request, a service, or a session.
 
-        - A service: its own context, the context it runs as. A service on a node always has one.
-        - A session: the context bound at its end, or none.
-        - A request, as it arrived at its destination: the context it is performed under. A request that came through
-          a session ending on the node is performed under the context bound at the session's end, or under none if
-          none is bound there. Otherwise, a request from a service on the same node is performed under that service's
-          own context. Otherwise, it is anonymous: a remote request presents nothing that carries an identity.
+        - A service: its own context, the context it runs as.
+        - A session: the context bound at its end, if any.
+        - A request, as it arrived at its destination: first the context it is performed under, then the contexts of
+          the tokens it carries that are valid where it arrived. A request that came through a session ending on the
+          node is performed under the context bound at the session's end, if any. Otherwise, a request from a service
+          on the same node is performed under that service's own context. Otherwise, nothing in its addressing
+          carries an identity. A behavioral model picks what its action concerns by the kind of the context, e.g., a
+          file system the context it is performed under, a web application the context of its session cookie.
 
-        A context that has ended is none.
+        Contexts that have ended are left out.
 
         :param holder: The request, the service, or the session.
         :type holder: Union[Request, Service, Session]
 
-        :return: The context, or None.
+        :return: The contexts; empty for an anonymous request that carries no valid token.
         """
 
     @abstractmethod
@@ -2499,14 +2453,24 @@ class ContextConfiguration(ABC):
         """
 
     @abstractmethod
-    def establish(self, session: Session, identity: str, proofs: List[str]) -> Optional[Context]:
+    def establish(self, at: Union[Session, Service], identity: str, proofs: List[str]) -> Optional[Context]:
         """
-        Authenticates against the service at the end of a session, as
-        :func:`AccessConfiguration.authenticate` does, and binds the context of the authenticated identity there,
-        e.g., an SSH login. Its privileges are the identity's in the scope of the service's node.
+        Authenticates against a service through those of its access schemes that issue the kind of context asked
+        for, and establishes the context of the authenticated identity, with its privileges in the scope of the
+        service's node. The proofs are given one for each factor of a scheme, in order, as in a login form with a
+        password and a one-time code; each must equal the content of a credential of the identity registered with its
+        factor. A disabled or deleted identity, or a disabled credential, can't authenticate.
 
-        :param session: The session.
-        :type session: Session
+        - At a session: through schemes issuing channels, at the service at the session's end, e.g., an SSH login.
+          The context is bound at the session's end.
+        - At a service: through schemes issuing tokens, e.g., a web login. The context is referenced by a new token
+          (see :func:`get_token`), valid at every service whose scheme's last factor is the provider that verified it.
+
+        A scheme with more factors than proofs given would need an authentication exchange, with a challenge for the
+        next factor, which isn't modelled yet.
+
+        :param at: The session, or the service.
+        :type at: Union[Session, Service]
 
         :param identity: The name of the identity, as an actor gives it.
         :type identity: str
@@ -2514,15 +2478,27 @@ class ContextConfiguration(ABC):
         :param proofs: The proofs, one for each factor of an access scheme of the service.
         :type proofs: List[str]
 
-        :return: The bound context, or None if no scheme accepts the proofs. Raises ValueError if a context is already
-            bound at the session's end, or if the service has only schemes with more factors than proofs.
+        :return: The established context, or None if no scheme accepts the proofs. Raises ValueError if a context is
+            already bound at the session's end, or if the service has no scheme issuing the kind of context with as
+            many factors as proofs, only ones with more.
+        """
+
+    @abstractmethod
+    def get_token(self, context: Context) -> Optional[str]:
+        """
+        Gets the token referencing a context, to issue it in a response.
+
+        :param context: The context.
+        :type context: Context
+
+        :return: The token's content, a string, or None for a context that isn't referenced by a token.
         """
 
     @abstractmethod
     def end(self, context: Context) -> None:
         """
-        Ends a context, e.g., a logout or a killed process. A session's context ends with the session, too. The own
-        context of a service can't be ended this way.
+        Ends a context, e.g., a logout, a killed process, or a revoked token. A session's context ends with the session,
+        too. The own context of a service can't be ended this way.
 
         :param context: The context.
         :type context: Context
