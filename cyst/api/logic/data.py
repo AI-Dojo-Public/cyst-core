@@ -1,7 +1,10 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from deprecated.sphinx import versionchanged
 from enum import Enum, auto
 from typing import FrozenSet, List, Mapping, Optional
+
+from cyst.api.logic.identity import Identity
 
 
 
@@ -61,13 +64,14 @@ class Data(ABC):
     :func:`cyst.api.environment.configuration.DataConfiguration.properties`.
     """
 
+    @versionchanged(version="0.7.0", reason="The owner is an Identity, not its name.")
     @property
     @abstractmethod
-    def owner(self) -> str:
+    def owner(self) -> Identity:
         """
-        The identity of a user, to whom the data belongs.
+        The identity the data belongs to.
 
-        :rtype: str
+        :return: The owner.
         """
 
     @property

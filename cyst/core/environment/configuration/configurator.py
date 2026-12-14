@@ -15,6 +15,7 @@ from cyst.api.configuration.infrastructure.physical import PhysicalLocationConfi
 from cyst.api.configuration.logic.access import AuthorizationConfig, AuthenticationProviderConfig, AccessSchemeConfig, \
     AuthorizationDomainConfig, FederatedAuthorizationConfig, AuthenticationTokenConfig
 from cyst.api.configuration.logic.data import DataConfig, VolumeConfig, MountConfig
+from cyst.api.configuration.logic.identity import IdentityConfig, ScopeConfig
 from cyst.api.configuration.logic.exploit import ExploitConfig
 from cyst.api.configuration.logic.metadata import MetadataConfig
 from cyst.api.configuration.network.elements import PortConfig, InterfaceConfig, ConnectionConfig, RouteConfig, \
@@ -53,6 +54,7 @@ class Configurator:
         self._data: List[DataConfig] = []
         self._volumes: List[VolumeConfig] = []
         self._mounts: List[MountConfig] = []
+        self._scopes: List[ScopeConfig] = []
         self._exploits: List[ExploitConfig] = []
         self._authentication_providers: List[AuthenticationProviderConfig] = []
         self._authentication_tokens: List[AuthenticationTokenConfig] = []
@@ -169,6 +171,8 @@ class Configurator:
         cfg.traffic_processors = traffic_processor_refs
         cfg.interfaces = interface_refs
         cfg.mounts = self._process_cfg_items(cfg.mounts)
+        cfg.identities = self._process_cfg_items(cfg.identities)
+        cfg.trusts = self._process_cfg_items(cfg.trusts)
 
         self._nodes.append(cfg)
         self._refs[cfg.ref] = cfg
@@ -192,6 +196,7 @@ class Configurator:
             cfg.deployment_hook = self._process_cfg_item(cfg.deployment_hook)
         if isinstance(cfg.wrapper, ActiveServiceConfig):
             cfg.wrapper = self._process_cfg_item(cfg.wrapper)
+        self._process_foreign_owner(cfg)
         return cfg.ref
 
     def _process_DeploymentHookConfiguration(self, cfg: DeploymentHookConfiguration) -> str:
@@ -266,6 +271,8 @@ class Configurator:
         cfg.access_schemes = access_scheme_refs
 
         cfg.mounts = self._process_cfg_items(cfg.mounts)
+        cfg.identities = self._process_cfg_items(cfg.identities)
+        self._process_foreign_owner(cfg)
 
         return cfg.ref
 
@@ -293,6 +300,22 @@ class Configurator:
     def _process_DataConfig(self, cfg: DataConfig) -> str:
         self._refs[cfg.ref] = cfg
         self._data.append(cfg)
+        self._process_foreign_owner(cfg)
+        return cfg.ref
+
+    def _process_foreign_owner(self, cfg: Union[ActiveServiceConfig, PassiveServiceConfig, DataConfig]) -> None:
+        if isinstance(cfg.foreign_owner, IdentityConfig):
+            cfg.foreign_owner = self._process_cfg_item(cfg.foreign_owner)
+
+    def _process_IdentityConfig(self, cfg: IdentityConfig) -> str:
+        self._refs[cfg.ref] = cfg
+        return cfg.ref
+
+    def _process_ScopeConfig(self, cfg: ScopeConfig) -> str:
+        self._refs[cfg.ref] = cfg
+        self._scopes.append(cfg)
+        cfg.identities = self._process_cfg_items(cfg.identities)
+        cfg.trusts = self._process_cfg_items(cfg.trusts)
         return cfg.ref
 
     def _process_ExploitConfig(self, cfg: ExploitConfig) -> str:
@@ -489,8 +512,9 @@ class Configurator:
     def get_configuration(self) -> List[ConfigItem]:
         # Tokens are passed on too, because they can be configured without being stored anywhere in the infrastructure.
         # So are volumes, which can exist without being mounted.
-        top_level = [*self._nodes, *self._routers, *self._switches, *self._connections, *self._exploits, *self._sessions,
-                     *self._authentication_tokens, *self._volumes]
+        # Shared scopes go first, so that they are named on their own, not after a node that trusts them.
+        top_level = [*self._scopes, *self._nodes, *self._routers, *self._switches, *self._connections, *self._exploits,
+                     *self._sessions, *self._authentication_tokens, *self._volumes]
         if self._deployment_run_config:
             top_level.append(self._deployment_run_config)
         result = []

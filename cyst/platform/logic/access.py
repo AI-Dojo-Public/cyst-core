@@ -190,7 +190,7 @@ class AuthenticationTokenImpl(AuthenticationToken):
 
     def _set_content(self, value) -> 'AuthenticationToken':
         # this is only needed until we resolve hashed/encrypted data
-        self._content = DataImpl("", value)
+        self._content = DataImpl("", None, content=str(value))
         self._content_value = value
         return self  # just so we can chain call with constructor
 

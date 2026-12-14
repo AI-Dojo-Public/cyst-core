@@ -160,7 +160,7 @@ class NotAReferenceTest(ReferenceTestCase):
         self.start(ssh_auth, server([ssh_auth], [ssh_auth], owner=ssh_auth.ref))
 
         service = self._env.configuration.general.get_object_by_id("server.ssh", Service)
-        self.assertEqual(service.owner, ssh_auth.ref)
+        self.assertEqual(service.owner.name, ssh_auth.ref)
 
 
 # ----------------------------------------------------------------------------------------------------------------------

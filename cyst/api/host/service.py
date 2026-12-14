@@ -7,6 +7,7 @@ from typing import Set, Callable, Dict, Any, Optional, FrozenSet
 
 from cyst.api.environment.message import Message
 from cyst.api.logic.access import AccessLevel
+from cyst.api.logic.identity import Identity
 from cyst.api.utils.tag import Tag
 from cyst.api.environment.plugins import Plugin, PluginDescription
 
@@ -28,13 +29,14 @@ class Service(ABC):
         :rtype: str
         """
 
+    @versionchanged(version="0.7.0", reason="The owner is an Identity, not its name.")
     @property
     @abstractmethod
-    def owner(self) -> str:
+    def owner(self) -> Identity:
         """
-        The identity of the owner of the service.
+        The owner of the service, i.e., the identity it runs as.
 
-        :rtype: str
+        :return: The owner.
         """
 
     @property

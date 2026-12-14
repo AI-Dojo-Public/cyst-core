@@ -4,20 +4,24 @@ from typing import Any, List, Set, Union, Tuple, Optional, Dict
 from cyst.api.host.service import Service, ActiveService, PassiveService, ServiceState
 from cyst.api.logic.access import AccessLevel, AuthenticationToken, Authorization, AuthenticationProvider, AccessScheme
 from cyst.api.logic.data import Data
+from cyst.api.logic.identity import Identity
 from cyst.api.network.node import Node
 from cyst.api.network.session import Session
 
 from cyst.platform.logic.access import AuthorizationImpl, AuthenticationProviderImpl
 from cyst.platform.logic.data import DataImpl
+from cyst.platform.logic.identity import IdentityImpl
 
 
 class ServiceImpl(Service):
 
     def __init__(self, type: str, service: Union[ActiveService, PassiveService],
-                 name: str, owner: str, service_access_level: AccessLevel = AccessLevel.LIMITED, id: str = ""):
+                 name: str, owner: Union[Identity, str], service_access_level: AccessLevel = AccessLevel.LIMITED,
+                 id: str = ""):
         self._type = type
         self._service = service
         self._name = name
+        # A name, until the service is on a node, whose scope it is resolved in
         self._owner = owner
         self._sal = service_access_level
         self._node = None
@@ -40,8 +44,20 @@ class ServiceImpl(Service):
         return self._name
 
     @property
-    def owner(self) -> str:
-        return self._owner
+    def owner(self) -> Identity:
+        if isinstance(self._owner, str):
+            raise RuntimeError(f"The service {self._id} isn't on a node, so its owner '{self._owner}' has no scope "
+                               f"yet.")
+        # The owner is kept by its identifier, as a process keeps its UID
+        return IdentityImpl.cast_from(self._owner).current()
+
+    @property
+    def owner_name(self) -> Optional[str]:
+        """The name of the owner, if it isn't resolved to an identity yet."""
+        return self._owner if isinstance(self._owner, str) else None
+
+    def set_owner(self, owner: Identity) -> None:
+        self._owner = owner
 
     @property
     def service_access_level(self) -> AccessLevel:
@@ -84,7 +100,7 @@ class ServiceImpl(Service):
 
 
 class PassiveServiceImpl(ServiceImpl, PassiveService):
-    def __init__(self, type: str, owner: str, version: str = "0.0.0", local: bool = False,
+    def __init__(self, type: str, owner: Union[Identity, str], version: str = "0.0.0", local: bool = False,
                  service_access_level: AccessLevel = AccessLevel.LIMITED, id: str = "") -> None:
         super(PassiveServiceImpl, self).__init__(type, self, type, owner, service_access_level, id)
 

@@ -70,7 +70,13 @@ class NodeConfigurationImpl(NodeConfiguration):
         node = NodeImpl.cast_from(node)
 
         for srv in service:
-            node.add_service(ServiceImpl.cast_from(srv))
+            srv = ServiceImpl.cast_from(srv)
+            # The owner of a passive service is known by its name until the service is on a node; an identity must be
+            # valid there
+            if srv.passive:
+                owner = srv.owner_name
+                srv.set_owner(self._platform._identity_configuration.owner_on(node, owner if owner else srv.owner))
+            node.add_service(srv)
 
     def remove_service(self, node: Node, *service: Service) -> None:
         node = NodeImpl.cast_from(node)

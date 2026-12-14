@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import uuid
 
-from typing import TYPE_CHECKING, List, Optional, Any, Type, Dict
+from typing import TYPE_CHECKING, List, Optional, Any, Type, Dict, Union
 
 from cyst.api.environment.configuration import ServiceConfiguration, ServiceParameter, ActiveServiceInterfaceType
 from cyst.api.host.service import PassiveService, Service, ActiveService
 from cyst.api.logic.access import AccessScheme, AuthenticationProvider, Authorization, AccessLevel
 from cyst.api.logic.data import Data
+from cyst.api.logic.identity import Identity
 from cyst.api.network.node import Node
 from cyst.api.network.session import Session
 from cyst.api.utils.counter import Counter
@@ -25,7 +26,7 @@ class ServiceConfigurationImpl(ServiceConfiguration):
     def __init__(self, platform: CYSTPlatform):
         self._platform = platform
 
-    def create_active_service(self, type: str, owner: str, name: str, node: Node,
+    def create_active_service(self, type: str, owner: Union[Identity, str], name: str, node: Node,
                               service_access_level: AccessLevel = AccessLevel.LIMITED,
                               configuration: Optional[Dict[str, Any]] = None, id: str = "") -> Optional[Service]:
         return _create_active_service(self._platform, type, owner, name, node, service_access_level, configuration, id)
@@ -51,8 +52,9 @@ class ServiceConfigurationImpl(ServiceConfiguration):
         else:
             return ServiceImpl.cast_from(service).type
 
-    def create_passive_service(self, type: str, owner: str, version: str = "0.0.0", local: bool = False,
-                               service_access_level: AccessLevel = AccessLevel.LIMITED, id: str = "") -> Service:
+    def create_passive_service(self, type: str, owner: Union[Identity, str], version: str = "0.0.0",
+                               local: bool = False, service_access_level: AccessLevel = AccessLevel.LIMITED,
+                               id: str = "") -> Service:
         return _create_passive_service(self._platform, type, owner, version, local, service_access_level, id)
 
     def update_service_version(self, service: PassiveService, version: str = "0.0.0") -> None:
@@ -66,7 +68,7 @@ class ServiceConfigurationImpl(ServiceConfiguration):
         elif parameter == ServiceParameter.SESSION_ACCESS_LEVEL:
             service.set_session_access_level(value)
 
-    def create_data(self, id: Optional[str], owner: str, path: str, description: str) -> Data:
+    def create_data(self, id: Optional[str], owner: Identity, path: str, description: str) -> Data:
         return _create_data(self._platform, id, owner, path, description)
 
     def public_data(self, service: PassiveService) -> List[Data]:
@@ -96,7 +98,7 @@ class ServiceConfigurationImpl(ServiceConfiguration):
 
 # ------------------------------------------------------------------------------------------------------------------
 # ServiceConfiguration (with trampoline)
-def _create_active_service(self: CYSTPlatform, type: str, owner: str, name: str, node: Node,
+def _create_active_service(self: CYSTPlatform, type: str, owner: Union[Identity, str], name: str, node: Node,
                           service_access_level: AccessLevel = AccessLevel.LIMITED,
                           configuration: Optional[Dict[str, Any]] = None, id: str = "") -> Optional[Service]:
     # An ID derived from the node and the name; a name starting with "__" is numbered, so that the ID is unique
@@ -107,6 +109,7 @@ def _create_active_service(self: CYSTPlatform, type: str, owner: str, name: str,
             name = f"{name}_{Counter().get_free(node_id + '.' + name, self._general_configuration.has_object)}"
         id = node_id + "." + name
     self._general_configuration.ensure_free(id)
+    owner = self._identity_configuration.owner_on(node, owner)
 
     # HACK: A bit of a hack to enable active services to get access to configuration-produced sessions
     sessions: Dict[str, Session] = dict()
@@ -115,7 +118,8 @@ def _create_active_service(self: CYSTPlatform, type: str, owner: str, name: str,
         configuration = {}
     configuration["__sessions"] = sessions
 
-    srv = self._infrastructure.service_store.create_active_service(type, owner, name, node, service_access_level, configuration, id)
+    srv = self._infrastructure.service_store.create_active_service(type, owner.name, name, node, service_access_level,
+                                                                   configuration, id)
     s = ServiceImpl(type, srv, name, owner, service_access_level, id)
 
     s.sessions = sessions
@@ -127,8 +131,9 @@ def _create_active_service(self: CYSTPlatform, type: str, owner: str, name: str,
     return s
 
 
-def _create_passive_service(self: CYSTPlatform, type: str, owner: str, version: str = "0.0.0", local: bool = False,
-                           service_access_level: AccessLevel = AccessLevel.LIMITED, id: str = "") -> Service:
+def _create_passive_service(self: CYSTPlatform, type: str, owner: Union[Identity, str], version: str = "0.0.0",
+                            local: bool = False, service_access_level: AccessLevel = AccessLevel.LIMITED,
+                            id: str = "") -> Service:
     if not id:
         id = str(uuid.uuid4())
 
@@ -137,7 +142,7 @@ def _create_passive_service(self: CYSTPlatform, type: str, owner: str, version: 
     return p
 
 
-def _create_data(self: CYSTPlatform, id: Optional[str], owner: str, path: str, description: str) -> Data:
+def _create_data(self: CYSTPlatform, id: Optional[str], owner: Identity, path: str, description: str) -> Data:
     if not id:
         id = str(uuid.uuid4())
     d = DataImpl(id, owner, path, description)

@@ -3,13 +3,14 @@ from __future__ import annotations
 import uuid
 
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 from cyst.api.configuration.logic.data import DataConfig
 from cyst.api.environment.configuration import DataConfiguration
 from cyst.api.host.service import Service
 from cyst.api.logic.access import AccessLevel
 from cyst.api.logic.data import Data, DataAccess, DataTimes, Mount, Volume
+from cyst.api.logic.identity import Identity
 from cyst.api.network.node import Node
 from cyst.api.environment.errors import ConfigurationError
 
@@ -105,10 +106,14 @@ class DataConfigurationImpl(DataConfiguration):
                     result.append((full, data))
         return result
 
-    def create(self, node: Node, path: str, owner: str, content: str, size: int, service: Optional[Service] = None,
-               description: str = "", access: Optional[Dict[str, List[DataAccess]]] = None,
+    def create(self, node: Node, path: str, owner: Union[Identity, str], content: str, size: int,
+               service: Optional[Service] = None, description: str = "",
+               access: Optional[Dict[str, List[DataAccess]]] = None,
                properties: Optional[Dict[str, Any]] = None) -> Data:
         mount, relative = self._writable(node, path, service)
+        if isinstance(owner, str):
+            owner = self._platform._identity_configuration.resolve(
+                self._platform._identity_configuration.node_scope(node), owner)
         volume = VolumeImpl.cast_from(mount.volume)
         if volume.get(relative):
             raise FileExistsError(f"There is data at {path} already.")
@@ -149,7 +154,7 @@ class DataConfigurationImpl(DataConfiguration):
 
     def check_access(self, data: Data, identity: str, access: DataAccess,
                      access_level: AccessLevel = AccessLevel.LIMITED) -> bool:
-        if access_level == AccessLevel.ELEVATED or identity == data.owner:
+        if access_level == AccessLevel.ELEVATED or identity == data.owner.name:
             return True
         rights = data.access.get(identity, frozenset()) | data.access.get("*", frozenset())
         return access in rights
@@ -185,9 +190,9 @@ def _under(path: str, prefix: str) -> bool:
     return prefix == "/" or path == prefix or path.startswith(prefix + "/")
 
 
-def create_data_from_config(platform: CYSTPlatform, cfg: DataConfig, id: str) -> DataImpl:
+def create_data_from_config(platform: CYSTPlatform, cfg: DataConfig, id: str, owner: Identity) -> DataImpl:
     """Data from the configuration: built directly, nothing is stamped."""
-    data = DataImpl(id, cfg.owner, cfg.path, cfg.description, cfg.content, cfg.size, cfg.access, cfg.times,
+    data = DataImpl(id, owner, cfg.path, cfg.description, cfg.content, cfg.size, cfg.access, cfg.times,
                     cfg.properties)
     platform._general_configuration.add_object(data.id, data)
     return data

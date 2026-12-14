@@ -11,6 +11,7 @@ from cyst.api.configuration.logic.access import AuthorizationConfig, Authenticat
     AuthorizationDomainConfig, FederatedAuthorizationConfig
 from cyst.api.configuration.logic.data import DataConfig, VolumeConfig, MountConfig
 from cyst.api.configuration.logic.exploit import ExploitConfig
+from cyst.api.configuration.logic.identity import IdentityConfig, ScopeConfig
 from cyst.api.configuration.network.elements import PortConfig, InterfaceConfig, ConnectionConfig, SessionConfig
 from cyst.api.configuration.network.firewall import FirewallConfig
 from cyst.api.configuration.network.network import NetworkConfig
@@ -21,6 +22,7 @@ from cyst.api.host.service import AccessLevel
 from cyst.api.logic.access import AuthenticationTokenSecurity, AuthenticationProviderType, AuthenticationProvider, \
     Authorization, AccessScheme, AuthenticationToken
 from cyst.api.logic.data import Data, Volume
+from cyst.api.logic.identity import Identity, IdentityState, Scope, ScopeType
 from cyst.api.network.node import Node
 from cyst.api.environment.errors import ConfigurationError
 
@@ -31,6 +33,7 @@ from cyst.platform.environment.configuration_data import create_data_from_config
 from cyst.platform.logic.access import AccessSchemeImpl, AuthenticationProviderImpl, AuthorizationImpl, \
     AuthenticationTokenImpl
 from cyst.platform.logic.data import DataImpl, VolumeImpl
+from cyst.platform.logic.identity import ScopeImpl
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -38,7 +41,7 @@ from cyst.platform.logic.data import DataImpl, VolumeImpl
 # ----------------------------------------------------------------------------------------------------------------------
 # Objects whose IDs are unique in a run. (Access control objects aren't yet: they are still created once per use.)
 _UNIQUE_ID_TYPES = (NodeImpl, ServiceImpl, PassiveServiceImpl, VolumeImpl, DataImpl, AccessSchemeImpl,
-                    AuthenticationProviderImpl, AuthorizationImpl, AuthenticationTokenImpl)
+                    AuthenticationProviderImpl, AuthorizationImpl, AuthenticationTokenImpl, ScopeImpl)
 
 
 class Configurator:
@@ -66,6 +69,11 @@ class Configurator:
         self._exploits: List[ExploitConfig] = []
         self._authentication_providers: List[AuthenticationProviderConfig] = []
         self._authentication_tokens: List[AuthenticationTokenConfig] = []
+        self._scopes: List[ScopeConfig] = []
+        self._identities: List[IdentityConfig] = []
+        self._scope_instances: Dict[str, Scope] = {}
+        # The identities created from each identity configuration, by its ref: one for each scope it is configured in
+        self._identity_instances: Dict[str, List[Identity]] = {}
         self._access_schemes: List[AccessSchemeConfig] = []
         self._authorization_domains: List[AuthorizationDomainConfig] = []
         # Access is created for each passive service: its schemes, their local providers and authorizations, by the
@@ -112,14 +120,15 @@ class Configurator:
     def has_object(self, id: str) -> bool:
         return id in self._unique_ids
 
-    def _volume_of(self, volume_cfg: VolumeConfig, node_id: str) -> Volume:
-        """The volume of a node: its own, created when first mounted there, or the shared one."""
+    def _volume_of(self, volume_cfg: VolumeConfig, node: Optional[Node]) -> Volume:
+        """The volume of a node: its own, created when first mounted there, or the shared one, which is on no node."""
+        node_id = NodeImpl.cast_from(node).id if node else ""
         key = volume_cfg.ref if volume_cfg.shared else (node_id, volume_cfg.ref)
         if key not in self._volume_instances:
             id = volume_cfg.id or (volume_cfg.name if volume_cfg.shared else f"{node_id}.{volume_cfg.name}")
             volume = self._platform.configuration.data.create_volume(id, volume_cfg.persistent)
             for data in volume_cfg.data:
-                VolumeImpl.cast_from(volume).add(self._create_data(data, id))
+                VolumeImpl.cast_from(volume).add(self._create_data(data, id, None if volume_cfg.shared else node))
             self._volume_instances[key] = volume
         return self._volume_instances[key]
 
@@ -243,23 +252,104 @@ class Configurator:
             for provider in self._provider_instances[provider_cfg.ref]:
                 self._platform.configuration.access.register_authentication_token(provider, token)
 
-    def _create_data(self, data_cfg: DataConfig, owner_id: str) -> Data:
-        """Data of a service or a volume, its own. Without an ID in the configuration, it is derived from the owner."""
-        return create_data_from_config(self._platform, data_cfg, data_cfg.id or f"{owner_id}.{data_cfg.name}")
+    def _create_data(self, data_cfg: DataConfig, owner_id: str, node: Optional[Node]) -> Data:
+        """Data of a service or a volume, its own. Without an ID in the configuration, it is derived from the owner. The
+        owner of data on no node, i.e., in a shared volume, must be foreign."""
+        id = data_cfg.id or f"{owner_id}.{data_cfg.name}"
+        if node is None and not data_cfg.foreign_owner:
+            raise ConfigurationError(f"The data '{id}' is in a shared volume, which is on no node, so its owner must "
+                                     f"be given by foreign_owner.")
+        owner = self._owner(data_cfg, id, node)
+        if isinstance(owner, str):
+            identities = self._platform._identity_configuration
+            owner = identities.resolve(identities.node_scope(node), owner)
+        return create_data_from_config(self._platform, data_cfg, id, owner)
+
+    def _owner(self, cfg: Union[ActiveServiceConfig, PassiveServiceConfig, DataConfig], id: str,
+               node: Optional[Node]) -> Union[Identity, str]:
+        """The owner of a service or data: a foreign identity, or a name in the node's scope. Exactly one of them."""
+        if cfg.owner and cfg.foreign_owner:
+            raise ConfigurationError(f"'{id}' has both an owner and a foreign owner; they are mutually exclusive.")
+        if cfg.foreign_owner:
+            return self._identity_of(cfg.foreign_owner, id)
+        if not cfg.owner:
+            raise ConfigurationError(f"'{id}' has neither an owner nor a foreign owner.")
+        return cfg.owner
+
+    def _identity_of(self, identity_cfg: Union[str, IdentityConfig], user: str) -> Identity:
+        """The identity created from a configuration, which must be in exactly one scope to be referred to."""
+        identity_cfg = self._config(identity_cfg)
+        instances = self._identity_instances.get(identity_cfg.ref, [])
+        if len(instances) != 1:
+            where = "isn't in any scope" if not instances else f"is in {len(instances)} scopes"
+            raise ConfigurationError(f"'{user}' refers to the identity '{identity_cfg.name}', which {where}, so it "
+                                     f"can't be referred to.")
+        return instances[0]
+
+    def _create_identities(self, scope: Scope, identities: List[Union[str, IdentityConfig]]) -> None:
+        """Creates the configured identities of a scope."""
+        for identity_cfg in identities:
+            identity_cfg = self._config(identity_cfg)
+            try:
+                identities = self._platform.configuration.identity
+                identity = identities.create_identity(scope, identity_cfg.name, identity_cfg.identifier,
+                                                      identity_cfg.state == IdentityState.ENABLED)
+                # A deleted one leaves only its identifier, for what refers to it by foreign_owner
+                if identity_cfg.state == IdentityState.DELETED:
+                    identities.delete_identity(identity)
+            except ValueError as e:
+                raise ConfigurationError(str(e))
+            self._identity_instances.setdefault(identity_cfg.ref, []).append(identity)
+
+    def _scope_of(self, scope_cfg: Union[str, ScopeConfig]) -> Scope:
+        """A shared scope, created from its configuration."""
+        return self._scope_instances[self._config(scope_cfg).ref]
+
+    def _create_scopes(self) -> None:
+        """Creates the shared scopes with their identities, then the trust between them."""
+        for scope_cfg in self._scopes:
+            if scope_cfg.type not in (ScopeType.DOMAIN, ScopeType.SITE):
+                raise ConfigurationError(f"The scope '{scope_cfg.id or scope_cfg.name}' is of the type "
+                                         f"{scope_cfg.type.name}; only domains and sites are configured on their own.")
+            scope = self._platform.configuration.identity.create_scope(scope_cfg.type, scope_cfg.name, scope_cfg.id)
+            self._scope_instances[scope_cfg.ref] = scope
+            self._create_identities(scope, scope_cfg.identities)
+        for scope_cfg in self._scopes:
+            for trusted in scope_cfg.trusts:
+                self._platform.configuration.identity.add_trust(self._scope_of(scope_cfg), self._scope_of(trusted))
+
+    def _create_node_identities(self, node_cfg: NodeConfig, node: Node) -> None:
+        """The node's local accounts and the scopes it trusts, before anything on the node refers to them."""
+        scope = self._platform.configuration.identity.scope_of(node)
+        for trusted in node_cfg.trusts:
+            self._platform.configuration.identity.add_trust(scope, self._scope_of(trusted))
+        self._create_identities(scope, node_cfg.identities)
 
     def _create_active_service(self, service_cfg: ActiveServiceConfig, node: Node) -> Service:
         """Creates an active service of a node and adds it there."""
-        s = self._platform.configuration.service.create_active_service(service_cfg.type, service_cfg.owner,
-                                                                       service_cfg.name, node, service_cfg.access_level,
-                                                                       service_cfg.configuration, service_cfg.id)
+        owner = self._owner(service_cfg, service_cfg.id or service_cfg.name, node)
+        try:
+            s = self._platform.configuration.service.create_active_service(service_cfg.type, owner, service_cfg.name,
+                                                                           node, service_cfg.access_level,
+                                                                           service_cfg.configuration, service_cfg.id)
+        except ValueError as e:
+            raise ConfigurationError(str(e))
         self._platform.configuration.node.add_service(node, s)
         return s
 
-    def _create_passive_service(self, service: PassiveServiceConfig, node_id: str) -> Service:
+    def _create_passive_service(self, service: PassiveServiceConfig, node: Node) -> Service:
         """Creates a passive service of a node. Without an ID in the configuration, it is derived from the node."""
+        node_id = NodeImpl.cast_from(node).id
         service_id = service.id or f"{node_id}.{service.name}"
-        s = self._platform.configuration.service.create_passive_service(service.name, service.owner, service.version,
-                                                                        service.local, service.access_level, service_id)
+        s = self._platform.configuration.service.create_passive_service(service.name,
+                                                                        self._owner(service, service_id, node),
+                                                                        service.version, service.local,
+                                                                        service.access_level, service_id)
+
+        # The service's own users, in its own scope
+        if service.identities:
+            scope = self._platform._identity_configuration.service_scope(s)
+            self._create_identities(scope, service.identities)
         # This was pre-split managed in _run method of the environment, but as PassiveServiceImpl is now
         # platform-specific, there is no clear way to set it there.
         PassiveServiceImpl.cast_from(s.passive_service).set_state(ServiceState.RUNNING)
@@ -267,10 +357,10 @@ class Configurator:
         # The service's own data
         for d in service.public_data:
             self._platform.configuration.service.public_data(s.passive_service).append(
-                self._create_data(d, service_id))
+                self._create_data(d, service_id, node))
         for d in service.private_data:
             self._platform.configuration.service.private_data(s.passive_service).append(
-                self._create_data(d, service_id))
+                self._create_data(d, service_id, node))
         for a in service.public_authorizations:
             self._platform.configuration.service.public_authorizations(s.passive_service).append(
                 self._stored_credential(a, service_id))
@@ -285,7 +375,7 @@ class Configurator:
         self._platform.configuration.service.properties(s.passive_service).update(deepcopy(service.properties))
 
         for mount in service.mounts:
-            self._platform.configuration.data.mount(self._volume_of(mount.volume, node_id), mount.path, mount.read_only,
+            self._platform.configuration.data.mount(self._volume_of(mount.volume, node), mount.path, mount.read_only,
                                                     service=s)
 
         for scheme in service.access_schemes:
@@ -301,7 +391,8 @@ class Configurator:
         """Creates the traffic processors of a node."""
         for processor_cfg in processors:
             if isinstance(processor_cfg, ActiveServiceConfig):
-                s = self._platform.configuration.service.create_active_service(processor_cfg.type, processor_cfg.owner,
+                owner = self._owner(processor_cfg, processor_cfg.id or processor_cfg.name, node)
+                s = self._platform.configuration.service.create_active_service(processor_cfg.type, owner,
                                                                                processor_cfg.name, node,
                                                                                processor_cfg.access_level,
                                                                                processor_cfg.configuration,
@@ -337,7 +428,9 @@ class Configurator:
             AccessSchemeConfig: self._access_schemes,
             AuthorizationDomainConfig: self._authorization_domains,
             FederatedAuthorizationConfig: self._authorizations,
-            AuthenticationTokenConfig: self._authentication_tokens
+            AuthenticationTokenConfig: self._authentication_tokens,
+            ScopeConfig: self._scopes,
+            IdentityConfig: self._identities
         }
 
         # An item can be referenced from several places, e.g., a token stored in two services and also configured at
@@ -373,19 +466,23 @@ class Configurator:
 
         # --------------------------------------------------------------------------------------------------------------
         # Build order:
+        # 0) Shared scopes, with their identities
         # 1) Shared volumes and exploits
         # 2) (Passive services are created with their nodes, each with its own access schemes, local providers,
         #    authorizations and data)
         # 3) Interfaces
-        # 4) Nodes, routers and switches, with their services, then the tokens configured on their own
+        # 4) Nodes, routers and switches, with their identities and services, then the tokens configured on their own
         # 5) Connections, then what needs the whole topology (addresses behind switches)
+
+        # 0) Shared scopes, before anything refers to their identities
+        self._create_scopes()
 
         # 1) Shared volumes and exploits
         # Data and volumes are created with the services and nodes that use them, except a shared volume: it exists even
         # if nothing mounts it yet
         for volume_cfg in self._volumes:
             if volume_cfg.shared:
-                self._volume_of(volume_cfg, "")
+                self._volume_of(volume_cfg, None)
 
         for exploit in self._exploits:
             params = []
@@ -415,17 +512,21 @@ class Configurator:
         # 4) Nodes, routers and switches
         for node in self._nodes:
             n = self._platform.configuration.node.create_node(node.id)
+            self._create_node_identities(node, n)
             for i in node.interfaces:
                 obj_i = self._obj_refs[i.id]
                 self._platform.configuration.node.add_interface(n, obj_i, obj_i.index)
 
             for mount in node.mounts:
-                self._platform.configuration.data.mount(self._volume_of(mount.volume, node.id), mount.path,
+                self._platform.configuration.data.mount(self._volume_of(mount.volume, n), mount.path,
                                                         mount.read_only, node=n)
 
             # A passive service configured on several nodes is a service on each of them
             for service in node.passive_services:
-                self._platform.configuration.node.add_service(n, self._create_passive_service(service, node.id))
+                try:
+                    self._platform.configuration.node.add_service(n, self._create_passive_service(service, n))
+                except ValueError as e:
+                    raise ConfigurationError(str(e))
 
             for service_cfg in node.active_services:
                 s = self._create_active_service(service_cfg, n)

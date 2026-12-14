@@ -3,11 +3,14 @@ import uuid
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional
 
 from cyst.api.logic.data import Data, DataAccess, DataTimes, Mount, Volume
+from cyst.api.logic.identity import Identity
+
+from cyst.platform.logic.identity import IdentityImpl
 
 
 class DataImpl(Data):
-    def __init__(self, id: Optional[str], owner: str, path: str = "", description: str = "", content: str = "",
-                 size: int = 0, access: Optional[Mapping[str, Iterable[DataAccess]]] = None,
+    def __init__(self, id: Optional[str], owner: Optional[Identity], path: str = "", description: str = "",
+                 content: str = "", size: int = 0, access: Optional[Mapping[str, Iterable[DataAccess]]] = None,
                  times: Optional[DataTimes] = None, properties: Optional[Dict[str, Any]] = None):
         if id:
             self._id = id
@@ -29,8 +32,9 @@ class DataImpl(Data):
         return self._id
 
     @property
-    def owner(self) -> str:
-        return self._owner
+    def owner(self) -> Identity:
+        # The owner is kept by its identifier, as a file keeps its UID
+        return IdentityImpl.cast_from(self._owner).current() if self._owner else self._owner
 
     @property
     def path(self) -> str:

@@ -15,6 +15,7 @@ from cyst.api.logic.action import ActionParameterDomain
 from cyst.api.logic.access import Authorization, AccessLevel, AuthenticationTokenType, AuthenticationTokenSecurity,\
     AuthenticationToken, AuthenticationProviderType, AuthenticationProvider, AccessScheme, AuthenticationTarget
 from cyst.api.logic.data import Data, DataAccess, Mount, Volume
+from cyst.api.logic.identity import Identity, IdentityState, Scope, ScopeType
 from cyst.api.logic.exploit import VulnerableService, ExploitCategory, ExploitLocality, ExploitParameter, ExploitParameterType, Exploit
 from cyst.api.network.elements import Connection, Interface, Route
 from cyst.api.network.firewall import FirewallChainType, FirewallRule, FirewallPolicy
@@ -118,6 +119,16 @@ class EnvironmentConfiguration(ABC):
         Data configuration enables manipulation with volumes, their mounts, and the data in them.
 
         :return: The data configuration.
+        """
+
+    @versionadded(version="0.7.0")
+    @property
+    @abstractmethod
+    def identity(self) -> 'IdentityConfiguration':
+        """
+        Identity configuration enables manipulation with scopes, the trust between them, and the identities in them.
+
+        :return: The identity configuration.
         """
 
 
@@ -535,8 +546,9 @@ class ServiceConfiguration(ABC):
     Service configuration enables management of passive and active services.
     """
     @versionchanged(version="0.7.0", reason="IDs are unique in a run; an empty one is derived from the node and the name.")
+    @versionchanged(version="0.7.0", reason="The owner can be an Identity.")
     @abstractmethod
-    def create_active_service(self, type: str, owner: str, name: str, node: Node,
+    def create_active_service(self, type: str, owner: Union[Identity, str], name: str, node: Node,
                               service_access_level: AccessLevel = AccessLevel.LIMITED,
                               configuration: Optional[Dict[str, Any]] = None, id: str = "") -> Optional[Service]:
         """
@@ -546,10 +558,9 @@ class ServiceConfiguration(ABC):
             registered under. It selects the class that is instantiated.
         :type type: str
 
-        :param owner: An identity that will own the service at the node. While it should be an identity that is present
-            at the node, this is currently not controlled in any way, because the whole identity business is not yet
-            sorted out.
-        :type owner: str
+        :param owner: The owner of the service, i.e., the identity it runs as: an identity, which must be valid in the
+            node's scope, or a name in the node's scope, where it is created if it doesn't exist.
+        :type owner: Union[Identity, str]
 
         :param name: The name of the service on the node, unique there. Messages are addressed to it, together with the
             node's IP address. A name starting with "__" is numbered, e.g., "__agent" becomes "agent_0".
@@ -657,19 +668,20 @@ class ServiceConfiguration(ABC):
             or a "PassiveService" string if it is a passive service.
         """
 
+    @versionchanged(version="0.7.0", reason="The owner can be an Identity.")
     @abstractmethod
-    def create_passive_service(self, type: str, owner: str, version: str = "0.0.0", local: bool = False,
-                               service_access_level: AccessLevel = AccessLevel.LIMITED, id: str = "") -> Service:
+    def create_passive_service(self, type: str, owner: Union[Identity, str], version: str = "0.0.0",
+                               local: bool = False, service_access_level: AccessLevel = AccessLevel.LIMITED,
+                               id: str = "") -> Service:
         """
         Create a passive service.
 
         :param type: A type of the service, such as lighttpd or bash. The type is relevant for mapping exploits.
         :type type: str
 
-        :param owner: An identity that will own the service at the node. While it should be an identity that is present
-            at the node, this is currently not controlled in any way, because the whole identity business is not yet
-            sorted out.
-        :type owner: str
+        :param owner: The owner of the service, i.e., the identity it runs as: an identity, or a name in the scope of
+            the node the service is added to, where it is created if it doesn't exist.
+        :type owner: Union[Identity, str]
 
         :param version: The version of the service. The format of the version should be compatible with semantic
             versioning scheme. TODO: Extend the signature to Union[str, VersionInfo]
@@ -722,8 +734,9 @@ class ServiceConfiguration(ABC):
         :return: None
         """
 
+    @versionchanged(version="0.7.0", reason="The owner is an Identity.")
     @abstractmethod
-    def create_data(self, id: Optional[str], owner: str, path: str, description: str) -> Data:
+    def create_data(self, id: Optional[str], owner: Identity, path: str, description: str) -> Data:
         """
         Creates a data. Currently, this is a very rudimentary approach and future updates are expected to provide more
         sophisticated mechanisms for data description and manipulation.
@@ -731,11 +744,8 @@ class ServiceConfiguration(ABC):
         :param id: An optional identification of the data.
         :type id: Optional[str]
 
-        :param owner: An identity of the owner of the data. This should be an identity existing within the simulation
-            (not necessarily on the node and service where the data will reside), as the access to the data should be
-            checked against the name in the authentication token, which has to be the same as the owner. [That "should"
-            here means that it is dependent on the implementation of behavioral models.]
-        :type owner: str
+        :param owner: The owner of the data.
+        :type owner: Identity
 
         :param path: A path to the data, which should be unique among all data within one service.
         :type path: str
@@ -1868,9 +1878,11 @@ class DataConfiguration(ABC):
         :return: The full paths and the data.
         """
 
+    @versionchanged(version="0.7.0", reason="The owner can be an Identity.")
     @abstractmethod
-    def create(self, node: Node, path: str, owner: str, content: str, size: int, service: Optional[Service] = None,
-               description: str = "", access: Optional[Dict[str, List[DataAccess]]] = None,
+    def create(self, node: Node, path: str, owner: Union[Identity, str], content: str, size: int,
+               service: Optional[Service] = None, description: str = "",
+               access: Optional[Dict[str, List[DataAccess]]] = None,
                properties: Optional[Dict[str, Any]] = None) -> Data:
         """
         Creates data at a full path. All its timestamps are set to the current time.
@@ -1881,8 +1893,8 @@ class DataConfiguration(ABC):
         :param path: The full path.
         :type path: str
 
-        :param owner: The identity of the owner.
-        :type owner: str
+        :param owner: The owner: an identity, or a name in the node's scope, where it is created if it doesn't exist.
+        :type owner: Union[Identity, str]
 
         :param content: The content, a string standing for the actual bytes, e.g., a hash. Obtainable later only by
             :func:`read`.
@@ -2004,6 +2016,219 @@ class DataConfiguration(ABC):
         :type data: Data
 
         :return: The properties of the data.
+        """
+
+
+@versionadded(version="0.7.0")
+class IdentityConfiguration(ABC):
+    """
+    Identity configuration enables behavioral models to work with scopes and identities: to create scopes and set the
+    trust between them, and to create, find, rename, disable and delete identities.
+
+    Every node has its own scope, the scope of its local accounts. A passive service has its own scope only if it keeps
+    its own users. Shared scopes, domains and sites, are created explicitly. An identity can be used in its own scope
+    and in the scopes that trust it; trust is not transitive.
+
+    The identities of a scope are those the environment knows of: the configured ones and the ones created since. A
+    platform backed by real systems may know of fewer than exist there.
+    """
+
+    @abstractmethod
+    def create_scope(self, type: ScopeType, name: str, id: str = "") -> Scope:
+        """
+        Creates a shared scope, a domain or a site. The scopes of nodes and services are created with them.
+
+        :param type: The kind of the scope, DOMAIN or SITE.
+        :type type: ScopeType
+
+        :param name: The name of the scope, as it is visible, e.g., a domain's name.
+        :type name: str
+
+        :param id: The ID of the scope. Generated if not provided.
+        :type id: str
+
+        :return: The scope. Raises ValueError for a NODE or SERVICE type.
+        """
+
+    @abstractmethod
+    def scope_of(self, node: Node, service: Optional[Service] = None) -> Optional[Scope]:
+        """
+        Gets the own scope of a node, or of a passive service on it.
+
+        :param node: The node.
+        :type node: Node
+
+        :param service: A passive service on the node. If provided, its own scope is returned instead of the node's.
+        :type service: Optional[Service]
+
+        :return: The scope, or None if the service keeps no users of its own.
+        """
+
+    @abstractmethod
+    def add_trust(self, scope: Scope, trusted: Scope) -> None:
+        """
+        Makes a scope accept the identities of another scope, e.g., a node joining a domain.
+
+        :param scope: The scope that trusts.
+        :type scope: Scope
+
+        :param trusted: The scope whose identities are accepted.
+        :type trusted: Scope
+
+        :return: None
+        """
+
+    @abstractmethod
+    def remove_trust(self, scope: Scope, trusted: Scope) -> None:
+        """
+        Makes a scope stop accepting the identities of another scope.
+
+        :param scope: The scope that trusts.
+        :type scope: Scope
+
+        :param trusted: The scope whose identities are no longer accepted.
+        :type trusted: Scope
+
+        :return: None
+        """
+
+    @abstractmethod
+    def trusts(self, scope: Scope) -> List[Scope]:
+        """
+        Gets the scopes whose identities a scope accepts.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :return: The trusted scopes, not including the scope itself.
+        """
+
+    @abstractmethod
+    def create_identity(self, scope: Scope, name: str, identifier: str = "", enabled: bool = True) -> Identity:
+        """
+        Creates an identity in a scope.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :param name: The name of the identity, unique among the scope's identities.
+        :type name: str
+
+        :param identifier: The identifier of the identity, unique among the scope's identities. If not provided, the
+            scope assigns one it has never assigned before. An identifier of a deleted identity can be given, e.g., to
+            model the reuse of a UID: what refers to the deleted identity then refers to the new one.
+        :type identifier: str
+
+        :param enabled: Whether the identity can be used.
+        :type enabled: bool
+
+        :return: The identity. Raises ValueError if the scope already has an identity of the name or the identifier.
+        """
+
+    @abstractmethod
+    def get_identity(self, scope: Scope, name: str) -> Optional[Identity]:
+        """
+        Finds an identity of a scope by its name.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :param name: The name of the identity.
+        :type name: str
+
+        :return: The identity, or None if the scope has none of the name.
+        """
+
+    @abstractmethod
+    def get_identity_by_identifier(self, scope: Scope, identifier: str) -> Optional[Identity]:
+        """
+        Finds an identity of a scope by its identifier.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :param identifier: The identifier of the identity.
+        :type identifier: str
+
+        :return: The identity, or None if the scope has none of the identifier.
+        """
+
+    @abstractmethod
+    def identities(self, scope: Scope) -> List[Identity]:
+        """
+        Gets the identities of a scope that the environment knows of. Deleted identities are not among them.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :return: The identities.
+        """
+
+    @abstractmethod
+    def rename_identity(self, identity: Identity, name: str) -> None:
+        """
+        Renames an identity. It stays the same identity, with the same identifier, so what refers to it is unaffected.
+
+        :param identity: The identity.
+        :type identity: Identity
+
+        :param name: The new name, unique among the scope's identities.
+        :type name: str
+
+        :return: None. Raises ValueError if the scope already has an identity of the name, or if the identity is
+            deleted.
+        """
+
+    @abstractmethod
+    def delete_identity(self, identity: Identity) -> None:
+        """
+        Deletes an identity from its scope. What refers to it, e.g., data it owns, keeps referring to it, as files keep
+        the UID of a deleted user; the identity no longer has a name.
+
+        :param identity: The identity.
+        :type identity: Identity
+
+        :return: None
+        """
+
+    @abstractmethod
+    def set_enabled(self, identity: Identity, enabled: bool) -> None:
+        """
+        Enables or disables an identity. A disabled identity exists, but no one can start acting as it.
+
+        :param identity: The identity.
+        :type identity: Identity
+
+        :param enabled: Whether the identity can be used.
+        :type enabled: bool
+
+        :return: None. Raises ValueError if the identity is deleted.
+        """
+
+    @abstractmethod
+    def state(self, identity: Identity) -> IdentityState:
+        """
+        Gets the state of an identity: enabled, disabled, or deleted.
+
+        :param identity: The identity.
+        :type identity: Identity
+
+        :return: The state.
+        """
+
+    @abstractmethod
+    def is_valid_in(self, identity: Identity, scope: Scope) -> bool:
+        """
+        Checks whether an identity can be used in a scope: whether it is the identity's own scope, or a scope that
+        trusts it. Whether the identity is enabled is not considered.
+
+        :param identity: The identity.
+        :type identity: Identity
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :return: Whether the identity can be used in the scope.
         """
 
 
