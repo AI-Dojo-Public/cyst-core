@@ -3,19 +3,20 @@ from __future__ import annotations
 import uuid
 
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Tuple, Union
 
 from cyst.api.configuration.logic.data import DataConfig
 from cyst.api.environment.configuration import DataConfiguration
 from cyst.api.host.service import Service
-from cyst.api.logic.access import AccessLevel
 from cyst.api.logic.data import Data, DataAccess, DataTimes, Mount, Volume
-from cyst.api.logic.identity import Identity
+from cyst.api.logic.identity import Group, Identity, Scope
+from cyst.api.logic.privilege import DATA_READ_ANY, DATA_WRITE_ANY
 from cyst.api.network.node import Node
 from cyst.api.environment.errors import ConfigurationError
 
 from cyst.platform.host.service import PassiveServiceImpl
 from cyst.platform.logic.data import DataImpl, MountImpl, VolumeImpl, normalize_path
+from cyst.platform.logic.identity import GroupImpl, IdentityImpl
 from cyst.platform.network.node import NodeImpl
 
 if TYPE_CHECKING:
@@ -108,7 +109,7 @@ class DataConfigurationImpl(DataConfiguration):
 
     def create(self, node: Node, path: str, owner: Union[Identity, str], content: str, size: int,
                service: Optional[Service] = None, description: str = "",
-               access: Optional[Dict[str, List[DataAccess]]] = None,
+               access: Optional[Mapping[Union[Identity, Group], Iterable[DataAccess]]] = None,
                properties: Optional[Dict[str, Any]] = None) -> Data:
         mount, relative = self._writable(node, path, service)
         if isinstance(owner, str):
@@ -152,12 +153,27 @@ class DataConfigurationImpl(DataConfiguration):
                                  accessed=times.accessed if accessed is None else accessed,
                                  changed=self._now()))
 
-    def check_access(self, data: Data, identity: str, access: DataAccess,
-                     access_level: AccessLevel = AccessLevel.LIMITED) -> bool:
-        if access_level == AccessLevel.ELEVATED or identity == data.owner.name:
-            return True
-        rights = data.access.get(identity, frozenset()) | data.access.get("*", frozenset())
-        return access in rights
+    def check_access(self, data: Data, identity: Optional[Identity], access: DataAccess, scope: Scope) -> bool:
+        identities = self._platform._identity_configuration
+        if identity is not None:
+            identity = IdentityImpl.cast_from(identity).current()
+            if identity.deleted:
+                return False
+            owner = data.owner
+            if owner is not None and identity.same(owner):
+                return True
+            if identities.has_privilege(identity, scope,
+                                        DATA_READ_ANY if access == DataAccess.READ else DATA_WRITE_ANY):
+                return True
+        for subject, rights in data.access.items():
+            if access not in rights:
+                continue
+            if isinstance(subject, GroupImpl):
+                if identities.is_member_or_anonymous(identity, subject, scope):
+                    return True
+            elif identity is not None and identity.same(subject):
+                return True
+        return False
 
     def properties(self, data: Data) -> Dict[str, Any]:
         return DataImpl.cast_from(data).properties
@@ -190,9 +206,9 @@ def _under(path: str, prefix: str) -> bool:
     return prefix == "/" or path == prefix or path.startswith(prefix + "/")
 
 
-def create_data_from_config(platform: CYSTPlatform, cfg: DataConfig, id: str, owner: Identity) -> DataImpl:
-    """Data from the configuration: built directly, nothing is stamped."""
-    data = DataImpl(id, owner, cfg.path, cfg.description, cfg.content, cfg.size, cfg.access, cfg.times,
-                    cfg.properties)
+def create_data_from_config(platform: CYSTPlatform, cfg: DataConfig, id: str, owner: Identity,
+                            access: Dict[Union[Identity, Group], List[DataAccess]]) -> DataImpl:
+    """Data from the configuration, with its owner and access list resolved: built directly, nothing is stamped."""
+    data = DataImpl(id, owner, cfg.path, cfg.description, cfg.content, cfg.size, access, cfg.times, cfg.properties)
     platform._general_configuration.add_object(data.id, data)
     return data

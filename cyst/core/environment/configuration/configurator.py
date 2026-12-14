@@ -14,8 +14,8 @@ from cyst.api.configuration.infrastructure.physical import PhysicalLocationConfi
     PhysicalAccessConfig
 from cyst.api.configuration.logic.access import AuthorizationConfig, AuthenticationProviderConfig, AccessSchemeConfig, \
     AuthorizationDomainConfig, FederatedAuthorizationConfig, AuthenticationTokenConfig
-from cyst.api.configuration.logic.data import DataConfig, VolumeConfig, MountConfig
-from cyst.api.configuration.logic.identity import IdentityConfig, ScopeConfig
+from cyst.api.configuration.logic.data import AccessConfig, DataConfig, VolumeConfig, MountConfig
+from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig, ScopeConfig
 from cyst.api.configuration.logic.exploit import ExploitConfig
 from cyst.api.configuration.logic.metadata import MetadataConfig
 from cyst.api.configuration.network.elements import PortConfig, InterfaceConfig, ConnectionConfig, RouteConfig, \
@@ -172,6 +172,7 @@ class Configurator:
         cfg.interfaces = interface_refs
         cfg.mounts = self._process_cfg_items(cfg.mounts)
         cfg.identities = self._process_cfg_items(cfg.identities)
+        cfg.groups = self._process_cfg_items(cfg.groups)
         cfg.trusts = self._process_cfg_items(cfg.trusts)
 
         self._nodes.append(cfg)
@@ -272,6 +273,7 @@ class Configurator:
 
         cfg.mounts = self._process_cfg_items(cfg.mounts)
         cfg.identities = self._process_cfg_items(cfg.identities)
+        cfg.groups = self._process_cfg_items(cfg.groups)
         self._process_foreign_owner(cfg)
 
         return cfg.ref
@@ -301,11 +303,23 @@ class Configurator:
         self._refs[cfg.ref] = cfg
         self._data.append(cfg)
         self._process_foreign_owner(cfg)
+        cfg.access = self._process_cfg_items(cfg.access)
         return cfg.ref
 
     def _process_foreign_owner(self, cfg: Union[ActiveServiceConfig, PassiveServiceConfig, DataConfig]) -> None:
         if isinstance(cfg.foreign_owner, IdentityConfig):
             cfg.foreign_owner = self._process_cfg_item(cfg.foreign_owner)
+
+    def _process_GroupConfig(self, cfg: GroupConfig) -> str:
+        self._refs[cfg.ref] = cfg
+        cfg.members = self._process_cfg_items(cfg.members)
+        return cfg.ref
+
+    def _process_AccessConfig(self, cfg: AccessConfig) -> str:
+        self._refs[cfg.ref] = cfg
+        if not isinstance(cfg.subject, str):
+            cfg.subject = self._process_cfg_item(cfg.subject)
+        return cfg.ref
 
     def _process_IdentityConfig(self, cfg: IdentityConfig) -> str:
         self._refs[cfg.ref] = cfg
@@ -315,6 +329,7 @@ class Configurator:
         self._refs[cfg.ref] = cfg
         self._scopes.append(cfg)
         cfg.identities = self._process_cfg_items(cfg.identities)
+        cfg.groups = self._process_cfg_items(cfg.groups)
         cfg.trusts = self._process_cfg_items(cfg.trusts)
         return cfg.ref
 

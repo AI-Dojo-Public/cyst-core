@@ -3,7 +3,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
 from deprecated.sphinx import versionadded, versionchanged
-from typing import Any, List, Optional, Union, Dict, TypeVar, Type, Tuple
+from typing import Any, Iterable, List, Mapping, Optional, Union, Dict, TypeVar, Type, Tuple
 from netaddr import IPAddress, IPNetwork
 
 from cyst.api.configuration.configuration import ConfigItem
@@ -15,7 +15,8 @@ from cyst.api.logic.action import ActionParameterDomain
 from cyst.api.logic.access import Authorization, AccessLevel, AuthenticationTokenType, AuthenticationTokenSecurity,\
     AuthenticationToken, AuthenticationProviderType, AuthenticationProvider, AccessScheme, AuthenticationTarget
 from cyst.api.logic.data import Data, DataAccess, Mount, Volume
-from cyst.api.logic.identity import Identity, IdentityState, Scope, ScopeType
+from cyst.api.logic.identity import Group, Identity, IdentityState, Scope, ScopeType
+from cyst.api.logic.privilege import Privileges
 from cyst.api.logic.exploit import VulnerableService, ExploitCategory, ExploitLocality, ExploitParameter, ExploitParameterType, Exploit
 from cyst.api.network.elements import Connection, Interface, Route
 from cyst.api.network.firewall import FirewallChainType, FirewallRule, FirewallPolicy
@@ -1882,7 +1883,7 @@ class DataConfiguration(ABC):
     @abstractmethod
     def create(self, node: Node, path: str, owner: Union[Identity, str], content: str, size: int,
                service: Optional[Service] = None, description: str = "",
-               access: Optional[Dict[str, List[DataAccess]]] = None,
+               access: Optional[Mapping[Union[Identity, Group], Iterable[DataAccess]]] = None,
                properties: Optional[Dict[str, Any]] = None) -> Data:
         """
         Creates data at a full path. All its timestamps are set to the current time.
@@ -1909,8 +1910,8 @@ class DataConfiguration(ABC):
         :param description: What the data is.
         :type description: str
 
-        :param access: The access list.
-        :type access: Optional[Dict[str, List[DataAccess]]]
+        :param access: The access list: identities and groups, e.g., Everyone, and their rights.
+        :type access: Optional[Mapping[Union[Identity, Group], Iterable[DataAccess]]]
 
         :param properties: Free properties of the data.
         :type properties: Optional[Dict[str, Any]]
@@ -1983,24 +1984,28 @@ class DataConfiguration(ABC):
         :return: None
         """
 
+    @versionchanged(version="0.7.0", reason="Takes an identity and the scope it is evaluated in, not a name and an "
+                                            "access level.")
     @abstractmethod
-    def check_access(self, data: Data, identity: str, access: DataAccess,
-                     access_level: AccessLevel = AccessLevel.LIMITED) -> bool:
+    def check_access(self, data: Data, identity: Optional[Identity], access: DataAccess, scope: Scope) -> bool:
         """
-        Checks whether an identity has a right to data. The owner can always read and write, ELEVATED access level
-        bypasses the access list.
+        Checks whether an identity has a right to data, with its privileges in a scope, i.e., the scope of the node the
+        data is accessed from. The owner can always read and write. The privileges DATA_READ_ANY and DATA_WRITE_ANY of
+        :mod:`cyst.api.logic.privilege`, implied by ELEVATED, give the rights to any data. Otherwise, the access list
+        decides: an entry for the identity, or for a group it is a member of, Everyone included. An anonymous caller
+        is a member of Everyone only if the scope allows anonymous access.
 
         :param data: The data.
         :type data: Data
 
-        :param identity: The identity.
-        :type identity: str
+        :param identity: The identity, or None for an anonymous caller.
+        :type identity: Optional[Identity]
 
         :param access: The right.
         :type access: DataAccess
 
-        :param access_level: The access level of the accessing process.
-        :type access_level: AccessLevel
+        :param scope: The scope the identity's privileges are evaluated in.
+        :type scope: Scope
 
         :return: Whether the identity has the right.
         """
@@ -2022,8 +2027,9 @@ class DataConfiguration(ABC):
 @versionadded(version="0.7.0")
 class IdentityConfiguration(ABC):
     """
-    Identity configuration enables behavioral models to work with scopes and identities: to create scopes and set the
-    trust between them, and to create, find, rename, disable and delete identities.
+    Identity configuration enables behavioral models to work with scopes, identities and groups: to create scopes and
+    set the trust between them, to create, find, rename, disable and delete identities, to manage groups and their
+    members, and to set and evaluate privileges.
 
     Every node has its own scope, the scope of its local accounts. A passive service has its own scope only if it keeps
     its own users. Shared scopes, domains and sites, are created explicitly. An identity can be used in its own scope
@@ -2047,7 +2053,7 @@ class IdentityConfiguration(ABC):
         :param id: The ID of the scope. Generated if not provided.
         :type id: str
 
-        :return: The scope. Raises ValueError for a NODE or SERVICE type.
+        :return: The scope. Raises ValueError for a NODE, SERVICE or WORLD type.
         """
 
     @abstractmethod
@@ -2231,6 +2237,246 @@ class IdentityConfiguration(ABC):
         :return: Whether the identity can be used in the scope.
         """
 
+
+    @abstractmethod
+    def set_anonymous_access(self, scope: Scope, allowed: bool) -> None:
+        """
+        Sets whether anonymous callers, i.e., those who presented no identity, count as members of Everyone in a scope,
+        e.g., Windows' "Everyone includes Anonymous" or null sessions. It is not allowed unless set.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :param allowed: Whether anonymous callers are members of Everyone.
+        :type allowed: bool
+
+        :return: None
+        """
+
+    @abstractmethod
+    def anonymous_access(self, scope: Scope) -> bool:
+        """
+        Checks whether anonymous callers count as members of Everyone in a scope.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :return: Whether anonymous access is allowed.
+        """
+
+    # ------------------------------------------------------------------------------------------------------------------
+    # Groups
+    @property
+    @abstractmethod
+    def everyone(self) -> Group:
+        """
+        The well-known group Everyone: any established identity, including a guest. Anonymous callers are its members
+        only in a scope that allows anonymous access. It is the same group in every scope.
+
+        :return: The group.
+        """
+
+    @abstractmethod
+    def create_group(self, scope: Scope, name: str, identifier: str = "") -> Group:
+        """
+        Creates a group in a scope.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :param name: The name of the group, unique among the scope's groups.
+        :type name: str
+
+        :param identifier: The identifier of the group, unique among the scope's groups. If not provided, the scope
+            assigns one it has never assigned to a group before.
+        :type identifier: str
+
+        :return: The group. Raises ValueError if the scope already has a group of the name or the identifier.
+        """
+
+    @abstractmethod
+    def get_group(self, scope: Scope, name: str) -> Optional[Group]:
+        """
+        Finds a group of a scope by its name.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :param name: The name of the group.
+        :type name: str
+
+        :return: The group, or None if the scope has none of the name.
+        """
+
+    @abstractmethod
+    def get_group_by_identifier(self, scope: Scope, identifier: str) -> Optional[Group]:
+        """
+        Finds a group of a scope by its identifier.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :param identifier: The identifier of the group.
+        :type identifier: str
+
+        :return: The group, or None if the scope has none of the identifier.
+        """
+
+    @abstractmethod
+    def groups(self, scope: Scope) -> List[Group]:
+        """
+        Gets the groups of a scope. Deleted groups are not among them.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :return: The groups.
+        """
+
+    @abstractmethod
+    def rename_group(self, group: Group, name: str) -> None:
+        """
+        Renames a group. It stays the same group, with the same identifier and members.
+
+        :param group: The group.
+        :type group: Group
+
+        :param name: The new name, unique among the scope's groups.
+        :type name: str
+
+        :return: None. Raises ValueError if the scope already has a group of the name, if the group is deleted, or if
+            it is a well-known group.
+        """
+
+    @abstractmethod
+    def delete_group(self, group: Group) -> None:
+        """
+        Deletes a group. What refers to it, e.g., an access list, keeps its identifier, which no longer has a name, and
+        it has no members.
+
+        :param group: The group.
+        :type group: Group
+
+        :return: None. Raises ValueError for a well-known group.
+        """
+
+    @abstractmethod
+    def add_member(self, group: Group, member: Union[Identity, Group]) -> None:
+        """
+        Adds a member to a group: an identity or a group of the group's scope, or of a scope the group's scope trusts.
+
+        :param group: The group.
+        :type group: Group
+
+        :param member: The identity or group to add.
+        :type member: Union[Identity, Group]
+
+        :return: None. Raises ValueError if the member's scope isn't trusted by the group's, if the group or the member
+            is deleted, or if the group is a well-known group, whose membership is computed.
+        """
+
+    @abstractmethod
+    def remove_member(self, group: Group, member: Union[Identity, Group]) -> None:
+        """
+        Removes a member from a group.
+
+        :param group: The group.
+        :type group: Group
+
+        :param member: The identity or group to remove.
+        :type member: Union[Identity, Group]
+
+        :return: None. Raises ValueError for a well-known group.
+        """
+
+    @abstractmethod
+    def members(self, group: Group) -> List[Union[Identity, Group]]:
+        """
+        Gets the direct members of a group.
+
+        :param group: The group.
+        :type group: Group
+
+        :return: The identities and groups that are its members; none for a well-known group, whose membership is
+            computed.
+        """
+
+    @abstractmethod
+    def is_member(self, member: Union[Identity, Group], group: Group) -> bool:
+        """
+        Checks whether an identity or a group is a member of a group, directly or through other groups.
+
+        :param member: The identity or group.
+        :type member: Union[Identity, Group]
+
+        :param group: The group.
+        :type group: Group
+
+        :return: Whether it is a member.
+        """
+
+    # ------------------------------------------------------------------------------------------------------------------
+    # Privileges
+    @abstractmethod
+    def set_privileges(self, holder: Union[Identity, Group], privileges: Privileges) -> None:
+        """
+        Sets the privileges an identity or a group holds in its scope. An identity holds LIMITED unless set otherwise,
+        a group NONE.
+
+        :param holder: The identity or group.
+        :type holder: Union[Identity, Group]
+
+        :param privileges: The privileges.
+        :type privileges: Privileges
+
+        :return: None. Raises ValueError if the privileges grant names with another level than LIMITED, or exclude
+            names with another level than ELEVATED.
+        """
+
+    @abstractmethod
+    def held_privileges(self, holder: Union[Identity, Group]) -> Privileges:
+        """
+        Gets the privileges an identity or a group holds itself in its scope, without those of the groups it is in.
+
+        :param holder: The identity or group.
+        :type holder: Union[Identity, Group]
+
+        :return: The privileges.
+        """
+
+    @abstractmethod
+    def privileges(self, identity: Identity, scope: Scope) -> Privileges:
+        """
+        Gets the privileges an identity has in a scope: those of the groups of the scope it is a member of, and, in
+        its own scope, those it holds itself. In a scope that trusts its scope, it has at most LIMITED of its own, as an
+        ordinary user, unless groups give it more. In a scope where it can't be used, it has NONE.
+
+        :param identity: The identity.
+        :type identity: Identity
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :return: The privileges, combined into one value.
+        """
+
+    @abstractmethod
+    def has_privilege(self, identity: Identity, scope: Scope, privilege: Union[AccessLevel, str]) -> bool:
+        """
+        Checks whether an identity has a privilege in a scope: a level, or a finer privilege by its name. A check asks
+        for the most specific privilege it cares about; ELEVATED is had only as the whole top.
+
+        :param identity: The identity.
+        :type identity: Identity
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :param privilege: The privilege.
+        :type privilege: Union[AccessLevel, str]
+
+        :return: Whether the identity has the privilege.
+        """
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Runtime configuration of the environment. Can be filled from different sources

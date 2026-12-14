@@ -8,8 +8,8 @@ from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration.host.service import ActiveServiceConfig, PassiveServiceConfig
 from cyst.api.configuration.logic.access import AccessSchemeConfig, AuthorizationDomainConfig, AuthorizationConfig, \
     FederatedAuthorizationConfig, AuthenticationProviderConfig
-from cyst.api.configuration.logic.data import DataConfig, VolumeConfig
-from cyst.api.configuration.logic.identity import IdentityConfig, ScopeConfig
+from cyst.api.configuration.logic.data import AccessConfig, DataConfig, VolumeConfig
+from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig, ScopeConfig
 from cyst.api.logic.access import AuthenticationProviderType
 from cyst.api.utils.counter import Counter
 from cyst.api.environment.errors import ConfigurationError
@@ -38,12 +38,13 @@ def name_items(items: List[ConfigItem], refs: Dict[str, Any]) -> None:
     # from its node when it is created. The same goes for volumes, created for each node (unless shared), and for
     # data, created for each service and volume: their IDs are always derived when they are created. So are the
     # access schemes, created for each service with their local providers and authorizations. Identities, created in
-    # each scope they are configured in, have no IDs: an identity is its scope and its identifier.
+    # each scope they are configured in, have no IDs: an identity is its scope and its identifier. Nor do groups, or the
+    # entries of access lists.
     placements: Dict[str, Set[str]] = {}
 
     def per_instance(item: ConfigItem) -> bool:
-        return isinstance(item, (DataConfig, VolumeConfig, IdentityConfig)) or per_service(item) or \
-            len(placements.get(item.ref, ())) > 1
+        return isinstance(item, (DataConfig, VolumeConfig, IdentityConfig, GroupConfig, AccessConfig)) or \
+            per_service(item) or len(placements.get(item.ref, ())) > 1
 
     # The IDs of per-service access items are derived from the service alone, e.g., "<service ID>.authorization_3",
     # however deep they are nested. Their numbers are unique in the run, so that two of them can't clash in a service.

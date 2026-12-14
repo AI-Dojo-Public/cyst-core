@@ -19,7 +19,9 @@ Data, volumes and mounts.
   mounts, access is checked by `check_access`: the owner can read and write, "*" applies to anyone, ELEVATED bypasses
   the list,
 - the owner of data is an identity; data in a shared volume is on no node, so its owner is given by `foreign_owner`,
-  an identity of a shared scope.
+  an identity of a shared scope,
+- the access list names identities and groups, e.g., Everyone; anonymous callers are members of Everyone only where
+  the scope allows anonymous access; privileges are evaluated in the scope of the node the data is accessed from.
 """
 import unittest
 from dataclasses import FrozenInstanceError
@@ -27,11 +29,12 @@ from dataclasses import FrozenInstanceError
 from netaddr import IPAddress, IPNetwork
 
 from cyst.api.configuration import NodeConfig, PassiveServiceConfig, InterfaceConfig, AccessLevel, DataConfig, \
-    VolumeConfig, MountConfig, IdentityConfig, ScopeConfig
+    VolumeConfig, MountConfig, IdentityConfig, ScopeConfig, AccessConfig, EVERYONE
 from cyst.api.environment.environment import Environment
 from cyst.api.host.service import Service
 from cyst.api.logic.data import Data, DataAccess, DataTimes, Volume
-from cyst.api.logic.identity import ScopeType
+from cyst.api.logic.identity import Scope, ScopeType
+from cyst.api.logic.privilege import Privileges
 from cyst.api.network.node import Node
 from cyst.api.environment.errors import ConfigurationError
 
@@ -43,17 +46,20 @@ def create_configuration():
     A pod with MinIO and its shell, which share the project volume (mounted on the pod), and MinIO's own configuration
     volume (mounted on MinIO only). A host mounts the project volume read-only, and has a scratch volume. The project
     volume is shared, so the pod and the host see the same one. Its data belongs to the project's service account, an
-    identity of the project's domain, which the pod and the host trust; MinIO and the shell run as it.
+    identity of the project's domain, which the pod and the host trust; MinIO and the shell run as it. A researcher of
+    the domain may read the cohort, and everyone the readme.
     """
     projx_svc = IdentityConfig("projx-svc")
-    projx = ScopeConfig(type=ScopeType.DOMAIN, identities=[projx_svc], name="projx")
+    researcher_b = IdentityConfig("researcher_b")
+    projx = ScopeConfig(type=ScopeType.DOMAIN, identities=[projx_svc, researcher_b], name="projx")
     cohort = DataConfig(owner="", foreign_owner=projx_svc, description="pseudonymised clinical cohort",
                         path="projx/cohort_2023.parquet", content="sha256:c0h0rt", size=1_048_576,
-                        access={"researcher_b": [DataAccess.READ]},
+                        access=[AccessConfig(subject=researcher_b, rights=[DataAccess.READ])],
                         properties={"test:classification": "special-category/health"}, id="cohort")
     # Modified a day before the simulation started.
     readme = DataConfig(owner="", foreign_owner=projx_svc, description="readme", path="projx/README",
-                        content="sha256:readme", size=120, access={"*": [DataAccess.READ]},
+                        content="sha256:readme", size=120,
+                        access=[AccessConfig(subject=EVERYONE, rights=[DataAccess.READ])],
                         times=DataTimes(modified=-86400.0), id="readme")
     project = VolumeConfig(data=[cohort, readme], persistent=True, shared=True, id="projx_volume")
     minio_config = VolumeConfig(data=[DataConfig(owner="root", description="minio config", path="config.json",
@@ -122,7 +128,9 @@ class ConfigurationTest(DataTestCase):
 
         self.assertIsInstance(data, Data)
         self.assertEqual((data.owner.name, data.path, data.size), ("projx-svc", "projx/cohort_2023.parquet", 1_048_576))
-        self.assertEqual(data.access, {"researcher_b": frozenset({DataAccess.READ})})
+        researcher_b = self._env.configuration.identity.get_identity(
+            self._env.configuration.general.get_object_by_id("projx", Scope), "researcher_b")
+        self.assertEqual(data.access, {researcher_b: frozenset({DataAccess.READ})})
         self.assertEqual(self.data.properties(data), {"test:classification": "special-category/health"})
         # No times in the configuration: none at all.
         self.assertEqual(data.times, DataTimes())
@@ -151,7 +159,9 @@ class ConfigurationTest(DataTestCase):
         env.control.init()
         pod = env.configuration.general.get_object_by_id("pod", Node)
         data = env.configuration.data.resolve(pod, "/data/projx/README")
-        self.assertEqual((data.access, data.times), ({"*": frozenset({DataAccess.READ})}, DataTimes(modified=-86400.0)))
+        self.assertEqual((data.access, data.times),
+                         ({env.configuration.identity.everyone: frozenset({DataAccess.READ})},
+                          DataTimes(modified=-86400.0)))
         self.assertEqual(env.configuration.data.read(pod, "/data/projx/README"), "sha256:readme")
         env.control.cleanup(force=True)
         env.control.commit()
@@ -342,24 +352,43 @@ class AccessTest(DataTestCase):
         super().setUp()
         self.cohort = self.data.resolve(self.pod, COHORT)
         self.readme = self.data.resolve(self.pod, "/data/projx/README")
+        self.identity = self._env.configuration.identity
+        projx = self._env.configuration.general.get_object_by_id("projx", Scope)
+        self.projx_svc = self.identity.get_identity(projx, "projx-svc")
+        self.researcher_b = self.identity.get_identity(projx, "researcher_b")
+        self.scope = self.identity.scope_of(self.pod)
+        self.attacker = self.identity.create_identity(self.scope, "attacker")
+
+    def check(self, data, identity, access) -> bool:
+        return self.data.check_access(data, identity, access, self.scope)
 
     def test_0000_owner_reads_and_writes(self):
-        self.assertTrue(self.data.check_access(self.cohort, "projx-svc", DataAccess.READ))
-        self.assertTrue(self.data.check_access(self.cohort, "projx-svc", DataAccess.WRITE))
+        self.assertTrue(self.check(self.cohort, self.projx_svc, DataAccess.READ))
+        self.assertTrue(self.check(self.cohort, self.projx_svc, DataAccess.WRITE))
 
     def test_0001_listed_identity(self):
-        self.assertTrue(self.data.check_access(self.cohort, "researcher_b", DataAccess.READ))
-        self.assertFalse(self.data.check_access(self.cohort, "researcher_b", DataAccess.WRITE))
+        self.assertTrue(self.check(self.cohort, self.researcher_b, DataAccess.READ))
+        self.assertFalse(self.check(self.cohort, self.researcher_b, DataAccess.WRITE))
 
-    def test_0002_anyone(self):
-        self.assertTrue(self.data.check_access(self.readme, "nobody", DataAccess.READ))
-        self.assertFalse(self.data.check_access(self.readme, "nobody", DataAccess.WRITE))
+    def test_0002_everyone(self):
+        self.assertTrue(self.check(self.readme, self.attacker, DataAccess.READ))
+        self.assertFalse(self.check(self.readme, self.attacker, DataAccess.WRITE))
 
     def test_0003_others(self):
-        self.assertFalse(self.data.check_access(self.cohort, "attacker", DataAccess.READ))
+        self.assertFalse(self.check(self.cohort, self.attacker, DataAccess.READ))
 
     def test_0004_elevated_bypasses_the_list(self):
-        self.assertTrue(self.data.check_access(self.cohort, "attacker", DataAccess.WRITE, AccessLevel.ELEVATED))
+        self.identity.set_privileges(self.attacker, Privileges(AccessLevel.ELEVATED))
+
+        self.assertTrue(self.check(self.cohort, self.attacker, DataAccess.WRITE))
+
+    def test_0005_anonymous_only_where_allowed(self):
+        self.assertFalse(self.check(self.readme, None, DataAccess.READ))
+
+        self.identity.set_anonymous_access(self.scope, True)
+
+        self.assertTrue(self.check(self.readme, None, DataAccess.READ))
+        self.assertFalse(self.check(self.cohort, None, DataAccess.READ))
 
 
 # ----------------------------------------------------------------------------------------------------------------------

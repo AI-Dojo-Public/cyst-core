@@ -9,9 +9,9 @@ from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration.host.service import ActiveServiceConfig, PassiveServiceConfig
 from cyst.api.configuration.logic.access import AuthorizationConfig, AuthenticationProviderConfig, AccessSchemeConfig, \
     AuthorizationDomainConfig, FederatedAuthorizationConfig
-from cyst.api.configuration.logic.data import DataConfig, VolumeConfig, MountConfig
+from cyst.api.configuration.logic.data import AccessConfig, DataConfig, VolumeConfig, MountConfig
 from cyst.api.configuration.logic.exploit import ExploitConfig
-from cyst.api.configuration.logic.identity import IdentityConfig, ScopeConfig
+from cyst.api.configuration.logic.identity import IdentityConfig, ScopeConfig, GroupConfig, EVERYONE
 from cyst.api.configuration.network.elements import PortConfig, InterfaceConfig, ConnectionConfig, SessionConfig
 from cyst.api.configuration.network.firewall import FirewallConfig
 from cyst.api.configuration.network.network import NetworkConfig
@@ -22,7 +22,7 @@ from cyst.api.host.service import AccessLevel
 from cyst.api.logic.access import AuthenticationTokenSecurity, AuthenticationProviderType, AuthenticationProvider, \
     Authorization, AccessScheme, AuthenticationToken
 from cyst.api.logic.data import Data, Volume
-from cyst.api.logic.identity import Identity, IdentityState, Scope, ScopeType
+from cyst.api.logic.identity import Group, Identity, IdentityState, Scope, ScopeType
 from cyst.api.network.node import Node
 from cyst.api.environment.errors import ConfigurationError
 
@@ -71,9 +71,11 @@ class Configurator:
         self._authentication_tokens: List[AuthenticationTokenConfig] = []
         self._scopes: List[ScopeConfig] = []
         self._identities: List[IdentityConfig] = []
+        self._groups: List[GroupConfig] = []
+        self._access_entries: List[AccessConfig] = []
         self._scope_instances: Dict[str, Scope] = {}
-        # The identities created from each identity configuration, by its ref: one for each scope it is configured in
-        self._identity_instances: Dict[str, List[Identity]] = {}
+        # The identities and groups created from each configuration, by its ref: one for each scope it is configured in
+        self._principal_instances: Dict[str, List[Union[Identity, Group]]] = {}
         self._access_schemes: List[AccessSchemeConfig] = []
         self._authorization_domains: List[AuthorizationDomainConfig] = []
         # Access is created for each passive service: its schemes, their local providers and authorizations, by the
@@ -259,11 +261,16 @@ class Configurator:
         if node is None and not data_cfg.foreign_owner:
             raise ConfigurationError(f"The data '{id}' is in a shared volume, which is on no node, so its owner must "
                                      f"be given by foreign_owner.")
+        identities = self._platform._identity_configuration
+        scope = identities.node_scope(node) if node else None
         owner = self._owner(data_cfg, id, node)
         if isinstance(owner, str):
-            identities = self._platform._identity_configuration
-            owner = identities.resolve(identities.node_scope(node), owner)
-        return create_data_from_config(self._platform, data_cfg, id, owner)
+            owner = identities.resolve(scope, owner)
+        access = {}
+        for entry in data_cfg.access:
+            entry = self._config(entry)
+            access[self._principal_of(entry.subject, scope, id)] = entry.rights
+        return create_data_from_config(self._platform, data_cfg, id, owner, access)
 
     def _owner(self, cfg: Union[ActiveServiceConfig, PassiveServiceConfig, DataConfig], id: str,
                node: Optional[Node]) -> Union[Identity, str]:
@@ -271,35 +278,71 @@ class Configurator:
         if cfg.owner and cfg.foreign_owner:
             raise ConfigurationError(f"'{id}' has both an owner and a foreign owner; they are mutually exclusive.")
         if cfg.foreign_owner:
-            return self._identity_of(cfg.foreign_owner, id)
+            return self._principal_of(cfg.foreign_owner, None, id)
         if not cfg.owner:
             raise ConfigurationError(f"'{id}' has neither an owner nor a foreign owner.")
         return cfg.owner
 
-    def _identity_of(self, identity_cfg: Union[str, IdentityConfig], user: str) -> Identity:
-        """The identity created from a configuration, which must be in exactly one scope to be referred to."""
-        identity_cfg = self._config(identity_cfg)
-        instances = self._identity_instances.get(identity_cfg.ref, [])
+    def _principal_of(self, cfg: Union[str, IdentityConfig, GroupConfig], scope: Optional[Scope],
+                      user: str) -> Union[Identity, Group]:
+        """The identity or group created from a configuration: Everyone, the one in the given scope, or the only one."""
+        cfg = self._config(cfg)
+        if cfg.ref == EVERYONE.ref:
+            return self._platform.configuration.identity.everyone
+        instances = self._principal_instances.get(cfg.ref, [])
+        in_scope = [i for i in instances if scope is not None and i.scope is scope]
+        if in_scope:
+            return in_scope[0]
         if len(instances) != 1:
             where = "isn't in any scope" if not instances else f"is in {len(instances)} scopes"
-            raise ConfigurationError(f"'{user}' refers to the identity '{identity_cfg.name}', which {where}, so it "
-                                     f"can't be referred to.")
+            raise ConfigurationError(f"'{user}' refers to '{cfg.name}', which {where}, so it can't be referred to.")
         return instances[0]
 
     def _create_identities(self, scope: Scope, identities: List[Union[str, IdentityConfig]]) -> None:
         """Creates the configured identities of a scope."""
+        configuration = self._platform.configuration.identity
         for identity_cfg in identities:
             identity_cfg = self._config(identity_cfg)
             try:
-                identities = self._platform.configuration.identity
-                identity = identities.create_identity(scope, identity_cfg.name, identity_cfg.identifier,
-                                                      identity_cfg.state == IdentityState.ENABLED)
+                identity = configuration.create_identity(scope, identity_cfg.name, identity_cfg.identifier,
+                                                         identity_cfg.state == IdentityState.ENABLED)
+                configuration.set_privileges(identity, identity_cfg.privileges)
                 # A deleted one leaves only its identifier, for what refers to it by foreign_owner
                 if identity_cfg.state == IdentityState.DELETED:
-                    identities.delete_identity(identity)
+                    configuration.delete_identity(identity)
             except ValueError as e:
-                raise ConfigurationError(str(e))
-            self._identity_instances.setdefault(identity_cfg.ref, []).append(identity)
+                raise ConfigurationError(f"Identity '{identity_cfg.name}': {e}")
+            self._principal_instances.setdefault(identity_cfg.ref, []).append(identity)
+
+    def _create_groups(self, scope: Scope, groups: List[Union[str, GroupConfig]]) -> None:
+        """Creates the configured groups of a scope, then their members, which can be groups of the same scope."""
+        configuration = self._platform.configuration.identity
+        created = []
+        for group_cfg in groups:
+            group_cfg = self._config(group_cfg)
+            if group_cfg.ref == EVERYONE.ref:
+                raise ConfigurationError("Everyone is a well-known group, the same in every scope; it isn't configured "
+                                         "in one.")
+            try:
+                group = configuration.create_group(scope, group_cfg.name, group_cfg.identifier)
+                configuration.set_privileges(group, group_cfg.privileges)
+            except ValueError as e:
+                raise ConfigurationError(f"Group '{group_cfg.name}': {e}")
+            self._principal_instances.setdefault(group_cfg.ref, []).append(group)
+            created.append((group_cfg, group))
+        for group_cfg, group in created:
+            for member_cfg in group_cfg.members:
+                try:
+                    configuration.add_member(group, self._principal_of(member_cfg, scope, group_cfg.name))
+                except ValueError as e:
+                    raise ConfigurationError(f"Group '{group_cfg.name}': {e}")
+
+    def _create_principals(self, scope: Scope, identities: List[Union[str, IdentityConfig]],
+                           groups: List[Union[str, GroupConfig]], anonymous_access: bool) -> None:
+        """The identities and groups of a scope, and its policy on anonymous access."""
+        self._create_identities(scope, identities)
+        self._create_groups(scope, groups)
+        self._platform.configuration.identity.set_anonymous_access(scope, anonymous_access)
 
     def _scope_of(self, scope_cfg: Union[str, ScopeConfig]) -> Scope:
         """A shared scope, created from its configuration."""
@@ -313,17 +356,23 @@ class Configurator:
                                          f"{scope_cfg.type.name}; only domains and sites are configured on their own.")
             scope = self._platform.configuration.identity.create_scope(scope_cfg.type, scope_cfg.name, scope_cfg.id)
             self._scope_instances[scope_cfg.ref] = scope
-            self._create_identities(scope, scope_cfg.identities)
+        # Groups can have members of the scopes they trust, so the trust comes before them
         for scope_cfg in self._scopes:
             for trusted in scope_cfg.trusts:
                 self._platform.configuration.identity.add_trust(self._scope_of(scope_cfg), self._scope_of(trusted))
+        for scope_cfg in self._scopes:
+            self._create_identities(self._scope_of(scope_cfg), scope_cfg.identities)
+        for scope_cfg in self._scopes:
+            scope = self._scope_of(scope_cfg)
+            self._create_groups(scope, scope_cfg.groups)
+            self._platform.configuration.identity.set_anonymous_access(scope, scope_cfg.anonymous_access)
 
     def _create_node_identities(self, node_cfg: NodeConfig, node: Node) -> None:
         """The node's local accounts and the scopes it trusts, before anything on the node refers to them."""
         scope = self._platform.configuration.identity.scope_of(node)
         for trusted in node_cfg.trusts:
             self._platform.configuration.identity.add_trust(scope, self._scope_of(trusted))
-        self._create_identities(scope, node_cfg.identities)
+        self._create_principals(scope, node_cfg.identities, node_cfg.groups, node_cfg.anonymous_access)
 
     def _create_active_service(self, service_cfg: ActiveServiceConfig, node: Node) -> Service:
         """Creates an active service of a node and adds it there."""
@@ -346,10 +395,10 @@ class Configurator:
                                                                         service.version, service.local,
                                                                         service.access_level, service_id)
 
-        # The service's own users, in its own scope
-        if service.identities:
+        # The service's own users and groups, in its own scope
+        if service.identities or service.groups:
             scope = self._platform._identity_configuration.service_scope(s)
-            self._create_identities(scope, service.identities)
+            self._create_principals(scope, service.identities, service.groups, False)
         # This was pre-split managed in _run method of the environment, but as PassiveServiceImpl is now
         # platform-specific, there is no clear way to set it there.
         PassiveServiceImpl.cast_from(s.passive_service).set_state(ServiceState.RUNNING)
@@ -430,7 +479,9 @@ class Configurator:
             FederatedAuthorizationConfig: self._authorizations,
             AuthenticationTokenConfig: self._authentication_tokens,
             ScopeConfig: self._scopes,
-            IdentityConfig: self._identities
+            IdentityConfig: self._identities,
+            GroupConfig: self._groups,
+            AccessConfig: self._access_entries
         }
 
         # An item can be referenced from several places, e.g., a token stored in two services and also configured at

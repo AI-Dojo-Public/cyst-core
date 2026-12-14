@@ -3,8 +3,8 @@ from cyst.api.configuration.host.service import ActiveServiceConfig, PassiveServ
 from cyst.api.configuration.host.deployment import DeploymentHookConfiguration, DeploymentHookRunConfig
 from cyst.api.configuration.logic.access import AccessLevel, AuthorizationConfig, AccessSchemeConfig, AuthenticationProviderConfig, AuthorizationDomainConfig, AuthorizationDomainType, FederatedAuthorizationConfig, \
     AuthenticationTokenConfig, AuthenticationProviderType, AuthenticationTokenType, AuthenticationTokenSecurity
-from cyst.api.configuration.logic.data import DataConfig, VolumeConfig, MountConfig
-from cyst.api.configuration.logic.identity import IdentityConfig, ScopeConfig
+from cyst.api.configuration.logic.data import AccessConfig, DataConfig, VolumeConfig, MountConfig
+from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig, ScopeConfig, EVERYONE
 from cyst.api.configuration.logic.metadata import MetadataConfig, MetadataExtensionConfig
 from cyst.api.configuration.logic.exploit import ExploitLocality, ExploitCategory, ExploitParameterType, \
      VulnerableServiceConfig, ExploitParameterConfig, ExploitConfig
@@ -24,4 +24,5 @@ __all__ = ["ActiveServiceConfig", "PassiveServiceConfig", "AccessLevel", "Author
            "ConfigParameterGroupType", "ConfigParameterSingle", "ConfigParameterGroup", "ConfigParameterValueType", "SessionConfig",
            "AuthenticationTokenConfig", "AuthenticationProviderType", "AuthenticationTokenType", "AuthenticationTokenSecurity",
            "MetadataConfig", "MetadataExtensionConfig", "VolumeConfig", "MountConfig", "SwitchConfig",
-           "DeploymentHookConfiguration", "DeploymentHookRunConfig", "IdentityConfig", "ScopeConfig"]
+           "DeploymentHookConfiguration", "DeploymentHookRunConfig", "IdentityConfig", "ScopeConfig", "GroupConfig",
+           "AccessConfig", "EVERYONE"]

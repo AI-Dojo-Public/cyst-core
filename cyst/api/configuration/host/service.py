@@ -9,7 +9,7 @@ from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration.host.deployment import DeploymentHookConfiguration
 from cyst.api.configuration.logic.access import AuthorizationConfig, AccessSchemeConfig, AuthenticationProviderConfig, AuthenticationTokenConfig
 from cyst.api.configuration.logic.data import DataConfig, MountConfig
-from cyst.api.configuration.logic.identity import IdentityConfig
+from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig
 
 from cyst.api.logic.access import AccessLevel
 
@@ -88,7 +88,7 @@ class ActiveServiceConfig(ConfigItem):
     ref: str = field(default_factory=lambda: str(uuid4()))
 
 
-@versionchanged(version="0.7.0", reason="Added identities and foreign_owner.")
+@versionchanged(version="0.7.0", reason="Added identities, groups, and foreign_owner.")
 @dataclass
 class PassiveServiceConfig(ConfigItem):
     """ A configuration for a Passive service.
@@ -210,9 +210,12 @@ class PassiveServiceConfig(ConfigItem):
         its node.
     :type mounts: List[Union[MountConfig, str]]
 
-    :param identities: The service's own users, e.g., the users of a database. If there are any, the service has its own
-        scope, which keeps them.
+    :param identities: The service's own users, e.g., the users of a database. If it has any users or groups, the
+        service has its own scope, which keeps them.
     :type identities: List[Union[IdentityConfig, str]]
+
+    :param groups: The service's own groups, e.g., the roles of a database, kept in its own scope.
+    :type groups: List[Union[GroupConfig, str]]
 
     :param foreign_owner: The owner of the service if it is an identity of another scope, which the node's scope
         trusts, e.g., a domain service account; inline or by its ref. Mutually exclusive with owner.
@@ -233,6 +236,7 @@ class PassiveServiceConfig(ConfigItem):
     properties: Dict[str, Any] = field(default_factory=dict)
     mounts: List[Union[MountConfig, str]] = field(default_factory=list)
     identities: List[Union[IdentityConfig, str]] = field(default_factory=list)
+    groups: List[Union[GroupConfig, str]] = field(default_factory=list)
     foreign_owner: Optional[Union[IdentityConfig, str]] = None
     id: str = ""
     ref: str = field(default_factory=lambda: str(uuid4()))

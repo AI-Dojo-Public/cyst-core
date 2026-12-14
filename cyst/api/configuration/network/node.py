@@ -7,12 +7,12 @@ from uuid import uuid4
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration.host.service import ActiveServiceConfig, PassiveServiceConfig
 from cyst.api.configuration.logic.data import MountConfig
-from cyst.api.configuration.logic.identity import IdentityConfig, ScopeConfig
+from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig, ScopeConfig
 from cyst.api.configuration.network.elements import InterfaceConfig
 from cyst.api.configuration.network.firewall import FirewallConfig
 
 
-@versionchanged(version="0.7.0", reason="Added identities and trusts.")
+@versionchanged(version="0.7.0", reason="Added identities, groups, trusts, and anonymous_access.")
 @dataclass
 class NodeConfig(ConfigItem):
     """ Configuration for a network node
@@ -45,8 +45,14 @@ class NodeConfig(ConfigItem):
         that aren't configured here are created there.
     :type identities: List[Union[IdentityConfig, str]]
 
+    :param groups: The local groups of the node, kept in its own scope.
+    :type groups: List[Union[GroupConfig, str]]
+
     :param trusts: The shared scopes whose identities the node accepts, e.g., the domain it is a member of.
     :type trusts: List[Union[ScopeConfig, str]]
+
+    :param anonymous_access: Whether anonymous callers count as members of Everyone in the node's scope.
+    :type anonymous_access: bool
     """
     active_services: List[Union[ActiveServiceConfig, str]]
     passive_services: List[Union[PassiveServiceConfig, str]]
@@ -55,7 +61,9 @@ class NodeConfig(ConfigItem):
     interfaces: List[Union[InterfaceConfig, str]]
     mounts: List[Union[MountConfig, str]] = field(default_factory=list)
     identities: List[Union[IdentityConfig, str]] = field(default_factory=list)
+    groups: List[Union[GroupConfig, str]] = field(default_factory=list)
     trusts: List[Union[ScopeConfig, str]] = field(default_factory=list)
+    anonymous_access: bool = False
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__node"
     id: str = ""

@@ -2,9 +2,9 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from deprecated.sphinx import versionchanged
 from enum import Enum, auto
-from typing import FrozenSet, List, Mapping, Optional
+from typing import FrozenSet, List, Mapping, Optional, Union
 
-from cyst.api.logic.identity import Identity
+from cyst.api.logic.identity import Group, Identity
 
 
 
@@ -105,9 +105,10 @@ class Data(ABC):
 
     @property
     @abstractmethod
-    def access(self) -> Mapping[str, FrozenSet[DataAccess]]:
+    def access(self) -> Mapping[Union[Identity, Group], FrozenSet[DataAccess]]:
         """
-        The access list: an identity, or "*" for anyone, and its rights. The owner can always read and write.
+        The access list: an identity or a group, e.g., Everyone, and its rights. The owner can always read and write.
+        Entries are kept by the identifiers of their identities and groups, as the owner is.
 
         :return: The access list.
         """

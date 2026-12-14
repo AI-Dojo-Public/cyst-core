@@ -1,11 +1,31 @@
 from dataclasses import dataclass, field
-from deprecated.sphinx import versionchanged
+from deprecated.sphinx import versionadded, versionchanged
 from typing import Any, Dict, List, Optional, Union
 from uuid import uuid4
 
 from cyst.api.configuration.configuration import ConfigItem
-from cyst.api.configuration.logic.identity import IdentityConfig
+from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig
 from cyst.api.logic.data import DataAccess, DataTimes
+
+
+@versionadded(version="0.7.0")
+@dataclass
+class AccessConfig(ConfigItem):
+    """ Configuration of an entry of an access list: who, and which rights.
+
+    :param subject: Whom the entry applies to: an identity or a group, inline or by its ref, e.g.,
+        :data:`cyst.api.configuration.logic.identity.EVERYONE`. An identity or a group configured in several scopes is
+        the one in the scope of the node the data is on; otherwise it must be in exactly one scope.
+    :type subject: Union[IdentityConfig, GroupConfig, str]
+
+    :param rights: The rights.
+    :type rights: List[DataAccess]
+    """
+    subject: Union[IdentityConfig, GroupConfig, str]
+    rights: List[DataAccess]
+    ref: str = field(default_factory=lambda: str(uuid4()))
+    name: str = "__access"
+    id: str = ""
 
 
 @versionchanged(version="0.7.0", reason="Added foreign_owner.")
@@ -37,9 +57,8 @@ class DataConfig(ConfigItem):
     :param size: The size of the content, in bytes.
     :type size: int
 
-    :param access: The access list: an identity, or "*" for anyone, and its rights. The owner can always read and
-        write.
-    :type access: Dict[str, List[DataAccess]]
+    :param access: The access list. The owner can always read and write.
+    :type access: List[Union[AccessConfig, str]]
 
     :param times: The timestamps of the data. Unset ones stay None; set only those a scenario needs.
     :type times: DataTimes
@@ -56,7 +75,7 @@ class DataConfig(ConfigItem):
     path: str = ""
     content: str = ""
     size: int = 0
-    access: Dict[str, List[DataAccess]] = field(default_factory=dict)
+    access: List[Union[AccessConfig, str]] = field(default_factory=list)
     times: DataTimes = field(default_factory=DataTimes)
     properties: Dict[str, Any] = field(default_factory=dict)
     foreign_owner: Optional[Union[IdentityConfig, str]] = None

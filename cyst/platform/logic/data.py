@@ -1,16 +1,17 @@
 import uuid
 
-from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional
+from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Union
 
 from cyst.api.logic.data import Data, DataAccess, DataTimes, Mount, Volume
-from cyst.api.logic.identity import Identity
+from cyst.api.logic.identity import Group, Identity
 
-from cyst.platform.logic.identity import IdentityImpl
+from cyst.platform.logic.identity import GroupImpl, IdentityImpl
 
 
 class DataImpl(Data):
     def __init__(self, id: Optional[str], owner: Optional[Identity], path: str = "", description: str = "",
-                 content: str = "", size: int = 0, access: Optional[Mapping[str, Iterable[DataAccess]]] = None,
+                 content: str = "", size: int = 0,
+                 access: Optional[Mapping[Union[Identity, Group], Iterable[DataAccess]]] = None,
                  times: Optional[DataTimes] = None, properties: Optional[Dict[str, Any]] = None):
         if id:
             self._id = id
@@ -22,8 +23,9 @@ class DataImpl(Data):
         # Not exposed: the content is obtained only by reading the data (DataConfigurationImpl.read)
         self._content = content
         self._size = size
-        self._access: Dict[str, FrozenSet[DataAccess]] = {identity: frozenset(rights)
-                                                         for identity, rights in (access or {}).items()}
+        # Entries are kept by the identifiers of their identities and groups, as the owner is
+        self._access: Dict[Union[IdentityImpl, GroupImpl], FrozenSet[DataAccess]] = {
+            subject: frozenset(rights) for subject, rights in (access or {}).items()}
         self._times = times or DataTimes()
         self._properties: Dict[str, Any] = dict(properties) if properties else {}
 
@@ -49,8 +51,8 @@ class DataImpl(Data):
         return self._size
 
     @property
-    def access(self) -> Mapping[str, FrozenSet[DataAccess]]:
-        return self._access
+    def access(self) -> Mapping[Union[Identity, Group], FrozenSet[DataAccess]]:
+        return {subject.current(): rights for subject, rights in self._access.items()}
 
     @property
     def times(self) -> DataTimes:

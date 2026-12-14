@@ -15,11 +15,14 @@ class ScopeType(Enum):
         :DOMAIN: A shared authority whose identities can be used on the nodes and services trusting it, e.g., a
             directory domain.
         :SITE: A physical site, whose identities are people with physical access to its locations.
+        :WORLD: The authority of the well-known groups, which are the same in every scope and whose membership is
+            computed, e.g., Everyone. Every scope accepts them.
     """
     NODE = auto()
     SERVICE = auto()
     DOMAIN = auto()
     SITE = auto()
+    WORLD = auto()
 
 
 @versionadded(version="0.7.0")
@@ -106,3 +109,48 @@ class Identity(ABC):
 
         :return: The scope.
         """
+
+
+@versionadded(version="0.7.0")
+class Group(ABC):
+    """
+    A group of identities in a scope, e.g., a Unix group or a Windows group. Like an identity, it is its identifier
+    within the scope, and its name only presents it. Nobody acts as a group; access lists and privileges can name it,
+    and they then apply to its members.
+
+    Its members are identities and groups of its scope or of the scopes its scope trusts, e.g., a domain's
+    administrators in a node's local administrators. Membership is transitive. The members are not a part of this
+    interface; they are managed through :class:`cyst.api.environment.configuration.IdentityConfiguration`.
+
+    A well-known group, e.g., Everyone, is in the WORLD scope, the same in every scope. Its membership is computed,
+    so it can't be changed, and the group can't be renamed or deleted.
+    """
+
+    @property
+    @abstractmethod
+    def identifier(self) -> str:
+        """
+        The identifier of the group, unique among the groups of its scope and unchanged for its whole life, e.g., a GID
+        or a SID.
+
+        :return: The identifier.
+        """
+
+    @property
+    @abstractmethod
+    def name(self) -> str:
+        """
+        The name of the group within its scope, e.g., "wheel". Empty for a deleted group.
+
+        :return: The name.
+        """
+
+    @property
+    @abstractmethod
+    def scope(self) -> Scope:
+        """
+        The scope the group exists in.
+
+        :return: The scope.
+        """
+

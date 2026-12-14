@@ -14,9 +14,11 @@ class AccessLevel(IntEnum):
     """ Access level represents in a simplified manner privileges of user, services, etc.
 
     Possible values:
-        :NONE: No explicit access granted. This can either mean no access or guest-level access if available.
-        :LIMITED: A user-level access.
-        :ELEVATED: A root/superuser/administrator-level access
+        :NONE: No privileges, not even those of an ordinary account. What objects grant to anyone still applies.
+        :LIMITED: A user-level access, the baseline of an ordinary account.
+        :ELEVATED: A root/superuser/administrator-level access.
+
+    The levels are also the fixed levels of :class:`cyst.api.logic.privilege.Privileges`.
     """
     NONE = 0
     LIMITED = 1
