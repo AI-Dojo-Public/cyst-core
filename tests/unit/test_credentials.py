@@ -96,7 +96,7 @@ class CredentialTestCase(unittest.TestCase):
         self.access = self._env.configuration.access
         self.identity = self._env.configuration.identity
         self.server = self.general.get_object_by_id("server", Node)
-        self.local = self.identity.scope_of(self.server)
+        self.local = self.identity.get_scope(self.server)
 
     def tearDown(self) -> None:
         self._env.control.cleanup(force=True)

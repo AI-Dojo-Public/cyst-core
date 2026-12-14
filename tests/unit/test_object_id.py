@@ -119,7 +119,7 @@ class ObjectIdTest(unittest.TestCase):
         # Credentials have no IDs, as identities don't: a credential is its identity's record at its providers.
         active = self.general.get_object_by_id("attacker_node.attacker", ActiveService)
         target = self.general.get_object_by_id("target", Node)
-        user = self._env.configuration.identity.get_identity(self._env.configuration.identity.scope_of(target), "user")
+        user = self._env.configuration.identity.get_identity(self._env.configuration.identity.get_scope(target), "user")
         [credential] = self._env.configuration.access.credentials(user)
 
         for obj in (object(), active, credential):

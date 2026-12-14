@@ -75,7 +75,8 @@ class NodeConfigurationImpl(NodeConfiguration):
             # valid there
             if srv.passive:
                 owner = srv.owner_name
-                srv.set_owner(self._platform._identity_configuration.owner_on(node, owner if owner else srv.owner))
+                identities = self._platform._identity_configuration
+                srv.set_owner(identities.resolve_owner(node, owner if owner else srv.owner, srv.service_access_level))
             node.add_service(srv)
 
     def remove_service(self, node: Node, *service: Service) -> None:

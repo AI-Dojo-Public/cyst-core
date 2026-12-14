@@ -36,8 +36,7 @@ ssh_service = PassiveServiceConfig(
     authentication_providers=[local_password_auth("openssh_local_auth", id="openssh_local_auth_id")],
     access_schemes=[AccessSchemeConfig(authentication_providers=["openssh_local_auth"])],
     parameters=[
-        (ServiceParameter.ENABLE_SESSION, True),
-        (ServiceParameter.SESSION_ACCESS_LEVEL, AccessLevel.LIMITED)
+        (ServiceParameter.ENABLE_SESSION, True)
     ]
 )
 

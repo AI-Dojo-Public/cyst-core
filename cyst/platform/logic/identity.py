@@ -259,3 +259,13 @@ def has(privileges: Privileges, privilege: Union[AccessLevel, str]) -> bool:
     if privileges.level == AccessLevel.LIMITED:
         return any(implies(granted, privilege) for granted in privileges.granted)
     return False
+
+
+def cap(privileges: Privileges, level: AccessLevel) -> Privileges:
+    """Privileges restricted to at most a level, as a context holds fewer than its identity, e.g., a service running as
+    root with its capabilities dropped."""
+    if privileges.level <= level:
+        return privileges
+    if level == AccessLevel.LIMITED:
+        return Privileges(AccessLevel.LIMITED)
+    return Privileges(AccessLevel.NONE)

@@ -21,12 +21,11 @@ class ServiceParameter(Flags):
     Values
         :ENABLE_SESSION: A service can be a destination of a session, e.g., SSH or VPN tunnel, or HTTP server.
             Possible values: True|False
-        :SESSION_ACCESS_LEVEL: An access level of a session when it is established. This can be different from the
-            service access level, e.g., SSH daemon has an elevated service access level, but its sessions are always
-            limited. Possible values: the domain of cyst.api.logic.access.AccessLevel.
+
+    What a session gives is the context bound at its end (see
+    :class:`cyst.api.environment.configuration.ContextConfiguration`); the former SESSION_ACCESS_LEVEL is gone.
     """
     ENABLE_SESSION = ()
-    SESSION_ACCESS_LEVEL = ()
 
 
 @versionchanged(version="0.7.0", reason="Added the deployment hook, the wrapper, and foreign_owner.")
@@ -47,7 +46,9 @@ class ActiveServiceConfig(ConfigItem):
         doesn't configure it, it is created there. Mutually exclusive with foreign_owner; empty if that is given.
     :type owner: str
 
-    :param access_level: The access level of the service, i.e., the resources the service can access.
+    :param access_level: The cap of the privileges of the context the service runs as: its own context has the
+        owner's privileges in the node's scope, at most this level. An owner created from a name holds this level, the
+        highest of the services that name it.
     :type access_level: AccessLevel
 
     :param configuration: A dictionary of any parameters configuring the behavior of the service.
@@ -120,9 +121,9 @@ class PassiveServiceConfig(ConfigItem):
         routing enables it.
     :type local: bool
 
-    :param access_level: The access level of the service.
-        If the service is successfully compromised, then this will be the access level that the attacker will be able to
-        use.
+    :param access_level: The cap of the privileges of the context the service runs as: its own context has the
+        owner's privileges in the node's scope, at most this level, and it is what an exploit taking the service over
+        gives. An owner created from a name holds this level, the highest of the services that name it.
     :type access_level: AccessLevel
 
     :param authentication_providers: A set of authentication providers that the service uses.
@@ -175,8 +176,7 @@ class PassiveServiceConfig(ConfigItem):
         .. code-block:: python
 
             parameters=[
-                (ServiceParameter.ENABLE_SESSION, True),
-                (ServiceParameter.SESSION_ACCESS_LEVEL, AccessLevel.LIMITED)
+                (ServiceParameter.ENABLE_SESSION, True)
             ],
 
     :type parameters: List[Tuple[ServiceParameter, Any]]

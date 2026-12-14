@@ -295,8 +295,7 @@ class TestSessions(unittest.TestCase):
                 access_level=AccessLevel.LIMITED,
                 authentication_providers=["ssh_pwd_auth"],
                 parameters=[
-                    (ServiceParameter.ENABLE_SESSION, True),
-                    (ServiceParameter.SESSION_ACCESS_LEVEL, AccessLevel.LIMITED)
+                    (ServiceParameter.ENABLE_SESSION, True)
                 ],
                 access_schemes=[AccessSchemeConfig(
                     authentication_providers=["ssh_pwd_auth"]
@@ -328,8 +327,7 @@ class TestSessions(unittest.TestCase):
                         access_level=AccessLevel.LIMITED,
                         authentication_providers=[local_password_auth("t1_ssh_pwd_auth")],
                         parameters=[
-                            (ServiceParameter.ENABLE_SESSION, True),
-                            (ServiceParameter.SESSION_ACCESS_LEVEL, AccessLevel.LIMITED)
+                            (ServiceParameter.ENABLE_SESSION, True)
                         ],
                         access_schemes=[AccessSchemeConfig(
                             authentication_providers=["t1_ssh_pwd_auth"]
@@ -368,8 +366,7 @@ class TestSessions(unittest.TestCase):
                         access_level=AccessLevel.LIMITED,
                         authentication_providers=[local_password_auth("t2_ssh_pwd_auth")],
                         parameters=[
-                            (ServiceParameter.ENABLE_SESSION, True),
-                            (ServiceParameter.SESSION_ACCESS_LEVEL, AccessLevel.LIMITED)
+                            (ServiceParameter.ENABLE_SESSION, True)
                         ],
                         access_schemes=[AccessSchemeConfig(
                             authentication_providers=["t2_ssh_pwd_auth"]
@@ -407,8 +404,7 @@ class TestSessions(unittest.TestCase):
                         access_level=AccessLevel.LIMITED,
                         authentication_providers=[local_password_auth("t3_ssh_pwd_auth")],
                         parameters=[
-                            (ServiceParameter.ENABLE_SESSION, True),
-                            (ServiceParameter.SESSION_ACCESS_LEVEL, AccessLevel.LIMITED)
+                            (ServiceParameter.ENABLE_SESSION, True)
                         ],
                         access_schemes=[AccessSchemeConfig(
                             authentication_providers=["t3_ssh_pwd_auth"]
@@ -894,21 +890,6 @@ class TestSessions(unittest.TestCase):
         env.control.cleanup(force=True)
         env.control.commit()
 
-
-    @unittest.skip("Needs contexts: an authenticated request's session is owned by the authenticated identity.")
-    def test_0008_an_authenticated_session_is_owned_by_the_identity(self):
-        """
-        test_0002_message_traversal used to send its cyst:network:create_session requests with root's authentication
-        token, and checked that the session was owned by root:
-
-            session1 = create_session("root", ["attacker_node", "router1", "router2", "target1"],
-                                      src_service="scripted_actor", dst_service="ssh")
-            self.assertEqual(s, session1)
-
-        Tokens are gone, and without an authorization the session's owner is the service it ends in. With contexts, a
-        session created by an authenticated request carries the established context at its end, and what the session
-        runs as is that identity, root, not the service.
-        """
 
 class TestRouting(unittest.TestCase):
 

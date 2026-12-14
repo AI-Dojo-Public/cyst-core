@@ -356,11 +356,19 @@ class AccessTest(DataTestCase):
         projx = self._env.configuration.general.get_object_by_id("projx", Scope)
         self.projx_svc = self.identity.get_identity(projx, "projx-svc")
         self.researcher_b = self.identity.get_identity(projx, "researcher_b")
-        self.scope = self.identity.scope_of(self.pod)
+        self.scope = self.identity.get_scope(self.pod)
         self.attacker = self.identity.create_identity(self.scope, "attacker")
 
     def check(self, data, identity, access) -> bool:
-        return self.data.check_access(data, identity, access, self.scope)
+        # Data is accessed under a context: here, of a process on the pod running as the identity
+        context = None
+        if identity is not None:
+            service = self._env.configuration.service.create_passive_service(
+                "process", owner=identity, version="1.0.0", service_access_level=AccessLevel.ELEVATED)
+            self._env.configuration.node.add_service(self.pod, service)
+            context = self._env.configuration.context.get_context(service)
+            self._env.configuration.node.remove_service(self.pod, service)
+        return self.data.check_access(data, context, access, self.scope)
 
     def test_0000_owner_reads_and_writes(self):
         self.assertTrue(self.check(self.cohort, self.projx_svc, DataAccess.READ))

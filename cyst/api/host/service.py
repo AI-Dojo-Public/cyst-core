@@ -39,13 +39,15 @@ class Service(ABC):
         :return: The owner.
         """
 
+    @versionchanged(version="0.7.0", reason="It caps the privileges of the service's own context.")
     @property
     @abstractmethod
     def service_access_level(self) -> AccessLevel:
         """
-        The access level with which the service can access resources of the node.
+        The cap of the privileges of the context the service runs as: its own context has the owner's privileges in
+        the node's scope, at most this level.
 
-        :rtype: AccessLevel
+        :return: The access level.
         """
 
     @property
@@ -240,16 +242,6 @@ class PassiveService(Service, ABC):
         Returns, whether the service enables creation of sessions.
 
         :rtype: bool
-        """
-
-    @property
-    @abstractmethod
-    def session_access_level(self) -> AccessLevel:
-        """
-        Returns an access level of eventual sessions. This can be different from the access level of the service itself.
-        For example ssh has elevated access level, but its sessions only have user level access.
-
-        :rtype: AccessLevel
         """
 
     @property

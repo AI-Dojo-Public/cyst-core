@@ -92,7 +92,7 @@ class IdentityTestCase(unittest.TestCase):
         self._env.control.commit()
 
     def local(self, node: Node, name: str) -> Identity:
-        return self.identity.get_identity(self.identity.scope_of(node), name)
+        return self.identity.get_identity(self.identity.get_scope(node), name)
 
 
 def configure(*configs) -> Environment:
@@ -110,7 +110,7 @@ def configure(*configs) -> Environment:
 class ConfigurationTest(IdentityTestCase):
 
     def test_0000_node_scope(self):
-        scope = self.identity.scope_of(self.server)
+        scope = self.identity.get_scope(self.server)
 
         self.assertEqual((scope.type, scope.name), (ScopeType.NODE, ""))
         self.assertEqual(sorted(i.name for i in self.identity.identities(scope)), ["backup", "root", "www-data"])
@@ -122,20 +122,20 @@ class ConfigurationTest(IdentityTestCase):
 
     def test_0002_service_scope_only_with_own_users(self):
         postgres = self.server.services["postgres"]
-        scope = self.identity.scope_of(self.server, postgres)
+        scope = self.identity.get_scope(self.server, postgres)
 
         self.assertEqual((scope.type, scope.name), (ScopeType.SERVICE, "postgres"))
         self.assertEqual(sorted(i.name for i in self.identity.identities(scope)), ["app", "root"])
-        self.assertIsNone(self.identity.scope_of(self.server, self.server.services["ssh"]))
+        self.assertIsNone(self.identity.get_scope(self.server, self.server.services["ssh"]))
 
     def test_0003_same_name_in_two_scopes_is_two_identities(self):
         node_root = self.local(self.server, "root")
-        db_root = self.identity.get_identity(self.identity.scope_of(self.server, self.server.services["postgres"]),
+        db_root = self.identity.get_identity(self.identity.get_scope(self.server, self.server.services["postgres"]),
                                              "root")
         workstation_root = self.local(self.workstation, "root")
 
         self.assertEqual(len({id(node_root), id(db_root), id(workstation_root)}), 3)
-        self.assertIs(node_root.scope, self.identity.scope_of(self.server))
+        self.assertIs(node_root.scope, self.identity.get_scope(self.server))
 
     def test_0004_owner_by_name(self):
         self.assertIs(self.server.services["ssh"].owner, self.local(self.server, "root"))
@@ -160,13 +160,13 @@ class ConfigurationTest(IdentityTestCase):
     def test_0008_scopes_have_ids_for_models_identities_dont(self):
         general = self._env.configuration.general
 
-        self.assertIs(general.get_object_by_id("server.scope", Scope), self.identity.scope_of(self.server))
+        self.assertIs(general.get_object_by_id("server.scope", Scope), self.identity.get_scope(self.server))
         self.assertIs(general.get_object_by_id("CORP", Scope), self.corp)
         with self.assertRaises(KeyError):
             general.get_object_by_id("server.scope.root", Identity)
 
     def test_0009_identifiers(self):
-        scope = self.identity.scope_of(self.server)
+        scope = self.identity.get_scope(self.server)
         root = self.local(self.server, "root")
 
         self.assertEqual(root.identifier, "0")
@@ -176,7 +176,7 @@ class ConfigurationTest(IdentityTestCase):
         self.assertEqual(len(identifiers), len(set(identifiers)))
 
     def test_0010_configured_as_deleted(self):
-        scope = self.identity.scope_of(self.server)
+        scope = self.identity.get_scope(self.server)
         notes = self._env.configuration.service.private_data(self.server.services["ssh"].passive_service)[0]
 
         self.assertEqual((notes.owner.identifier, notes.owner.name), ("1001", ""))
@@ -257,14 +257,14 @@ class TrustTest(IdentityTestCase):
     def test_0000_own_scope(self):
         root = self.local(self.server, "root")
 
-        self.assertTrue(self.identity.is_valid_in(root, self.identity.scope_of(self.server)))
-        self.assertFalse(self.identity.is_valid_in(root, self.identity.scope_of(self.workstation)))
+        self.assertTrue(self.identity.is_valid_in(root, self.identity.get_scope(self.server)))
+        self.assertFalse(self.identity.is_valid_in(root, self.identity.get_scope(self.workstation)))
 
     def test_0001_trusted_scope(self):
         alice = self.identity.get_identity(self.corp, "alice")
 
-        self.assertTrue(self.identity.is_valid_in(alice, self.identity.scope_of(self.server)))
-        self.assertFalse(self.identity.is_valid_in(alice, self.identity.scope_of(self.workstation)))
+        self.assertTrue(self.identity.is_valid_in(alice, self.identity.get_scope(self.server)))
+        self.assertFalse(self.identity.is_valid_in(alice, self.identity.get_scope(self.workstation)))
 
     def test_0002_trust_is_one_way(self):
         root = self.local(self.server, "root")
@@ -276,15 +276,15 @@ class TrustTest(IdentityTestCase):
         admin = self.identity.get_identity(self.forest, "enterprise_admin")
 
         self.assertTrue(self.identity.is_valid_in(admin, self.corp))
-        self.assertFalse(self.identity.is_valid_in(admin, self.identity.scope_of(self.server)))
+        self.assertFalse(self.identity.is_valid_in(admin, self.identity.get_scope(self.server)))
 
     def test_0004_service_scope_trusts_nothing_by_default(self):
-        db = self.identity.scope_of(self.server, self.server.services["postgres"])
+        db = self.identity.get_scope(self.server, self.server.services["postgres"])
 
         self.assertFalse(self.identity.is_valid_in(self.local(self.server, "root"), db))
 
     def test_0005_joining_and_leaving(self):
-        workstation = self.identity.scope_of(self.workstation)
+        workstation = self.identity.get_scope(self.workstation)
         alice = self.identity.get_identity(self.corp, "alice")
 
         self.identity.add_trust(workstation, self.corp)
@@ -321,7 +321,7 @@ class RuntimeTest(IdentityTestCase):
             self.identity.create_identity(self.corp, "alicia", identifier=alice.identifier)
 
     def test_0003_deleted_and_created_again_is_another_identity(self):
-        scope = self.identity.scope_of(self.server)
+        scope = self.identity.get_scope(self.server)
         old = self.local(self.server, "root")
 
         self.identity.delete_identity(old)
@@ -338,7 +338,7 @@ class RuntimeTest(IdentityTestCase):
         self.assertEqual((owner.identifier, owner.name), ("0", ""))
 
     def test_0004_reused_identifier(self):
-        scope = self.identity.scope_of(self.server)
+        scope = self.identity.get_scope(self.server)
         self.identity.delete_identity(self.local(self.server, "root"))
 
         # As a reused UID: the new identity owns what the old one did

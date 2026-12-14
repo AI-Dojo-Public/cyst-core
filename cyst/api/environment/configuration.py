@@ -8,10 +8,11 @@ from netaddr import IPAddress, IPNetwork
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration import ServiceParameter
-from cyst.api.environment.message import Message
+from cyst.api.environment.message import Message, Request
 from cyst.api.environment.physical import PhysicalAccess, PhysicalLocation, PhysicalConnection
 from cyst.api.host.service import Service, PassiveService, ActiveService
 from cyst.api.logic.action import ActionParameterDomain
+from cyst.api.logic.context import Context
 from cyst.api.logic.access import Authorization, AccessLevel, CredentialType, CredentialSecurity, Credential, \
     AuthenticationProviderType, AuthenticationProvider, AccessScheme, AuthenticationTarget
 from cyst.api.logic.data import Data, DataAccess, Mount, Volume
@@ -130,6 +131,17 @@ class EnvironmentConfiguration(ABC):
         Identity configuration enables manipulation with scopes, the trust between them, and the identities in them.
 
         :return: The identity configuration.
+        """
+
+    @versionadded(version="0.7.0")
+    @property
+    @abstractmethod
+    def context(self) -> 'ContextConfiguration':
+        """
+        Context configuration enables finding the context a request is performed under, and changing contexts by
+        their fixed operations.
+
+        :return: The context configuration.
         """
 
 
@@ -571,8 +583,9 @@ class ServiceConfiguration(ABC):
             that lies behind this requirement. If it weren't there, everything would be done in the add_service() call.
         :type node: Node
 
-        :param service_access_level: An access level for the service. This mostly concerns the resources of the Node it
-            can access.
+        :param service_access_level: The cap of the privileges of the context the service runs as: its own context
+            has the owner's privileges in the node's scope, at most this level. An owner created from a name holds
+            this level, the highest of the services that name it.
         :type service_access_level: AccessLevel
 
         :param configuration: A dictionary of configuration parameters. There are no limitations to the param/value
@@ -691,8 +704,9 @@ class ServiceConfiguration(ABC):
         :param local: An indication, whether the service is accessible from outside the node.
         :type local: bool
 
-        :param service_access_level: An access level of the service. This mostly concerns the resources than can be
-            accessed in case of service compromise.
+        :param service_access_level: The cap of the privileges of the context the service runs as: its own context
+            has the owner's privileges in the node's scope, at most this level. An owner created from a name holds
+            this level, the highest of the services that name it.
         :type service_access_level: AccessLevel
 
         :param id: A unique ID within the simulation. An ID is generated if not provided.
@@ -1939,30 +1953,33 @@ class DataConfiguration(ABC):
         :return: None
         """
 
-    @versionchanged(version="0.7.0", reason="Takes an identity and the scope it is evaluated in, not a name and an "
-                                            "access level.")
+    @versionchanged(version="0.7.0", reason="Takes the context the data is accessed under, not a name and an access "
+                                            "level.")
     @abstractmethod
-    def check_access(self, data: Data, identity: Optional[Identity], access: DataAccess, scope: Scope) -> bool:
+    def check_access(self, data: Data, context: Optional[Context], access: DataAccess,
+                     scope: Optional[Scope] = None) -> bool:
         """
-        Checks whether an identity has a right to data, with its privileges in a scope, i.e., the scope of the node the
-        data is accessed from. The owner can always read and write. The privileges DATA_READ_ANY and DATA_WRITE_ANY of
-        :mod:`cyst.api.logic.privilege`, implied by ELEVATED, give the rights to any data. Otherwise, the access list
-        decides: an entry for the identity, or for a group it is a member of, Everyone included. An anonymous caller
-        is a member of Everyone only if the scope allows anonymous access.
+        Checks whether data can be accessed under a context, e.g., the context a request is performed under (see
+        :func:`ContextConfiguration.get_context`). The owner can always read and write. The privileges DATA_READ_ANY
+        and DATA_WRITE_ANY of :mod:`cyst.api.logic.privilege`, implied by ELEVATED, give the rights to any data; the
+        privileges are the context's. Otherwise, the access list decides: an entry for the context's identity, or for a
+        group it is a member of, Everyone included. An anonymous caller is a member of Everyone only if the scope it
+        accesses the data in allows anonymous access.
 
         :param data: The data.
         :type data: Data
 
-        :param identity: The identity, or None for an anonymous caller.
-        :type identity: Optional[Identity]
+        :param context: The context, or None for an anonymous caller.
+        :type context: Optional[Context]
 
         :param access: The right.
         :type access: DataAccess
 
-        :param scope: The scope the identity's privileges are evaluated in.
-        :type scope: Scope
+        :param scope: The scope an anonymous caller accesses the data in, i.e., the scope of the node it is accessed
+            on, for its policy on anonymous access. Not used with a context, which has its scope.
+        :type scope: Optional[Scope]
 
-        :return: Whether the identity has the right.
+        :return: Whether the access is allowed.
         """
 
     @abstractmethod
@@ -2012,7 +2029,7 @@ class IdentityConfiguration(ABC):
         """
 
     @abstractmethod
-    def scope_of(self, node: Node, service: Optional[Service] = None) -> Optional[Scope]:
+    def get_scope(self, node: Node, service: Optional[Service] = None) -> Optional[Scope]:
         """
         Gets the own scope of a node, or of a passive service on it.
 
@@ -2431,6 +2448,86 @@ class IdentityConfiguration(ABC):
         :type privilege: Union[AccessLevel, str]
 
         :return: Whether the identity has the privilege.
+        """
+
+@versionadded(version="0.7.0")
+class ContextConfiguration(ABC):
+    """
+    Context configuration enables behavioral models to work with contexts: to find under which context a request is
+    performed, and to change contexts by a fixed set of operations, which have counterparts on real systems. Contexts
+    are read-only otherwise (see :class:`cyst.api.logic.context.Context`).
+
+    Every service has its own context, the identity it is owned by, with the owner's privileges in the node's scope,
+    capped by the service's access level. A context can be bound at the end of a session: inherited from a service that
+    was taken over, or established by authenticating. Closing a session ends the context bound at its end.
+    """
+
+    @abstractmethod
+    def get_context(self, holder: Union[Request, Service, Session]) -> Optional[Context]:
+        """
+        Finds the context of a request, a service, or a session.
+
+        - A service: its own context, the context it runs as. A service on a node always has one.
+        - A session: the context bound at its end, or none.
+        - A request, as it arrived at its destination: the context it is performed under. A request that came through
+          a session ending on the node is performed under the context bound at the session's end, or under none if
+          none is bound there. Otherwise, a request from a service on the same node is performed under that service's
+          own context. Otherwise, it is anonymous: a remote request presents nothing that carries an identity.
+
+        A context that has ended is none.
+
+        :param holder: The request, the service, or the session.
+        :type holder: Union[Request, Service, Session]
+
+        :return: The context, or None.
+        """
+
+    @abstractmethod
+    def inherit(self, session: Session, service: Service) -> Context:
+        """
+        Binds the own context of a service at the end of a session, e.g., when an exploit takes the service over and
+        gives a shell. The service must be the one at the session's end.
+
+        :param session: The session.
+        :type session: Session
+
+        :param service: The service taken over.
+        :type service: Service
+
+        :return: The bound context. Raises ValueError if the session doesn't end at the service, or if a context is
+            already bound at its end.
+        """
+
+    @abstractmethod
+    def establish(self, session: Session, identity: str, proofs: List[str]) -> Optional[Context]:
+        """
+        Authenticates against the service at the end of a session, as
+        :func:`AccessConfiguration.authenticate` does, and binds the context of the authenticated identity there,
+        e.g., an SSH login. Its privileges are the identity's in the scope of the service's node.
+
+        :param session: The session.
+        :type session: Session
+
+        :param identity: The name of the identity, as an actor gives it.
+        :type identity: str
+
+        :param proofs: The proofs, one for each factor of an access scheme of the service.
+        :type proofs: List[str]
+
+        :return: The bound context, or None if no scheme accepts the proofs. Raises ValueError if a context is already
+            bound at the session's end, or if the service has only schemes with more factors than proofs.
+        """
+
+    @abstractmethod
+    def end(self, context: Context) -> None:
+        """
+        Ends a context, e.g., a logout or a killed process. A session's context ends with the session, too. The own
+        context of a service can't be ended this way.
+
+        :param context: The context.
+        :type context: Context
+
+        :return: None. Raises ValueError for the own context of a service.
         """
 
 # ----------------------------------------------------------------------------------------------------------------------

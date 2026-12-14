@@ -1,0 +1,287 @@
+"""
+Contexts: under which identity something acts.
+
+- every service has its own context, the identity it runs as: its owner, with the owner's privileges in the node's
+  scope, capped by the service's access level; an owner created from a name holds the access level of the services
+  naming it, the highest,
+- a request is performed under the context bound at the end of the session it came through, if the session ends
+  where it is performed; otherwise, under the own context of its sender if the sender is on the same node; otherwise
+  it is anonymous: a remote request presents nothing that carries an identity,
+- an exploit taking a service over binds the service's own context at the end of the new session (inherit); a session
+  created with the name of an identity and proofs is a login, binding that identity's context at its end
+  (establish); a session created with neither binds nothing,
+- privileges are fixed when a context is established; a context ends with its session, or when ended; the own
+  context of a service can't be ended.
+"""
+import unittest
+from typing import Any, List, Tuple
+
+from netaddr import IPNetwork, IPAddress
+
+from cyst.api.configuration import NodeConfig, PassiveServiceConfig, AccessLevel, ExploitConfig, \
+    VulnerableServiceConfig, ActiveServiceConfig, RouterConfig, InterfaceConfig, ConnectionConfig, FirewallConfig, \
+    FirewallChainConfig, IdentityConfig, CredentialConfig, AccessSchemeConfig, AuthenticationProviderConfig, \
+    AuthenticationProviderType, CredentialType, CredentialSecurity, ServiceParameter
+from cyst.api.environment.configuration import EnvironmentConfiguration
+from cyst.api.environment.control import EnvironmentState
+from cyst.api.environment.environment import Environment
+from cyst.api.environment.message import Request, Response, Status, StatusOrigin, StatusValue, StatusDetail, Message
+from cyst.api.environment.messaging import EnvironmentMessaging
+from cyst.api.environment.platform_specification import PlatformType, PlatformSpecification
+from cyst.api.environment.resources import EnvironmentResources
+from cyst.api.host.service import Service
+from cyst.api.logic.access import AccessLevel as Level
+from cyst.api.logic.action import ActionDescription, ActionType, Action
+from cyst.api.logic.behavioral_model import BehavioralModel
+from cyst.api.logic.context import ContextKind, ContextState
+from cyst.api.logic.exploit import ExploitLocality, ExploitCategory
+from cyst.api.logic.privilege import Privileges
+from cyst.api.network.firewall import FirewallPolicy, FirewallChainType
+from cyst.api.network.node import Node
+from cyst.api.utils.duration import Duration, msecs
+
+from cyst_services.scripted_actor.main import ScriptedActorControl
+
+
+class WhoAmIModel(BehavioralModel):
+    """Answers with the identity the request is performed under, as `whoami` would."""
+
+    def __init__(self, configuration: EnvironmentConfiguration, resources: EnvironmentResources,
+                 messaging: EnvironmentMessaging) -> None:
+        self._configuration = configuration
+        self._messaging = messaging
+        resources.action_store.add(ActionDescription(
+            id="ctx:whoami", type=ActionType.DIRECT,
+            platform=[PlatformSpecification(PlatformType.SIMULATED_TIME, "CYST"),
+                      PlatformSpecification(PlatformType.REAL_TIME, "CYST")],
+            description="The identity a request is performed under", parameters=[]))
+
+    async def action_flow(self, message: Request) -> Tuple[Duration, Response]:
+        raise RuntimeError("No composite actions")
+
+    async def action_effect(self, message: Request, node: Node) -> Tuple[Duration, Response]:
+        context = self._configuration.context.get_context(message)
+        content = (context.identity.name, context.privileges.level) if context else None
+        return msecs(1), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
+                                                         content, session=message.session)
+
+    async def action_components(self, message: Message) -> List[Action]:
+        return []
+
+
+ssh_password = AuthenticationProviderConfig(provider_type=AuthenticationProviderType.LOCAL,
+                                            credential_type=CredentialType.PASSWORD,
+                                            credential_security=CredentialSecurity.SEALED)
+
+target = NodeConfig(
+    identities=[IdentityConfig("root", privileges=Privileges(Level.ELEVATED),
+                               credentials=[CredentialConfig([ssh_password], content="toor")]),
+                IdentityConfig("user1", credentials=[CredentialConfig([ssh_password], content="pw1")])],
+    active_services=[],
+    passive_services=[
+        PassiveServiceConfig(name="ssh", owner="root", version="8.9.0", access_level=Level.ELEVATED, local=False,
+                             access_schemes=[AccessSchemeConfig(authentication_providers=[ssh_password])],
+                             parameters=[(ServiceParameter.ENABLE_SESSION, True)]),
+        # Runs as a configured root, but capped
+        PassiveServiceConfig(name="cron", owner="root", version="1.0.0", access_level=Level.LIMITED, local=True),
+        # The owner, created from its name, gets the levels of the services naming it
+        PassiveServiceConfig(name="lighttpd", owner="www", version="1.4.62", access_level=Level.LIMITED, local=False),
+        PassiveServiceConfig(name="php", owner="www", version="8.1.0", access_level=Level.ELEVATED, local=True),
+    ],
+    interfaces=[InterfaceConfig(IPAddress("192.168.0.2"), IPNetwork("192.168.0.0/24"))],
+    shell="", traffic_processors=[], id="target")
+
+attacker = NodeConfig(
+    active_services=[ActiveServiceConfig(type="scripted_actor", name="attacker", owner="attacker",
+                                         access_level=Level.LIMITED)],
+    passive_services=[], interfaces=[InterfaceConfig(IPAddress("192.168.0.3"), IPNetwork("192.168.0.0/24"))],
+    shell="", traffic_processors=[], id="attacker_node")
+
+router = RouterConfig(
+    interfaces=[InterfaceConfig(ip=IPAddress("192.168.0.1"), net=IPNetwork("192.168.0.0/24"), index=0),
+                InterfaceConfig(ip=IPAddress("192.168.0.1"), net=IPNetwork("192.168.0.0/24"), index=1)],
+    traffic_processors=[FirewallConfig(default_policy=FirewallPolicy.ALLOW,
+                                       chains=[FirewallChainConfig(type=FirewallChainType.FORWARD,
+                                                                   policy=FirewallPolicy.ALLOW, rules=[])])],
+    id="router")
+
+exploit = ExploitConfig(services=[VulnerableServiceConfig(service="lighttpd", min_version="1.4.62",
+                                                          max_version="1.4.62")],
+                        locality=ExploitLocality.REMOTE, category=ExploitCategory.CODE_EXECUTION, id="http_exploit")
+
+
+class ContextTestCase(unittest.TestCase):
+
+    def setUp(self) -> None:
+        self._env = Environment.create()
+        # Bypassing private guards, as the composite action tests do, to add a test model
+        self._env._behavioral_models["ctx"] = WhoAmIModel(self._env.configuration, self._env.resources,
+                                                          self._env.messaging)
+        self._env.configure(target, attacker, router, exploit,
+                            ConnectionConfig(src_ref=target.ref, src_port=-1, dst_ref=router.ref, dst_port=0),
+                            ConnectionConfig(src_ref=attacker.ref, src_port=-1, dst_ref=router.ref, dst_port=1))
+        self._env.control.init()
+        self._env.control.add_pause_on_response("attacker_node.attacker")
+
+        general = self._env.configuration.general
+        self.context = self._env.configuration.context
+        self.target = general.get_object_by_id("target", Node)
+        self.attacker_service = general.get_object_by_id("attacker_node.attacker", Service)
+        self.attacker = self._env.configuration.service.get_service_interface(self.attacker_service.active_service,
+                                                                             ScriptedActorControl)
+        self.actions = {a.id: a for prefix in ("cyst", "ctx")
+                        for a in self._env.resources.action_store.get_prefixed(prefix)}
+
+    def tearDown(self) -> None:
+        self._env.control.cleanup(force=True)
+        self._env.control.commit()
+
+    def send(self, target: str, service: str, action_id: str, session=None, **parameters) -> Response:
+        action = self.actions[action_id].copy()
+        for name, value in parameters.items():
+            action.parameters[name].value = value
+        if action_id == "cyst:compound:session_after_exploit":
+            action.set_exploit(self._env.resources.exploit_store.get_exploit(id="http_exploit")[0])
+        self.attacker.execute_action(target, service, action, session=session)
+        result, state, _ = self._env.control.run()
+        self.assertEqual((result, state), (True, EnvironmentState.PAUSED))
+        return self.attacker.get_last_response()
+
+    def whoami(self, session=None, target: str = "192.168.0.2") -> Any:
+        return self.send(target, "ssh", "ctx:whoami", session=session).content
+
+    def service(self, name: str) -> Service:
+        return self.target.services[name]
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Own contexts
+# ----------------------------------------------------------------------------------------------------------------------
+class OwnContextTest(ContextTestCase):
+
+    def test_0000_a_service_runs_as_its_owner(self):
+        own = self.context.get_context(self.service("ssh"))
+
+        self.assertEqual((own.kind, own.identity.name, own.privileges.level), (ContextKind.OWN, "root", Level.ELEVATED))
+        self.assertIs(own.service, self.service("ssh"))
+        self.assertIsNone(own.session)
+
+    def test_0001_capped_by_the_access_level(self):
+        self.assertEqual(self.context.get_context(self.service("cron")).privileges.level, Level.LIMITED)
+
+    def test_0002_an_owner_from_a_name_gets_the_highest_level(self):
+        www = self.service("lighttpd").owner
+
+        self.assertEqual(self._env.configuration.identity.held_privileges(www).level, Level.ELEVATED)
+        # Still capped by each service's own level
+        self.assertEqual(self.context.get_context(self.service("lighttpd")).privileges.level, Level.LIMITED)
+        self.assertEqual(self.context.get_context(self.service("php")).privileges.level, Level.ELEVATED)
+
+    def test_0003_can_not_be_ended(self):
+        with self.assertRaises(ValueError):
+            self.context.end(self.context.get_context(self.service("ssh")))
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# The context of a request
+# ----------------------------------------------------------------------------------------------------------------------
+class RequestTest(ContextTestCase):
+
+    def test_0000_a_remote_request_is_anonymous(self):
+        self.assertIsNone(self.whoami())
+
+    def test_0001_a_bare_session_gives_nothing(self):
+        session = self.send("192.168.0.2", "ssh", "cyst:network:create_session").session
+
+        self.assertIsNotNone(session)
+        self.assertIsNone(self.context.get_context(session))
+        self.assertIsNone(self.whoami(session))
+
+    def test_0002_a_login_gives_the_identity(self):
+        response = self.send("192.168.0.2", "ssh", "cyst:network:create_session", identity="user1", proofs=["pw1"])
+
+        self.assertEqual(response.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
+        bound = self.context.get_context(response.session)
+        self.assertEqual((bound.kind, bound.identity.name), (ContextKind.CHANNEL, "user1"))
+        self.assertEqual(self.whoami(response.session), ("user1", Level.LIMITED))
+
+    def test_0003_a_failed_login_gives_no_session(self):
+        response = self.send("192.168.0.2", "ssh", "cyst:network:create_session", identity="user1", proofs=["wrong"])
+
+        self.assertEqual(response.status, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
+                                                 StatusDetail.AUTHENTICATION_NOT_APPLICABLE))
+        self.assertIsNone(response.session)
+
+    def test_0004_an_exploit_gives_what_the_service_runs_as(self):
+        response = self.send("192.168.0.2", "lighttpd", "cyst:compound:session_after_exploit")
+
+        self.assertEqual(response.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
+        self.assertEqual(self.whoami(response.session), ("www", Level.LIMITED))
+
+    def test_0005_a_local_request_is_performed_under_the_sender(self):
+        # The attacker asks its own node: it acts as itself
+        self.assertEqual(self.send("127.0.0.1", "", "ctx:whoami").content, ("attacker", Level.LIMITED))
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Operations
+# ----------------------------------------------------------------------------------------------------------------------
+class OperationTest(ContextTestCase):
+
+    def session(self):
+        return self.send("192.168.0.2", "ssh", "cyst:network:create_session").session
+
+    def test_0000_establish(self):
+        session = self.session()
+
+        context = self.context.establish(session, "root", ["toor"])
+
+        self.assertEqual((context.identity.name, context.privileges.level), ("root", Level.ELEVATED))
+        self.assertIs(self.context.get_context(session), context)
+        self.assertIsNone(self.context.establish(self.session(), "root", ["wrong"]))
+
+    def test_0001_one_context_at_a_session_end(self):
+        session = self.session()
+        self.context.establish(session, "user1", ["pw1"])
+
+        with self.assertRaises(ValueError):
+            self.context.establish(session, "root", ["toor"])
+        with self.assertRaises(ValueError):
+            self.context.inherit(session, self.service("ssh"))
+
+    def test_0002_inherit_only_the_service_at_the_end(self):
+        with self.assertRaises(ValueError):
+            self.context.inherit(self.session(), self.service("cron"))
+
+        context = self.context.inherit(self.session(), self.service("ssh"))
+        self.assertEqual(context.identity.name, "root")
+
+    def test_0003_ends_with_its_session(self):
+        session = self.session()
+        context = self.context.establish(session, "user1", ["pw1"])
+
+        self._env.configuration.network.close_session(session)
+
+        self.assertEqual(context.state, ContextState.ENDED)
+        self.assertIsNone(self.context.get_context(session))
+
+    def test_0004_end(self):
+        session = self.session()
+        context = self.context.establish(session, "user1", ["pw1"])
+
+        self.context.end(context)
+
+        self.assertEqual(context.state, ContextState.ENDED)
+        self.assertIsNone(self.whoami(session))
+
+    def test_0005_privileges_are_fixed(self):
+        session = self.session()
+        user1 = self.context.establish(session, "user1", ["pw1"]).identity
+
+        self._env.configuration.identity.set_privileges(user1, Privileges(Level.ELEVATED))
+
+        self.assertEqual(self.context.get_context(session).privileges.level, Level.LIMITED)
+
+
+if __name__ == '__main__':
+    unittest.main()

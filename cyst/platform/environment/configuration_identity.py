@@ -30,6 +30,8 @@ class IdentityConfigurationImpl(IdentityConfiguration):
         self._world = ScopeImpl("", "World", ScopeType.WORLD)
         self._everyone = GroupImpl("0", "Everyone", self._world)
         self._world.groups.add(self._everyone)
+        # The identities created from a name, and the highest access level of the services naming them, if any
+        self._shorthand: Dict[int, Optional[AccessLevel]] = {}
 
     # ------------------------------------------------------------------------------------------------------------------
     # Scopes
@@ -38,7 +40,7 @@ class IdentityConfigurationImpl(IdentityConfiguration):
             raise ValueError(f"A scope of the type {type.name} can't be created on its own.")
         return self._new_scope(id or name or str(uuid.uuid4()), name, type)
 
-    def scope_of(self, node: Node, service: Optional[Service] = None) -> Optional[Scope]:
+    def get_scope(self, node: Node, service: Optional[Service] = None) -> Optional[Scope]:
         if service is not None:
             return self._service_scopes.get(ServiceImpl.cast_from(service).id)
         return self.node_scope(node)
@@ -211,13 +213,26 @@ class IdentityConfigurationImpl(IdentityConfiguration):
     def resolve(self, scope: Scope, name: str) -> IdentityImpl:
         """An identity of a scope by its name, created if the scope doesn't have it: the owner given by a name."""
         identity = self.get_identity(scope, name)
-        return IdentityImpl.cast_from(identity or self.create_identity(scope, name))
+        if identity is None:
+            identity = self.create_identity(scope, name)
+            # Created by the shorthand: services naming it give it their access level (see resolve_owner)
+            self._shorthand[id(identity)] = None
+        return IdentityImpl.cast_from(identity)
 
-    def owner_on(self, node: Node, owner: Union[Identity, str]) -> IdentityImpl:
-        """The owner of something on a node: an identity, which must be valid in the node's scope, or a name there."""
+    def resolve_owner(self, node: Node, owner: Union[Identity, str],
+                 level: Optional[AccessLevel] = None) -> IdentityImpl:
+        """The owner of something on a node: an identity, which must be valid in the node's scope, or a name there.
+        An owner created from a name holds the access level of the services naming it, the highest of them, so that
+        its services' own contexts have the level they are configured with."""
         scope = self.node_scope(node)
         if isinstance(owner, str):
-            return self.resolve(scope, owner)
+            identity = self.resolve(scope, owner)
+            if level is not None and id(identity) in self._shorthand:
+                held = self._shorthand[id(identity)]
+                level = level if held is None else max(held, level)
+                self._shorthand[id(identity)] = level
+                identity.set_privileges(Privileges(level))
+            return identity
         if not self.is_valid_in(owner, scope):
             raise ValueError(f"The identity {owner!r} can't be used on the node {NodeImpl.cast_from(node).id}: its "
                              f"scope isn't trusted there.")

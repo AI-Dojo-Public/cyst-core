@@ -336,7 +336,7 @@ class Configurator:
 
     def _create_node_identities(self, node_cfg: NodeConfig, node: Node) -> None:
         """The node's local accounts and the scopes it trusts, before anything on the node refers to them."""
-        scope = self._platform.configuration.identity.scope_of(node)
+        scope = self._platform.configuration.identity.get_scope(node)
         for trusted in node_cfg.trusts:
             self._platform.configuration.identity.add_trust(scope, self._scope_of(trusted))
         self._create_principals(scope, node_cfg.identities, node_cfg.groups, node_cfg.anonymous_access)

@@ -92,7 +92,7 @@ class RightsTestCase(unittest.TestCase):
         self.server = general.get_object_by_id("server", Node)
         self.workstation = general.get_object_by_id("workstation", Node)
         self.corp = general.get_object_by_id("CORP", Scope)
-        self.local = self.identity.scope_of(self.server)
+        self.local = self.identity.get_scope(self.server)
 
     def tearDown(self) -> None:
         self._env.control.cleanup(force=True)
@@ -152,7 +152,7 @@ class GroupTest(RightsTestCase):
         self.assertFalse(self.identity.is_member(self.domain("bob"), self.group("staff")))
 
     def test_0005_members_of_untrusted_scopes(self):
-        workstation_group = self.identity.create_group(self.identity.scope_of(self.workstation), "users")
+        workstation_group = self.identity.create_group(self.identity.get_scope(self.workstation), "users")
 
         with self.assertRaises(ValueError):
             self.identity.add_member(workstation_group, self.domain("bob"))
@@ -173,7 +173,7 @@ class EveryoneTest(RightsTestCase):
 
     def test_0001_any_identity_is_a_member(self):
         for identity in (self.account("nobody"), self.domain("bob"),
-                         self.identity.create_identity(self.identity.scope_of(self.workstation), "guest")):
+                         self.identity.create_identity(self.identity.get_scope(self.workstation), "guest")):
             self.assertTrue(self.identity.is_member(identity, self.identity.everyone))
 
     def test_0002_can_be_a_member(self):
@@ -249,7 +249,7 @@ class PrivilegeTest(RightsTestCase):
 
     def test_0007_untrusting_scope_gives_nothing(self):
         self.assertFalse(self.has(self.domain("bob"), AccessLevel.LIMITED,
-                                  self.identity.scope_of(self.workstation)))
+                                  self.identity.get_scope(self.workstation)))
 
     def test_0008_sources_combine(self):
         toor = self.account("toor")
@@ -279,9 +279,20 @@ class PrivilegeTest(RightsTestCase):
 # ----------------------------------------------------------------------------------------------------------------------
 class AccessTest(RightsTestCase):
 
-    def check(self, path: str, identity, access: DataAccess) -> bool:
+    def process(self, identity):
+        """The context of a process on the server running as the identity, with all its privileges."""
+        service = self._env.configuration.service.create_passive_service(
+            "process", owner=identity, version="1.0.0", service_access_level=AccessLevel.ELEVATED)
+        self._env.configuration.node.add_service(self.server, service)
+        context = self._env.configuration.context.get_context(service)
+        self._env.configuration.node.remove_service(self.server, service)
+        return context
+
+    def check(self, path: str, identity, access: DataAccess, context=None) -> bool:
         data = self._env.configuration.data.resolve(self.server, "/srv/" + path)
-        return self._env.configuration.data.check_access(data, identity, access, self.local)
+        if context is None and identity is not None:
+            context = self.process(identity)
+        return self._env.configuration.data.check_access(data, context, access, self.local)
 
     def test_0000_owner(self):
         self.assertTrue(self.check("secret", self.account("root"), DataAccess.WRITE))
@@ -302,11 +313,15 @@ class AccessTest(RightsTestCase):
         self.assertFalse(self.check("secret", self.account("toor"), DataAccess.WRITE))
         self.assertTrue(self.check("secret", self.domain("alice"), DataAccess.WRITE))
 
-    def test_0004_privileges_are_of_the_scope(self):
-        # Backup Operators is a group of the server: elsewhere, the backup operator is no one special.
-        data = self._env.configuration.data.resolve(self.server, "/srv/secret")
-        self.assertFalse(self._env.configuration.data.check_access(data, self.account("backup"), DataAccess.READ,
-                                                                   self.identity.scope_of(self.workstation)))
+    def test_0004_privileges_are_fixed_in_a_context(self):
+        # A process keeps the privileges it started with; one started after the change doesn't have them.
+        backup = self.account("backup")
+        started = self.process(backup)
+
+        self.identity.remove_member(self.group("Backup Operators"), backup)
+
+        self.assertTrue(self.check("secret", None, DataAccess.READ, started))
+        self.assertFalse(self.check("secret", backup, DataAccess.READ))
 
     def test_0005_anonymous(self):
         self.assertFalse(self.check("motd", None, DataAccess.READ))
@@ -356,7 +371,7 @@ class ConfigurationErrorTest(unittest.TestCase):
 
         log = env.configuration.data.resolve(b, "/var/log")
         self.assertEqual(list(log.access), [env.configuration.identity.get_identity(
-            env.configuration.identity.scope_of(b), "operator")])
+            env.configuration.identity.get_scope(b), "operator")])
         env.control.cleanup(force=True)
         env.control.commit()
 

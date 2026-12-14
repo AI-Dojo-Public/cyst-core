@@ -65,8 +65,6 @@ class ServiceConfigurationImpl(ServiceConfiguration):
         service = PassiveServiceImpl.cast_from(service)
         if parameter == ServiceParameter.ENABLE_SESSION:
             service.set_enable_session(value)
-        elif parameter == ServiceParameter.SESSION_ACCESS_LEVEL:
-            service.set_session_access_level(value)
 
     def create_data(self, id: Optional[str], owner: Identity, path: str, description: str) -> Data:
         return _create_data(self._platform, id, owner, path, description)
@@ -103,7 +101,7 @@ def _create_active_service(self: CYSTPlatform, type: str, owner: Union[Identity,
             name = f"{name}_{Counter().get_free(node_id + '.' + name, self._general_configuration.has_object)}"
         id = node_id + "." + name
     self._general_configuration.ensure_free(id)
-    owner = self._identity_configuration.owner_on(node, owner)
+    owner = self._identity_configuration.resolve_owner(node, owner, service_access_level)
 
     # HACK: A bit of a hack to enable active services to get access to configuration-produced sessions
     sessions: Dict[str, Session] = dict()

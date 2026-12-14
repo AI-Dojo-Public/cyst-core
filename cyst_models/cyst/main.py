@@ -1,8 +1,8 @@
-from typing import Tuple, Callable, Union, List
+from typing import Any, Tuple, Callable, Union, List
 
 from cyst.api.environment.configuration import EnvironmentConfiguration
 from cyst.api.environment.infrastructure import EnvironmentInfrastructure
-from cyst.api.environment.message import Request, Response, Status, StatusOrigin, StatusValue
+from cyst.api.environment.message import Request, Response, Status, StatusOrigin, StatusValue, StatusDetail
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.platform_specification import PlatformSpecification, PlatformType
 from cyst.api.environment.resources import EnvironmentResources
@@ -44,11 +44,18 @@ class CYSTModel(BehavioralModel):
                                                  description="A testing message that returns a SERVICE|ERROR",
                                                  parameters=[]))
 
+        any_value = configuration.action.create_action_parameter_domain_any()
         self._action_store.add(ActionDescription(id="cyst:network:create_session",
                                                  type=ActionType.DIRECT,
                                                  platform=[PlatformSpecification(PlatformType.SIMULATED_TIME, "CYST"), PlatformSpecification(PlatformType.REAL_TIME, "CYST")],
-                                                 description="Create a session to a destination service",
-                                                 parameters=[]))
+                                                 description="Create a session to a destination service. With the name "
+                                                             "of an identity and a proof for each factor of an access "
+                                                             "scheme of the service, it is a login: the authenticated "
+                                                             "identity's context is bound at the session's end.",
+                                                 parameters=[ActionParameter(ActionParameterType.IDENTITY, "identity",
+                                                                             any_value),
+                                                             ActionParameter(ActionParameterType.TOKEN, "proofs",
+                                                                             any_value)]))
 
         self._action_store.add(ActionDescription(id="cyst:host:get_services",
                                                  type=ActionType.DIRECT,
@@ -122,9 +129,39 @@ class CYSTModel(BehavioralModel):
     # ------------------------------------------------------------------------------------------------------------------
     # CYST:NETWORK
     def process_network_create_session(self, message: Request, node: Node) -> Tuple[Duration, Response]:
+        identity = self._parameter(message, "identity")
+        proofs = self._parameter(message, "proofs")
         session = self._configuration.network.create_session_from_message(message)
-        return msecs(40), self._messaging.create_response(message, status=Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
+        if not identity and not proofs:
+            return msecs(40), self._messaging.create_response(message, status=Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
+                                                              session=session, auth=message.auth)
+
+        # A login: the session gives what the authenticated identity has, or there is no session at all
+        if isinstance(proofs, str):
+            proofs = [proofs]
+        new_session = session is not None and session is not message.session
+        try:
+            context = self._configuration.context.establish(session, identity, list(proofs or [])) \
+                if new_session and identity else None
+        except ValueError as e:
+            if new_session:
+                self._configuration.network.close_session(session)
+            return msecs(40), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.ERROR),
+                                                              str(e), session=message.session, auth=message.auth)
+        if context is None:
+            if new_session:
+                self._configuration.network.close_session(session)
+            return msecs(40), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
+                                                                              StatusDetail.AUTHENTICATION_NOT_APPLICABLE),
+                                                              "Authentication failed", session=message.session,
+                                                              auth=message.auth)
+        return msecs(40), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
                                                           session=session, auth=message.auth)
+
+    @staticmethod
+    def _parameter(message: Request, name: str) -> Any:
+        parameter = message.action.parameters.get(name, None)
+        return parameter.value if parameter is not None else None
 
     # ------------------------------------------------------------------------------------------------------------------
     # CYST:HOST
@@ -170,10 +207,14 @@ class CYSTModel(BehavioralModel):
         if error:
             return msecs(20), self._messaging.create_response(message, Status(StatusOrigin.NODE, StatusValue.ERROR), error,
                                                               session=message.session)
-        else:
-            return msecs(100), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
-                                                               session=self._configuration.network.create_session_from_message(message),
-                                                               auth=message.auth)
+
+        session = self._configuration.network.create_session_from_message(message)
+        # The exploit takes the service over: the new session gives what the service runs as
+        service = node.services.get(message.dst_service)
+        if session is not None and session is not message.session and service is not None:
+            self._configuration.context.inherit(session, service)
+        return msecs(100), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
+                                                           session=session, auth=message.auth)
 
     # ------------------------------------------------------------------------------------------------------------------
     # CYST:ACTIVE_SERVICE

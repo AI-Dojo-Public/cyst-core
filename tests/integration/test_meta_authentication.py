@@ -7,8 +7,8 @@ scheme of a service, and gets an authorization back, or the reason it didn't.
 - a multi-factor scheme takes all its proofs at once; with fewer, the exchange it would need isn't modelled yet,
 - a domain account is verified by the domain's authority.
 
-Skipped until contexts exist, so that the behaviour isn't forgotten: the exchange of a multi-factor scheme, one factor
-after another, and authentication as a part of another request.
+Skipped until the later steps of contexts, so that the behaviour isn't forgotten: the exchange of a multi-factor
+scheme, one factor after another, and bearer contexts, artifacts issued by an authentication.
 """
 import unittest
 
@@ -146,8 +146,9 @@ class TestMetaAuth(unittest.TestCase):
         cls._env.control.init()
 
         cls._actions = {}
-        for action in cls._env.resources.action_store.get_prefixed("meta"):
-            cls._actions[action.id] = action
+        for prefix in ("meta", "cyst"):
+            for action in cls._env.resources.action_store.get_prefixed(prefix):
+                cls._actions[action.id] = action
 
         attacker_service = cls._env.configuration.general.get_object_by_id("attacker_node.scripted_attacker", Service)
         cls._attacker: ScriptedActorControl = cls._env.configuration.service.get_service_interface(
@@ -230,21 +231,44 @@ class TestMetaAuth(unittest.TestCase):
             self.assertEqual(message.content, "Continue with next factor")
         """
 
-    @unittest.skip("Needs contexts: authentication as a part of another request establishes a context first.")
     def test_007_authentication_within_a_request(self):
         """
-        A request carrying proofs, e.g., cyst:network:create_session to ssh with the identity and a password, is
-        authenticated first (establish), and the action then runs under the established context; the response carries
-        what the authentication gave (a session, or an issued artifact). Wrong proofs refuse the request with
-        SERVICE|FAILURE|AUTHENTICATION_NOT_APPLICABLE; a multi-factor scheme with proofs missing answers with the
-        challenge of test_006.
-
-        The tests it replaces (skipped already, as cyst:network:create_session checked no authentication) asserted:
-        a wrong token refused with AUTHENTICATION_NOT_APPLICABLE, "Token invalid for this service"; a good token swapped
-        for an Authorization in the response; a first-factor token answered with AUTHENTICATION_NEXT and the next
-        target; a non-local token refused, "Auto-authentication does not work with non-local tokens".
+        A request carrying proofs is authenticated first, and its action then runs under the established context: a
+        cyst:network:create_session to ssh with the identity and a password is a login, whose session has the
+        identity's context at its end. Wrong proofs refuse the request with
+        SERVICE|FAILURE|AUTHENTICATION_NOT_APPLICABLE, and give no session. (A multi-factor scheme with proofs missing
+        answers with the challenge of test_006; a bearer context, an issued artifact, is test_008.)
         """
+        action = self._actions["cyst:network:create_session"].copy()
+        action.parameters["identity"].value = "user1"
+        action.parameters["proofs"].value = ["pw1"]
+        self._attacker.execute_action("192.168.0.4", "ssh", action)
+        self._env.control.run()
+        message = self._attacker.get_last_response()
 
+        self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
+        context = self._env.configuration.context.get_context(message.session)
+        self.assertEqual(context.identity.name, "user1")
+
+        action = self._actions["cyst:network:create_session"].copy()
+        action.parameters["identity"].value = "user1"
+        action.parameters["proofs"].value = ["wrong"]
+        self._attacker.execute_action("192.168.0.4", "ssh", action)
+        self._env.control.run()
+        message = self._attacker.get_last_response()
+
+        self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
+                                                StatusDetail.AUTHENTICATION_NOT_APPLICABLE))
+        self.assertIsNone(message.session)
+
+    @unittest.skip("Needs bearer contexts: an authentication can issue an artifact, e.g., a cookie, in the response.")
+    def test_008_authentication_issues_an_artifact(self):
+        """
+        Authenticating against a service whose authority gives bearer contexts, e.g., a web login, answers with an
+        issued artifact (a cookie, a ticket), which the actor presents in later requests; those are performed under the
+        context it references. A copied artifact works too (cookie theft); an artifact presented to another authority
+        doesn't. The tests that preceded test_007 asserted a good token swapped for an Authorization in the response.
+        """
 
 if __name__ == '__main__':
     unittest.main()

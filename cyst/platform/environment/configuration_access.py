@@ -54,7 +54,7 @@ class AccessConfigurationImpl(AccessConfiguration):
         general = self._platform._general_configuration
         service = ServiceImpl.cast_from(general.get_object_by_id(provider.service_id, Service))
         identities = self._platform._identity_configuration
-        own = identities.scope_of(None, service)
+        own = identities.get_scope(None, service)
         if own:
             return ScopeImpl.cast_from(own)
         if not service.node_id:
@@ -111,6 +111,11 @@ class AccessConfigurationImpl(AccessConfiguration):
         AccessSchemeImpl.cast_from(scheme).add_provider(provider)
 
     def authenticate(self, service: Service, node: Node, identity: str, proofs: List[str]) -> Optional[Authorization]:
+        authenticated = self.authenticated(service, identity, proofs)
+        return self._authorization(authenticated, service, node) if authenticated else None
+
+    def authenticated(self, service: Service, identity: str, proofs: List[str]) -> Optional[IdentityImpl]:
+        """The identity of the name that an access scheme of a service accepts the proofs for, or None."""
         if not isinstance(service, PassiveServiceImpl):
             return None
         schemes = [AccessSchemeImpl.cast_from(s) for s in service.access_schemes]
@@ -123,7 +128,7 @@ class AccessConfigurationImpl(AccessConfiguration):
         for scheme in applicable:
             authenticated = self._authenticated(scheme, identity, proofs, now)
             if authenticated:
-                return self._authorization(authenticated, service, node)
+                return authenticated
         return None
 
     def _authenticated(self, scheme: AccessSchemeImpl, name: str, proofs: List[str],
