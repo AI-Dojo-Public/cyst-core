@@ -7,7 +7,7 @@ from netaddr import IPAddress
 from typing import Any, Optional, Union, TypeVar, Type, Dict
 
 from cyst.api.network.session import Session
-from cyst.api.logic.access import Authorization, AuthenticationToken, AuthenticationTarget
+from cyst.api.logic.access import Authorization, AuthenticationTarget
 from cyst.api.logic.action import Action
 from cyst.api.logic.metadata import Metadata
 from cyst.api.utils.duration import Duration
@@ -267,17 +267,18 @@ class Message(ABC):
         :rtype: Session
         """
 
+    @versionchanged(version="0.7.0", reason="Authentication tokens are gone: proofs are parameters of "
+                                            "meta:authenticate.")
     @property
     @abstractmethod
-    def auth(self) -> Optional[Union[Authorization, AuthenticationToken, AuthenticationTarget]]:
+    def auth(self) -> Optional[Union[Authorization, AuthenticationTarget]]:
         """
-        An authentication/authorization associated with the message. In case of requests, it can either contain
-        Authorizations or Authentication tokens provided by the origin. In case of responses, it can be the original
-        Authorization provided by the origin, Authorization provided by the destination service as a result of an
-        actions, or Authentication target if the request was a part of multi-factor authentication scheme message
-        exchange.
+        An authorization associated with the message. In case of requests, it is an authorization provided by the
+        origin. In case of responses, it can be the original authorization provided by the origin, an authorization
+        provided by the destination service as a result of an action, or an authentication target if the request was a
+        part of a multi-factor authentication exchange.
 
-        :rtype: Optional[Union[Authorization, AuthenticationToken, AuthenticationTarget]]
+        :return: The authorization or the authentication target.
         """
 
     @property

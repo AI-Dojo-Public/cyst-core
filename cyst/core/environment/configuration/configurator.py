@@ -12,8 +12,7 @@ from cyst.api.configuration.infrastructure.infrastructure import InfrastructureC
 from cyst.api.configuration.infrastructure.log import LogConfig
 from cyst.api.configuration.infrastructure.physical import PhysicalLocationConfig, PhysicalConnectionConfig, \
     PhysicalAccessConfig
-from cyst.api.configuration.logic.access import AuthorizationConfig, AuthenticationProviderConfig, AccessSchemeConfig, \
-    AuthorizationDomainConfig, FederatedAuthorizationConfig, AuthenticationTokenConfig
+from cyst.api.configuration.logic.access import AuthenticationProviderConfig, AccessSchemeConfig, CredentialConfig
 from cyst.api.configuration.logic.data import AccessConfig, DataConfig, VolumeConfig, MountConfig
 from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig, ScopeConfig
 from cyst.api.configuration.logic.exploit import ExploitConfig
@@ -50,16 +49,13 @@ class Configurator:
         self._passive_services: List[PassiveServiceConfig] = []
         self._firewalls: List[FirewallConfig] = []
         self._interfaces: List[Union[InterfaceConfig, PortConfig]] = []
-        self._authorizations: List[AuthorizationConfig] = []
         self._data: List[DataConfig] = []
         self._volumes: List[VolumeConfig] = []
         self._mounts: List[MountConfig] = []
         self._scopes: List[ScopeConfig] = []
         self._exploits: List[ExploitConfig] = []
         self._authentication_providers: List[AuthenticationProviderConfig] = []
-        self._authentication_tokens: List[AuthenticationTokenConfig] = []
         self._access_schemes: List[AccessSchemeConfig] = []
-        self._authorization_domains: List[AuthorizationDomainConfig] = []
         self._logs: List[LogConfig] = []
         self._physical_access_config: List[PhysicalAccessConfig] = []
         self._physical_location_config: List[PhysicalLocationConfig] = []
@@ -223,8 +219,6 @@ class Configurator:
 
         public_data_refs = []
         private_data_refs = []
-        public_auth_refs = []
-        private_auth_refs = []
 
         for data in cfg.public_data:
             if isinstance(data, str):
@@ -238,22 +232,8 @@ class Configurator:
             else:
                 private_data_refs.append(self._process_cfg_item(data))
 
-        for auth in cfg.public_authorizations:
-            if isinstance(auth, str):
-                public_auth_refs.append(auth)
-            else:
-                public_auth_refs.append(self._process_cfg_item(auth))
-
-        for auth in cfg.private_authorizations:
-            if isinstance(auth, str):
-                private_auth_refs.append(auth)
-            else:
-                private_auth_refs.append(self._process_cfg_item(auth))
-
         cfg.public_data = public_data_refs
         cfg.private_data = private_data_refs
-        cfg.public_authorizations = public_auth_refs
-        cfg.private_authorizations = private_auth_refs
 
         auth_provider_refs = []
         for provider in cfg.authentication_providers:
@@ -294,11 +274,6 @@ class Configurator:
     def _process_cfg_items(self, items: List[Any]) -> List[str]:
         return [item if isinstance(item, str) else self._process_cfg_item(item) for item in items]
 
-    def _process_AuthorizationConfig(self, cfg: AuthorizationConfig) -> str:
-        self._refs[cfg.ref] = cfg
-        self._authorizations.append(cfg)
-        return cfg.ref
-
     def _process_DataConfig(self, cfg: DataConfig) -> str:
         self._refs[cfg.ref] = cfg
         self._data.append(cfg)
@@ -323,6 +298,12 @@ class Configurator:
 
     def _process_IdentityConfig(self, cfg: IdentityConfig) -> str:
         self._refs[cfg.ref] = cfg
+        cfg.credentials = self._process_cfg_items(cfg.credentials)
+        return cfg.ref
+
+    def _process_CredentialConfig(self, cfg: CredentialConfig) -> str:
+        self._refs[cfg.ref] = cfg
+        cfg.providers = self._process_cfg_items(cfg.providers)
         return cfg.ref
 
     def _process_ScopeConfig(self, cfg: ScopeConfig) -> str:
@@ -331,6 +312,7 @@ class Configurator:
         cfg.identities = self._process_cfg_items(cfg.identities)
         cfg.groups = self._process_cfg_items(cfg.groups)
         cfg.trusts = self._process_cfg_items(cfg.trusts)
+        cfg.authorities = self._process_cfg_items(cfg.authorities)
         return cfg.ref
 
     def _process_ExploitConfig(self, cfg: ExploitConfig) -> str:
@@ -343,13 +325,6 @@ class Configurator:
         self._authentication_providers.append(cfg)
         return cfg.ref
 
-    def _process_AuthenticationTokenConfig(self, cfg: AuthenticationTokenConfig) -> str:
-        self._refs[cfg.ref] = cfg
-        self._authentication_tokens.append(cfg)
-        # The platform takes the providers as refs.
-        cfg.providers = self._process_cfg_items(cfg.providers)
-        return cfg.ref
-
     def _process_AccessSchemeConfig(self, cfg: AccessSchemeConfig) -> str:
 
         auth_provider_refs = []
@@ -360,32 +335,8 @@ class Configurator:
                 auth_provider_refs.append(self._process_cfg_item(provider))
         cfg.authentication_providers = auth_provider_refs
 
-        if not isinstance(cfg.authorization_domain, str):
-            cfg.authorization_domain = self._process_cfg_item(cfg.authorization_domain)
-
         self._refs[cfg.ref] = cfg
         self._access_schemes.append(cfg)
-        return cfg.ref
-
-    def _process_AuthorizationDomainConfig(self, cfg: AuthorizationDomainConfig) -> str:
-
-        authorization_refs = []
-        for auth in cfg.authorizations:
-            if isinstance(auth, str):
-                authorization_refs.append(auth)
-            else:
-                authorization_refs.append(self._process_cfg_item(auth))
-        cfg.authorizations = authorization_refs
-
-        self._refs[cfg.ref] = cfg
-        self._authorization_domains.append(cfg)
-        return cfg.ref
-
-    def _process_FederatedAuthorizationConfig(self, cfg: FederatedAuthorizationConfig):
-
-        # TODO : Ask how this is meant to be handled
-
-        self._refs[cfg.ref] = cfg
         return cfg.ref
 
     def _process_RouteConfig(self, cfg: RouteConfig) -> str:
@@ -455,7 +406,7 @@ class Configurator:
                    parameters: dict[str, Any],
                   *configs: Union[NetworkConfig, ConnectionConfig, RouterConfig, NodeConfig,
                                   InterfaceConfig, ActiveServiceConfig, PassiveServiceConfig,
-                                  AuthorizationConfig, DataConfig, PhysicalAccessConfig, PhysicalLocationConfig,
+                                  DataConfig, PhysicalAccessConfig, PhysicalLocationConfig,
                                   PhysicalConnectionConfig]) -> 'Configurator':
 
         # --------------------------------------------------------------------------------------------------------------
@@ -525,11 +476,10 @@ class Configurator:
         return resolve(self._refs, self._refs[ref])
 
     def get_configuration(self) -> List[ConfigItem]:
-        # Tokens are passed on too, because they can be configured without being stored anywhere in the infrastructure.
-        # So are volumes, which can exist without being mounted.
+        # Volumes are passed on too, because they can exist without being mounted.
         # Shared scopes go first, so that they are named on their own, not after a node that trusts them.
         top_level = [*self._scopes, *self._nodes, *self._routers, *self._switches, *self._connections, *self._exploits,
-                     *self._sessions, *self._authentication_tokens, *self._volumes]
+                     *self._sessions, *self._volumes]
         if self._deployment_run_config:
             top_level.append(self._deployment_run_config)
         result = []

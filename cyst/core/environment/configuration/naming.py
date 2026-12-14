@@ -6,8 +6,7 @@ from uuid import uuid4
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration.host.service import ActiveServiceConfig, PassiveServiceConfig
-from cyst.api.configuration.logic.access import AccessSchemeConfig, AuthorizationDomainConfig, AuthorizationConfig, \
-    FederatedAuthorizationConfig, AuthenticationProviderConfig
+from cyst.api.configuration.logic.access import AccessSchemeConfig, AuthenticationProviderConfig, CredentialConfig
 from cyst.api.configuration.logic.data import AccessConfig, DataConfig, VolumeConfig
 from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig, ScopeConfig
 from cyst.api.logic.access import AuthenticationProviderType
@@ -18,12 +17,11 @@ from cyst.core.environment.configuration.references import children
 
 
 def per_service(item: ConfigItem) -> bool:
-    """Whether an item is created for each passive service that uses it: an access scheme, with its authorization
-    domain, its authorizations and its authentication providers, except remote and proxy ones, which are shared."""
+    """Whether an item is created for each passive service that uses it: an access scheme and its authentication
+    providers, except remote and proxy ones, which are shared."""
     if isinstance(item, AuthenticationProviderConfig):
         return item.provider_type not in (AuthenticationProviderType.REMOTE, AuthenticationProviderType.PROXY)
-    return isinstance(item, (AccessSchemeConfig, AuthorizationDomainConfig, AuthorizationConfig,
-                             FederatedAuthorizationConfig))
+    return isinstance(item, AccessSchemeConfig)
 
 
 def name_items(items: List[ConfigItem], refs: Dict[str, Any]) -> None:
@@ -43,7 +41,8 @@ def name_items(items: List[ConfigItem], refs: Dict[str, Any]) -> None:
     placements: Dict[str, Set[str]] = {}
 
     def per_instance(item: ConfigItem) -> bool:
-        return isinstance(item, (DataConfig, VolumeConfig, IdentityConfig, GroupConfig, AccessConfig)) or \
+        return isinstance(item, (DataConfig, VolumeConfig, IdentityConfig, GroupConfig, AccessConfig,
+                                 CredentialConfig)) or \
             per_service(item) or len(placements.get(item.ref, ())) > 1
 
     # The IDs of per-service access items are derived from the service alone, e.g., "<service ID>.authorization_3",
@@ -123,6 +122,9 @@ def name_items(items: List[ConfigItem], refs: Dict[str, Any]) -> None:
             wrapper = isinstance(item, ActiveServiceConfig) and child is item.wrapper
             if isinstance(child, ScopeConfig):
                 name_config_item("", child)
+            elif isinstance(item, CredentialConfig):
+                # A credential's providers are named where they are used: in a service, or as a scope's authorities
+                continue
             else:
                 name_config_item(parent_id if wrapper else item.id or own_id, child)
 

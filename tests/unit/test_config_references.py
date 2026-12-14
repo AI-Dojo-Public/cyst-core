@@ -8,7 +8,7 @@ References in the configuration.
 - a string in a reference field that is no item's `ref` fails the configuration, with the item, the field and the
   value; if it is some item's `id`, the error says that references go by `ref`,
 - a list of references keeps every element, in order,
-- the providers of an authentication token are references like any other.
+- the providers of a credential are references like any other.
 """
 import unittest
 from typing import List
@@ -16,35 +16,34 @@ from typing import List
 from netaddr import IPAddress, IPNetwork
 
 from cyst.api.configuration import NodeConfig, PassiveServiceConfig, InterfaceConfig, AccessLevel, \
-    AuthenticationProviderConfig, AuthenticationTokenConfig, AccessSchemeConfig, AuthorizationDomainConfig, \
-    AuthorizationDomainType, AuthorizationConfig, AuthenticationProviderType, AuthenticationTokenType, \
-    AuthenticationTokenSecurity
+    AuthenticationProviderConfig, CredentialConfig, AccessSchemeConfig, AuthenticationProviderType, CredentialType, \
+    CredentialSecurity, IdentityConfig
 from cyst.api.environment.environment import Environment
 from cyst.api.host.service import Service
-from cyst.api.logic.access import AuthenticationToken, Authorization
+from cyst.api.logic.access import Authorization
 from cyst.api.network.node import Node
 from cyst.api.environment.errors import ConfigurationError
 
 
 def provider(id: str) -> AuthenticationProviderConfig:
     return AuthenticationProviderConfig(provider_type=AuthenticationProviderType.LOCAL,
-                                        token_type=AuthenticationTokenType.PASSWORD,
-                                        token_security=AuthenticationTokenSecurity.OPEN, id=id)
+                                        credential_type=CredentialType.PASSWORD,
+                                        credential_security=CredentialSecurity.OPEN, id=id)
 
 
 def server(providers: List[AuthenticationProviderConfig], scheme_providers: List, owner: str = "root",
-           id: str = "server", ref: str = "") -> NodeConfig:
-    """A server with one service, ssh, whose access scheme refers to its providers as given, and authorizes user1."""
+           id: str = "server", ref: str = "", credential_providers: List = None) -> NodeConfig:
+    """A server with one service, ssh, whose access scheme refers to its providers as given. user1 has a credential,
+    "secret", for the credential providers, the providers of the service unless given."""
+    user1 = IdentityConfig("user1", credentials=[CredentialConfig(
+        providers=credential_providers if credential_providers is not None else list(providers), content="secret")])
     node = NodeConfig(
+        identities=[user1],
         active_services=[],
         passive_services=[PassiveServiceConfig(
             name="ssh", owner=owner, version="8.9.0", local=False, access_level=AccessLevel.LIMITED,
             authentication_providers=providers,
-            access_schemes=[AccessSchemeConfig(
-                authentication_providers=scheme_providers,
-                authorization_domain=AuthorizationDomainConfig(
-                    type=AuthorizationDomainType.LOCAL,
-                    authorizations=[AuthorizationConfig("user1", AccessLevel.LIMITED)]))],
+            access_schemes=[AccessSchemeConfig(authentication_providers=scheme_providers)],
             id=f"{id}.ssh")],
         shell="",
         traffic_processors=[],
@@ -80,12 +79,11 @@ class ReferenceTestCase(unittest.TestCase):
             env.control.init()
         return str(context.exception)
 
-    def authorizes(self, token_id: str) -> bool:
+    def authorizes(self) -> bool:
         general = self._env.configuration.general
         node = general.get_object_by_id("server", Node)
-        result = self._env.configuration.access.evaluate_token_for_service(
-            general.get_object_by_id("server.ssh", Service), general.get_object_by_id(token_id, AuthenticationToken),
-            node, IPAddress("192.168.0.3"))
+        result = self._env.configuration.access.authenticate(general.get_object_by_id("server.ssh", Service), node,
+                                                             "user1", ["secret"])
         return isinstance(result, Authorization)
 
 
@@ -96,21 +94,19 @@ class ReferenceTest(ReferenceTestCase):
 
     def test_0000_by_object(self):
         ssh_auth = provider("ssh_auth")
-        token = AuthenticationTokenConfig(identity="user1", providers=[ssh_auth.ref], id="token")
-        self.start(ssh_auth, token, server([ssh_auth], [ssh_auth]))
+        self.start(ssh_auth, server([ssh_auth], [ssh_auth]))
 
-        self.assertTrue(self.authorizes("token"))
+        self.assertTrue(self.authorizes())
 
     def test_0001_by_ref(self):
         ssh_auth = provider("ssh_auth")
-        token = AuthenticationTokenConfig(identity="user1", providers=[ssh_auth.ref], id="token")
-        self.start(ssh_auth, token, server([ssh_auth], [ssh_auth.ref]))
+        self.start(ssh_auth, server([ssh_auth], [ssh_auth.ref]))
 
-        self.assertTrue(self.authorizes("token"))
+        self.assertTrue(self.authorizes())
 
     def test_0002_a_list_keeps_every_element_in_order(self):
         password, otp = provider("password"), provider("otp")
-        self.start(password, otp, server([password, otp], [password.ref, otp]))
+        self.start(password, otp, server([password, otp], [password.ref, otp], credential_providers=[password]))
 
         [node] = [item for item in self._env.configuration.general.get_configuration()
                   if isinstance(item, NodeConfig)]
@@ -164,22 +160,20 @@ class NotAReferenceTest(ReferenceTestCase):
 
 
 # ----------------------------------------------------------------------------------------------------------------------
-# Tokens
+# Credentials
 # ----------------------------------------------------------------------------------------------------------------------
-class TokenProvidersTest(ReferenceTestCase):
+class CredentialProvidersTest(ReferenceTestCase):
 
-    def test_0000_by_object(self):
+    def test_0000_by_ref(self):
         ssh_auth = provider("ssh_auth")
-        token = AuthenticationTokenConfig(identity="user1", providers=[ssh_auth], id="token")
-        self.start(ssh_auth, token, server([ssh_auth], [ssh_auth]))
+        self.start(ssh_auth, server([ssh_auth], [ssh_auth], credential_providers=[ssh_auth.ref]))
 
-        self.assertTrue(self.authorizes("token"))
+        self.assertTrue(self.authorizes())
 
     def test_0001_by_id_fails(self):
         ssh_auth = provider("ssh_auth")
-        token = AuthenticationTokenConfig(identity="user1", providers=["ssh_auth"], id="token")
 
-        message = self.fails(ssh_auth, token, server([ssh_auth], [ssh_auth]))
+        message = self.fails(ssh_auth, server([ssh_auth], [ssh_auth], credential_providers=["ssh_auth"]))
         self.assertIn("providers", message)
         self.assertIn("'ssh_auth'", message)
 

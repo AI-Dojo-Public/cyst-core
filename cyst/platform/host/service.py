@@ -2,7 +2,7 @@ from semver import VersionInfo
 from typing import Any, List, Set, Union, Tuple, Optional, Dict
 
 from cyst.api.host.service import Service, ActiveService, PassiveService, ServiceState
-from cyst.api.logic.access import AccessLevel, AuthenticationToken, Authorization, AuthenticationProvider, AccessScheme
+from cyst.api.logic.access import AccessLevel, Authorization, AuthenticationProvider, AccessScheme
 from cyst.api.logic.data import Data
 from cyst.api.logic.identity import Identity
 from cyst.api.network.node import Node
@@ -38,6 +38,10 @@ class ServiceImpl(Service):
 
     def set_node(self, id):
         self._node = id
+
+    @property
+    def node_id(self) -> Optional[str]:
+        return self._node
 
     @property
     def name(self) -> str:
@@ -109,8 +113,6 @@ class PassiveServiceImpl(ServiceImpl, PassiveService):
         self._public_data: List[Data] = []
         self._private_data: List[Data] = []
         self.mounts: List[Any] = []
-        self._public_authorizations: List[Authorization] = []
-        self._private_authorizations: List[Authorization] = []
         self._tags: Set[str] = set()  # Mypy: I did not find out the type
         self._enable_session = False
         self._session_access_level = AccessLevel.NONE
@@ -118,7 +120,6 @@ class PassiveServiceImpl(ServiceImpl, PassiveService):
         self._provided_auths: List[AuthenticationProvider] = []
         self._access_schemes: List[AccessScheme] = []
         self._active_authorizations: List[Authorization] = []
-        self._authentication_tokens = set()
         self._properties: Dict[str, Any] = {}
 
     # ------------------------------------------------------------------------------------------------------------------
@@ -154,14 +155,6 @@ class PassiveServiceImpl(ServiceImpl, PassiveService):
     def add_private_data(self, data: DataImpl):
         self._private_data.append(data)
 
-    def add_public_authorization(self, *authorization: Authorization) -> None:
-        for auth in authorization:
-            self._public_authorizations.append(auth)
-
-    def add_private_authorization(self, *authorization: Authorization) -> None:
-        for auth in authorization:
-            self._private_authorizations.append(auth)
-
     def add_tags(self, *tags):
         for tag in tags:
             self._tags.add(tag)
@@ -177,8 +170,6 @@ class PassiveServiceImpl(ServiceImpl, PassiveService):
     def add_active_authorization(self, auth: Authorization):
         self._active_authorizations.append(auth)
 
-    def add_authentication_token(self, token: AuthenticationToken):
-        self._authentication_tokens.add(token)
 
     def assess_authorization(self, auth: Authorization, access_level: AccessLevel, node: str,
                              service: str) -> Tuple[bool, str]:
@@ -206,17 +197,6 @@ class PassiveServiceImpl(ServiceImpl, PassiveService):
     def public_data(self) -> List[Data]:
         return self._public_data
 
-    @property
-    def private_authorizations(self) -> List[Authorization]:
-        return self._private_authorizations
-
-    @property
-    def public_authorizations(self) -> List[Authorization]:
-        return self._public_authorizations
-
-    @property
-    def authentication_tokens(self) -> Set[AuthenticationToken]:
-        return self._authentication_tokens
 
     @property
     def enable_session(self) -> bool:

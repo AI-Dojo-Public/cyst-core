@@ -62,8 +62,8 @@ class ConfigItem:
 
             local_password_auth = AuthenticationProviderConfig(
                 provider_type=AuthenticationProviderType.LOCAL,
-                token_type=AuthenticationTokenType.PASSWORD,
-                token_security=AuthenticationTokenSecurity.SEALED,
+                credential_type=CredentialType.PASSWORD,
+                credential_security=CredentialSecurity.SEALED,
                 timeout=secs(30)
             )
 

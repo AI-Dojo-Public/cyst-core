@@ -1,3 +1,15 @@
+"""
+meta:authenticate over the network: an actor sends the name of an identity and a proof for each factor of an access
+scheme of a service, and gets an authorization back, or the reason it didn't.
+
+- without an identity or proofs, nothing is authenticated,
+- a wrong proof is refused; a right one gives an authorization for the identity,
+- a multi-factor scheme takes all its proofs at once; with fewer, the exchange it would need isn't modelled yet,
+- a domain account is verified by the domain's authority.
+
+Skipped until contexts exist, so that the behaviour isn't forgotten: the exchange of a multi-factor scheme, one factor
+after another, and authentication as a part of another request.
+"""
 import unittest
 
 from cyst.api.configuration import *
@@ -5,39 +17,38 @@ from cyst.api.environment.control import EnvironmentState
 from cyst.api.environment.environment import Environment
 from cyst.api.environment.message import Status, StatusOrigin, StatusValue, StatusDetail
 from cyst.api.host.service import Service
-from cyst.api.logic.access import AuthenticationProviderType, AuthenticationTokenType, AuthenticationTokenSecurity
-
-from cyst.api.logic.access import AuthenticationToken, Authorization, AuthenticationTarget
+from cyst.api.logic.access import Authorization
+from cyst.api.logic.identity import ScopeType
 from cyst.api.utils.duration import secs
 from cyst_services.scripted_actor.main import ScriptedActorControl
 
-from cyst.platform.logic.access import AuthenticationTokenImpl
-
-# TODO: These tests should be inside test_meta
 
 """Environment configuration"""
 local_password_auth = AuthenticationProviderConfig(
     provider_type=AuthenticationProviderType.LOCAL,
-    token_type=AuthenticationTokenType.PASSWORD,
-    token_security=AuthenticationTokenSecurity.SEALED,
+    credential_type=CredentialType.PASSWORD,
+    credential_security=CredentialSecurity.SEALED,
     timeout=secs(30)
 )
 
-remote_email_auth = AuthenticationProviderConfig(
+local_otp_auth = AuthenticationProviderConfig(
+    provider_type=AuthenticationProviderType.LOCAL,
+    credential_type=CredentialType.PASSWORD,
+    credential_security=CredentialSecurity.SEALED,
+    timeout=secs(30)
+)
+
+kdc_auth = AuthenticationProviderConfig(
     provider_type=AuthenticationProviderType.REMOTE,
-    token_type=AuthenticationTokenType.PASSWORD,
-    token_security=AuthenticationTokenSecurity.SEALED,
+    credential_type=CredentialType.PASSWORD,
+    credential_security=CredentialSecurity.SEALED,
     ip=IPAddress("192.168.0.2"),
     timeout=secs(60)
 )
 
-proxy_sso = AuthenticationProviderConfig(
-    provider_type=AuthenticationProviderType.PROXY,
-    token_type=AuthenticationTokenType.PASSWORD,
-    token_security=AuthenticationTokenSecurity.SEALED,
-    ip=IPAddress("192.168.0.3"),
-    timeout=secs(30)
-)
+corp = ScopeConfig(type=ScopeType.DOMAIN, name="CORP", authorities=[kdc_auth],
+                   identities=[IdentityConfig("alice",
+                                              credentials=[CredentialConfig([kdc_auth], content="Winter2017")])])
 
 ssh_service = PassiveServiceConfig(
     name="ssh",
@@ -46,26 +57,8 @@ ssh_service = PassiveServiceConfig(
     local=False,
     access_level=AccessLevel.LIMITED,
     authentication_providers=[local_password_auth(ref="ssh_service_local_auth_ref", id="ssh_service_local_auth_id")],
-    access_schemes=[AccessSchemeConfig(
-        authentication_providers=["ssh_service_local_auth_ref"],
-        authorization_domain=AuthorizationDomainConfig(
-            type=AuthorizationDomainType.LOCAL,
-            authorizations=[
-                AuthorizationConfig("user1", AccessLevel.LIMITED),
-                AuthorizationConfig("user2", AccessLevel.LIMITED),
-                AuthorizationConfig("root", AccessLevel.ELEVATED)
-            ]
-        )
-    )]
-)
-
-email_srv = PassiveServiceConfig(
-    name="email_srv",
-    owner="email",
-    version="3.3.3",
-    local=False,
-    access_level=AccessLevel.LIMITED,
-    authentication_providers=[remote_email_auth]
+    access_schemes=[AccessSchemeConfig(authentication_providers=["ssh_service_local_auth_ref"]),
+                    AccessSchemeConfig(authentication_providers=[kdc_auth])]
 )
 
 my_custom_service = PassiveServiceConfig(
@@ -74,72 +67,36 @@ my_custom_service = PassiveServiceConfig(
     version="1.0.0",
     local=True,
     access_level=AccessLevel.LIMITED,
-    authentication_providers=[local_password_auth("my_custom_service_auth_ref", id="my_custom_service_auth_id")],
-    access_schemes=[
-        AccessSchemeConfig(
-            authentication_providers=["my_custom_service_auth_ref", remote_email_auth.ref],
-            authorization_domain=AuthorizationDomainConfig(
-                type=AuthorizationDomainType.LOCAL,
-                authorizations=[
-                    AuthorizationConfig("user1", AccessLevel.LIMITED),
-                    AuthorizationConfig("user2", AccessLevel.LIMITED),
-                    AuthorizationConfig("root", AccessLevel.ELEVATED)
-                ]
-            )
-        )
-    ]
+    authentication_providers=[local_password_auth("my_custom_service_auth_ref", id="my_custom_service_auth_id"),
+                              local_otp_auth("my_custom_service_otp_ref", id="my_custom_service_otp_id")],
+    access_schemes=[AccessSchemeConfig(authentication_providers=["my_custom_service_auth_ref",
+                                                                 "my_custom_service_otp_ref"])]
 )
 
-my_sso_domain = AuthorizationDomainConfig(
-    type=AuthorizationDomainType.FEDERATED,
-    authorizations=[
-        FederatedAuthorizationConfig(
-            "user1", AccessLevel.LIMITED, ["node1", "node2"], ["lighttpd"]
-        )
-    ],
-    name="my_sso_domain"
-)
-
-sso_service = PassiveServiceConfig(
-    name="sso_service",
-    owner="sso",
-    version="1.2.3",
+kdc_service = PassiveServiceConfig(
+    name="kdc",
+    owner="kdc",
+    version="3.3.3",
     local=False,
     access_level=AccessLevel.LIMITED,
-    authentication_providers=[proxy_sso]
+    authentication_providers=[kdc_auth]
 )
 
-web_server = PassiveServiceConfig(
-    name="lighttpd",
-    owner="lighttpd",
-    version="8.1.4",
-    local=False,
-    access_level=AccessLevel.LIMITED,
-    authentication_providers=[],
-    access_schemes=[
-        AccessSchemeConfig(
-            authentication_providers=[proxy_sso.ref],
-            authorization_domain=my_sso_domain
-        )
-    ]
-)
-
-email_server = NodeConfig(name="email_server_node", active_services=[], passive_services=[email_srv], shell="bash",
-                          traffic_processors=[],
-                          interfaces=[InterfaceConfig(IPAddress("192.168.0.2"), IPNetwork("192.168.0.1/24"))])
-sso_server = NodeConfig(name="sso_server_node", active_services=[], passive_services=[sso_service], shell="bash",
-                        traffic_processors=[],
-                        interfaces=[InterfaceConfig(IPAddress("192.168.0.3"), IPNetwork("192.168.0.1/24"))])
-target = NodeConfig(name="target_node", active_services=[], passive_services=[ssh_service, my_custom_service, web_server],
-                    traffic_processors=[],
+dc = NodeConfig(name="dc_node", active_services=[], passive_services=[kdc_service], shell="bash",
+                traffic_processors=[],
+                interfaces=[InterfaceConfig(IPAddress("192.168.0.2"), IPNetwork("192.168.0.1/24"))])
+target = NodeConfig(name="target_node", active_services=[], passive_services=[ssh_service, my_custom_service],
+                    traffic_processors=[], trusts=[corp],
+                    identities=[IdentityConfig("user1", credentials=[
+                        CredentialConfig(["ssh_service_local_auth_ref", "my_custom_service_auth_ref"], content="pw1"),
+                        CredentialConfig(["my_custom_service_otp_ref"], content="123456")])],
                     shell="bash", interfaces=[InterfaceConfig(IPAddress("192.168.0.4"), IPNetwork("192.168.0.1/24"))])
 
 router1 = RouterConfig(
     interfaces=[
         InterfaceConfig(IPAddress("192.168.0.1"), IPNetwork("192.168.0.1/24"), index=0),
         InterfaceConfig(IPAddress("192.168.0.1"), IPNetwork("192.168.0.1/24"), index=1),
-        InterfaceConfig(IPAddress("192.168.0.1"), IPNetwork("192.168.0.1/24"), index=2),
-        InterfaceConfig(IPAddress("192.168.0.1"), IPNetwork("192.168.0.1/24"), index=3)
+        InterfaceConfig(IPAddress("192.168.0.1"), IPNetwork("192.168.0.1/24"), index=2)
     ],
     traffic_processors=[
         FirewallConfig(
@@ -177,8 +134,7 @@ attacker1 = NodeConfig(
 connections = [
     ConnectionConfig(attacker1, 0, router1, 0),
     ConnectionConfig(target, 0, router1, 1),
-    ConnectionConfig(sso_server, 0, router1, 2),
-    ConnectionConfig(email_server, 0, router1, 3)
+    ConnectionConfig(dc, 0, router1, 2)
 ]
 
 
@@ -186,32 +142,14 @@ class TestMetaAuth(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-
-        #  create environment from config
-        cls._env = Environment.create().configure(email_server, sso_server, target, router1, attacker1, *connections)
-
-        # The tokens the access schemes created for user1. The custom service has two factors, this is the first.
-        cls._ssh_token = cls._env.configuration.general.get_object_by_id("ssh_service_local_auth_id.user1",
-                                                                         AuthenticationToken)
-        cls._custom_token = cls._env.configuration.general.get_object_by_id("my_custom_service_auth_id.user1",
-                                                                            AuthenticationToken)
-
-        # init the environment
+        cls._env = Environment.create().configure(corp, dc, target, router1, attacker1, *connections)
         cls._env.control.init()
 
         cls._actions = {}
-
-        _action_list = cls._env.resources.action_store.get_prefixed("meta")
-        for action in _action_list:
+        for action in cls._env.resources.action_store.get_prefixed("meta"):
             cls._actions[action.id] = action
 
-        _action_list = cls._env.resources.action_store.get_prefixed("cyst")
-        for action in _action_list:
-            cls._actions[action.id] = action
-
-        # create attacker
         attacker_service = cls._env.configuration.general.get_object_by_id("attacker_node.scripted_attacker", Service)
-        assert attacker_service is not None
         cls._attacker: ScriptedActorControl = cls._env.configuration.service.get_service_interface(
             attacker_service.active_service, ScriptedActorControl)
 
@@ -222,243 +160,91 @@ class TestMetaAuth(unittest.TestCase):
         cls._env.control.cleanup(force=True)
         cls._env.control.commit()
 
-    def test_000_no_token_provided(self):
-
+    def authenticate(self, service: str, identity=None, proofs=None):
         action = self._actions["meta:authenticate"].copy()
+        if identity is not None:
+            action.parameters["identity"].value = identity
+        if proofs is not None:
+            action.parameters["proofs"].value = proofs
 
-        self.assertIsNotNone(action, "Authentication action unavailable")
-
-        self._attacker.execute_action(
-            "192.168.0.2",
-            "email_srv",
-            action,
-            auth=None
-        )
-
+        self._attacker.execute_action("192.168.0.4", service, action)
         result, state, _ = self._env.control.run()
-        message = self._attacker.get_last_response()
-
         self.assertEqual((True, EnvironmentState.PAUSED), (result, state), "Task run failed.")
-        self.assertEqual(message.status, Status(StatusOrigin.SERVICE,
-                                                StatusValue.FAILURE,
-                                                StatusDetail.AUTHENTICATION_NOT_PROVIDED),
-                         "Bad state")
-        self.assertEqual(message.content, "No auth token provided", "Bad error message")
+        return self._attacker.get_last_response()
 
-    def test_001_bad_service(self):
+    def test_000_nothing_provided(self):
+        message = self.authenticate("ssh")
 
-        action = self._actions["meta:authenticate"].copy()
+        self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
+                                                StatusDetail.AUTHENTICATION_NOT_PROVIDED))
+        self.assertEqual(message.content, "No identity or proofs provided")
 
-        self.assertIsNotNone(action, "Authentication action unavailable")
+    def test_001_wrong_proof(self):
+        message = self.authenticate("ssh", "user1", ["wrong"])
 
-        self._attacker.execute_action(
-            "192.168.0.2",
-            "ssh",
-            action
-        )
+        self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
+                                                StatusDetail.AUTHENTICATION_NOT_APPLICABLE))
+        self.assertEqual(message.content, "Authentication failed")
 
-        result, state, _ = self._env.control.run()
-        message = self._attacker.get_last_response()
+    def test_002_good_proof_gets_an_authorization(self):
+        message = self.authenticate("ssh", "user1", ["pw1"])
 
-        self.assertEqual((True, EnvironmentState.PAUSED), (result, state), "Task run failed.")
+        self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
+        self.assertIsInstance(message.auth, Authorization)
+        self.assertEqual(message.auth.identity.name, "user1")
+        self.assertEqual(message.content, "Authorized")
 
-        # Seemingly the node-service combination ischecked before the process
-        # self.assertEqual(message.status, Status(StatusOrigin.SERVICE,
-        #                                       StatusValue.FAILURE,
-        #                                      StatusDetail.AUTHENTICATION_NOT_PROVIDED),
-        #              "Authenticated when shouldnt")
-        #self.assertEqual(message.content, "Service does not exist on this node", "Bad error message")
+    def test_003_all_factors_at_once(self):
+        message = self.authenticate("my_custom_service", "user1", ["pw1", "123456"])
 
-    def test_002_wrong_token(self):
+        self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
+        self.assertIsInstance(message.auth, Authorization)
 
-        action = self._actions["meta:authenticate"].copy()
+    def test_004_fewer_proofs_than_factors(self):
+        message = self.authenticate("my_custom_service", "user1", ["pw1"])
 
-        self.assertIsNotNone(action, "Authentication action unavailable")
-        action.parameters["auth_token"].value = AuthenticationTokenImpl(
-                                                         AuthenticationTokenType.PASSWORD,
-                                                         AuthenticationTokenSecurity.OPEN,
-                                                         identity="user1",
-                                                         is_local=True,
-                                                         id="wrong_token"
-                                                     )
+        self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.ERROR))
 
-        self._attacker.execute_action(
-            "192.168.0.4",
-            "ssh",
-            action,
-        )
+    def test_005_domain_account(self):
+        message = self.authenticate("ssh", "alice", ["Winter2017"])
 
-        result, state, _ = self._env.control.run()
-        message = self._attacker.get_last_response()
+        self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
+        self.assertEqual(message.auth.identity.scope.name, "CORP")
 
-        self.assertEqual((True, EnvironmentState.PAUSED), (result, state), "Task run failed.")
+    @unittest.skip("Needs contexts: the exchange of a multi-factor scheme keeps a pending context between factors.")
+    def test_006_multi_factor_exchange(self):
+        """
+        Proofs given one factor after another. The first proof creates a pending context, bound to where the attempt
+        happens, which lasts until the provider's timeout; the response is a challenge for the next factor:
+        SERVICE|FAILURE|AUTHENTICATION_NEXT, naming what kind of proof is needed next and where (the next factor's
+        authentication target). The next proof continues the pending context; after the last factor, the context is
+        usable. A proof for a later factor alone, without the earlier ones, gives nothing (it used to give the
+        authorization directly). An attempt not continued within the timeout is discarded.
 
-        self.assertEqual(message.status, Status(StatusOrigin.SERVICE,
-                                                StatusValue.FAILURE,
-                                                StatusDetail.AUTHENTICATION_NOT_APPLICABLE),
-                         "Bad state")
-        self.assertEqual(message.content, "Token invalid for this service", "Bad error message")
+        The test it replaces asserted, after the first factor of my_custom_service:
 
-    def test_003_good_token_get_auth(self):
+            self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
+                                                    StatusDetail.AUTHENTICATION_NEXT))
+            self.assertIsInstance(message.auth, AuthenticationTarget)
+            self.assertEqual(message.auth.address, <the address of the next factor>)
+            self.assertEqual(message.content, "Continue with next factor")
+        """
 
-        action = self._actions["meta:authenticate"].copy()
-        self.assertIsNotNone(action, "Authentication action unavailable")
-        action.parameters["auth_token"].value = self._ssh_token
+    @unittest.skip("Needs contexts: authentication as a part of another request establishes a context first.")
+    def test_007_authentication_within_a_request(self):
+        """
+        A request carrying proofs, e.g., cyst:network:create_session to ssh with the identity and a password, is
+        authenticated first (establish), and the action then runs under the established context; the response carries
+        what the authentication gave (a session, or an issued artifact). Wrong proofs refuse the request with
+        SERVICE|FAILURE|AUTHENTICATION_NOT_APPLICABLE; a multi-factor scheme with proofs missing answers with the
+        challenge of test_006.
+
+        The tests it replaces (skipped already, as cyst:network:create_session checked no authentication) asserted:
+        a wrong token refused with AUTHENTICATION_NOT_APPLICABLE, "Token invalid for this service"; a good token swapped
+        for an Authorization in the response; a first-factor token answered with AUTHENTICATION_NEXT and the next
+        target; a non-local token refused, "Auto-authentication does not work with non-local tokens".
+        """
 
 
-        self._attacker.execute_action(
-            "192.168.0.4",
-            "ssh",
-            action,
-        )
-
-        result, state, _ = self._env.control.run()
-        message = self._attacker.get_last_response()
-
-        self.assertEqual((True, EnvironmentState.PAUSED), (result, state), "Task run failed.")
-
-        self.assertEqual(message.status, Status(StatusOrigin.SERVICE,
-                                                StatusValue.SUCCESS),
-                         "Bad state")
-        self.assertIsInstance(message.auth, Authorization, "Bad object type")
-        self.assertEqual(message.auth.identity, self._ssh_token.identity, "Bad identity")
-        self.assertEqual(message.content, "Authorized", "Bad error message")
-
-    def test_004_good_token_get_next_target(self):
-
-        action = self._actions["meta:authenticate"].copy()
-        self.assertIsNotNone(action, "Authentication action unavailable")
-        action.parameters["auth_token"].value = self._custom_token
-
-        self._attacker.execute_action(
-            "192.168.0.4",
-            "my_custom_service",
-            action,
-        )
-
-        result, state, _ = self._env.control.run()
-        message = self._attacker.get_last_response()
-
-        self.assertEqual((True, EnvironmentState.PAUSED), (result, state), "Task run failed.")
-
-        self.assertEqual(message.status, Status(StatusOrigin.SERVICE,
-                                                StatusValue.FAILURE,
-                                                StatusDetail.AUTHENTICATION_NEXT),
-                         "Bad state")
-        self.assertIsInstance(message.auth, AuthenticationTarget, "Bad object type")
-        self.assertEqual(message.auth.address, remote_email_auth.ip, "Bad target address")
-        self.assertEqual(message.content, "Continue with next factor", "Bad error message")
-
-    @unittest.skip("This test relies on authentication validation from cyst:network:create_session, however, currently "
-                   "this action creates session no matter what. It will need to be rewritten.")
-    def test_005_auto_authentication_bad_token(self):
-
-        action = self._actions["cyst:network:create_session"].copy()
-        self.assertIsNotNone(action, "Action unavailable")
-
-        self._attacker.execute_action(
-            "192.168.0.4",
-            "ssh",
-            action,
-            auth = AuthenticationTokenImpl(
-                AuthenticationTokenType.PASSWORD,
-                AuthenticationTokenSecurity.OPEN,
-                identity="user1",
-                is_local=True,
-                id="bad_local_token"
-            )
-
-        )
-
-        result, state, _ = self._env.control.run()
-        message = self._attacker.get_last_response()
-
-        self.assertEqual((True, EnvironmentState.PAUSED), (result, state), "Task run failed.")
-
-        self.assertEqual(message.status, Status(StatusOrigin.SERVICE,
-                                                StatusValue.FAILURE,
-                                                StatusDetail.AUTHENTICATION_NOT_APPLICABLE),
-                         "Bad state")
-        self.assertEqual(message.content, "Token invalid for this service", "Bad error message")
-
-    @unittest.skip("This test relies on authentication validation from cyst:network:create_session, however, currently "
-                   "this action creates session no matter what. It will need to be rewritten.")
-    def test_006_auto_authentication_good_token(self):
-
-        action = self._actions["cyst:network:create_session"].copy()
-        self.assertIsNotNone(action, "Action unavailable")
-
-        self._attacker.execute_action(
-            "192.168.0.4",
-            "ssh",
-            action,
-            auth=self._ssh_token
-        )
-
-        result, state, _ = self._env.control.run()
-        message = self._attacker.get_last_response()
-
-        self.assertEqual((True, EnvironmentState.PAUSED), (result, state), "Task run failed.")
-        self.assertIsInstance(message.auth, Authorization, "AuthenticationToken was not swapped for authorization")
-        # There was a check for wrong authorization because of local authorization domain being used for remote
-        # authorization. But because the cyst:network:create_session creates it no matter what, this check was removed
-        # as it is not really related to the auto authentication anyway.
-
-    @unittest.skip("This test relies on authentication validation from cyst:network:create_session, however, currently "
-                   "this action creates session no matter what. It will need to be rewritten.")
-    def test_007_auto_good_token_more_factors_remaining(self):
-
-        action = self._actions["cyst:network:create_session"].copy()
-        self.assertIsNotNone(action, "Action unavailable")
-
-        self._attacker.execute_action(
-            "192.168.0.4",
-            "my_custom_service",
-            action,
-            auth=self._custom_token
-        )
-
-        result, state, _ = self._env.control.run()
-        message = self._attacker.get_last_response()
-
-        self.assertEqual((True, EnvironmentState.PAUSED), (result, state), "Task run failed.")
-
-        self.assertEqual(message.status, Status(StatusOrigin.SERVICE,
-                                                StatusValue.FAILURE,
-                                                StatusDetail.AUTHENTICATION_NEXT),
-                         "Bad state")
-        self.assertIsInstance(message.auth, AuthenticationTarget, "Bad object type")
-        self.assertEqual(message.auth.address, remote_email_auth.ip, "Bad target address")
-        self.assertEqual(message.content, "Continue with next factor", "Bad error message")
-
-    @unittest.skip("This test relies on authentication validation from cyst:network:create_session, however, currently "
-                   "this action creates session no matter what. It will need to be rewritten.")
-    def test_008_auto_authentication_non_local_token(self):
-
-        action = self._actions["cyst:network:create_session"].copy()
-        self.assertIsNotNone(action, "Action unavailable")
-
-        self._attacker.execute_action(
-            "192.168.0.4",
-            "ssh",
-            action,
-            auth=AuthenticationTokenImpl(
-                AuthenticationTokenType.PASSWORD,
-                AuthenticationTokenSecurity.OPEN,
-                identity="user1",
-                is_local=False,
-                id="bad_remote_token"
-            )
-
-        )
-
-        result, state, _ = self._env.control.run()
-        message = self._attacker.get_last_response()
-
-        self.assertEqual((True, EnvironmentState.PAUSED), (result, state), "Task run failed.")
-
-        self.assertEqual(message.status, Status(StatusOrigin.SERVICE,
-                                                StatusValue.FAILURE,
-                                                StatusDetail.AUTHENTICATION_NOT_APPLICABLE),
-                         "Bad state")
-        self.assertEqual(message.content, "Auto-authentication does not work with non-local tokens", "Bad error message")
+if __name__ == '__main__':
+    unittest.main()

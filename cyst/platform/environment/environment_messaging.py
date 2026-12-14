@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Optional, Any, Union, Dict
 
 from cyst.api.environment.message import Request, Response, Status, Message, ComponentState, Signal
 from cyst.api.environment.messaging import EnvironmentMessaging
-from cyst.api.logic.access import Authorization, AuthenticationTarget, AuthenticationToken
+from cyst.api.logic.access import Authorization, AuthenticationTarget
 from cyst.api.logic.action import Action
 from cyst.api.network.session import Session, SessionKind
 from cyst.api.utils.duration import Duration, secs
@@ -26,7 +26,7 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
 
     def create_request(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Optional[Action] = None,
                        session: Optional[Session] = None,
-                       auth: Optional[Union[Authorization, AuthenticationToken]] = None,
+                       auth: Optional[Authorization] = None,
                        original_request: Optional[Request] = None) -> Request:
         metadata = self._platform._platform_interface.create_metadata(original_request, MessageType.REQUEST)
         return RequestImpl(dst_ip, dst_service, action, session, auth, original_request, metadata=metadata)

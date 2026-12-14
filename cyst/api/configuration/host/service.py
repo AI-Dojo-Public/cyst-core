@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration.host.deployment import DeploymentHookConfiguration
-from cyst.api.configuration.logic.access import AuthorizationConfig, AccessSchemeConfig, AuthenticationProviderConfig, AuthenticationTokenConfig
+from cyst.api.configuration.logic.access import AccessSchemeConfig, AuthenticationProviderConfig
 from cyst.api.configuration.logic.data import DataConfig, MountConfig
 from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig
 
@@ -88,7 +88,8 @@ class ActiveServiceConfig(ConfigItem):
     ref: str = field(default_factory=lambda: str(uuid4()))
 
 
-@versionchanged(version="0.7.0", reason="Added identities, groups, and foreign_owner.")
+@versionchanged(version="0.7.0", reason="Added identities, groups, and foreign_owner. Removed public and private "
+                                        "authorizations: stored credentials are data.")
 @dataclass
 class PassiveServiceConfig(ConfigItem):
     """ A configuration for a Passive service.
@@ -132,8 +133,8 @@ class PassiveServiceConfig(ConfigItem):
 
             local_password_auth = AuthenticationProviderConfig(
                 provider_type=AuthenticationProviderType.LOCAL,
-                token_type=AuthenticationTokenType.PASSWORD,
-                token_security=AuthenticationTokenSecurity.SEALED,
+                credential_type=CredentialType.PASSWORD,
+                credential_security=CredentialSecurity.SEALED,
                 timeout=secs(30)
             )
 
@@ -147,24 +148,15 @@ class PassiveServiceConfig(ConfigItem):
 
     :param access_schemes: A set of schemes for accessing the service.
 
-        An access scheme consists of authentication providers and authorization domains. For the complete logic behind
-        authentication and authorization, see developer documentation.
+        An access scheme is a sequence of authentication providers, its factors. Who can authenticate through it is
+        given by the credentials of identities, registered with the providers (see
+        :class:`cyst.api.configuration.logic.access.CredentialConfig`).
 
         Example:
 
         .. code-block:: python
 
-            access_schemes=[AccessSchemeConfig(
-                authentication_providers=["openssh_local_pwd_auth"],
-                authorization_domain=AuthorizationDomainConfig(
-                    type=AuthorizationDomainType.LOCAL,
-                    authorizations=[
-                        AuthorizationConfig("user1", AccessLevel.LIMITED, id="ssh_auth_1"),
-                        AuthorizationConfig("user2", AccessLevel.LIMITED, id="ssh_auth_2"),
-                        AuthorizationConfig("root", AccessLevel.ELEVATED)
-                    ]
-                )
-            )]
+            access_schemes=[AccessSchemeConfig(authentication_providers=["openssh_local_pwd_auth"])]
 
     :type access_schemes: List[AccessSchemeConfig]
 
@@ -173,18 +165,6 @@ class PassiveServiceConfig(ConfigItem):
 
     :param private_data: A set of data, that can be extracted from the service with authorization.
     :type private_data: List[Union[DataConfig, str]]
-
-    :param public_authorizations: A set of authentications/authorizations that can be extracted from the service without authorization.
-
-        This function is DEPRECATED, because it does not conform to new authentication/authorization framework, but it
-        is currently left here, because some tests still depend on it.
-    :type public_authorizations: List[Union[AuthorizationConfig, str]]
-
-    :param public_authorizations: A set of authentications/authorizations that can be extracted from the service with authorization.
-
-        This function is DEPRECATED, because it does not conform to new authentication/authorization framework, but it
-        is currently left here, because some tests still depend on it.
-    :type public_authorizations: List[Union[AuthorizationConfig, str]]
 
     :param parameters: A set of parameters for the service.
 
@@ -230,8 +210,6 @@ class PassiveServiceConfig(ConfigItem):
     access_schemes: List[AccessSchemeConfig] = field(default_factory=lambda: [])
     public_data: List[Union[DataConfig, str]] = field(default_factory=lambda: [])
     private_data: List[Union[DataConfig, str]] = field(default_factory=lambda: [])
-    public_authorizations: List[Union[AuthorizationConfig, AuthenticationTokenConfig, str]] = field(default_factory=lambda: [])
-    private_authorizations: List[Union[AuthorizationConfig, AuthenticationTokenConfig, str]] = field(default_factory=lambda: [])
     parameters: List[Tuple[ServiceParameter, Any]] = field(default_factory=lambda: [])
     properties: Dict[str, Any] = field(default_factory=dict)
     mounts: List[Union[MountConfig, str]] = field(default_factory=list)

@@ -5,7 +5,7 @@ from typing import Any, Optional, Union, Dict
 
 from cyst.api.environment.message import Message, Request, Response, Status, Signal, ComponentState
 from cyst.api.logic.action import Action
-from cyst.api.logic.access import Authorization, AuthenticationTarget, AuthenticationToken
+from cyst.api.logic.access import Authorization, AuthenticationTarget
 from cyst.api.network.session import Session, SessionKind
 from cyst.api.utils.duration import Duration, secs
 
@@ -35,9 +35,10 @@ class EnvironmentMessaging(ABC):
 
     @abstractmethod
     @versionchanged(version="0.6.0", reason="Added original request parameter to enable request copying")
+    @versionchanged(version="0.7.0", reason="The auth is only an authorization; authentication tokens are gone.")
     def create_request(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Optional[Action] = None,
                        session: Optional[Session] = None,
-                       auth: Optional[Union[Authorization, AuthenticationToken]] = None,
+                       auth: Optional[Authorization] = None,
                        original_request: Optional[Request] = None) -> Request:
         """
         Creates a message of type REQUEST. This function is a domain of active services.
@@ -57,11 +58,9 @@ class EnvironmentMessaging(ABC):
         :param session: An optional session to use for a routing of this message.
         :type session: Session
 
-        :param auth: Either authentication or authorization token to use for this message. If an authentication token
-            is provided and the type of action is _not_ meta:authenticate, then the system will internally attempt to
-            obtain an authorization by means of the meta:authenticate action and the proceed with the original action.
-            More in the description of the authentication/authorization framework.
-        :type auth: Union[Authorization, AuthenticationToken]
+        :param auth: An authorization to use for this message. Authentication is an action of its own,
+            meta:authenticate, whose proofs are its parameters.
+        :type auth: Optional[Authorization]
 
         :param original_request: If provided, values from the original request are used to fill blanks in the new
             request. This is seldom needed in agent's code and is more useful when creating behavioral models.

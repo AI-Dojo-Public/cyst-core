@@ -2,21 +2,21 @@ from __future__ import annotations
 
 import uuid
 
-from typing import TYPE_CHECKING, List, Optional, Union, Tuple
+from typing import TYPE_CHECKING, List, Optional
 
 from netaddr import IPAddress
 
 from cyst.api.environment.configuration import AccessConfiguration
-from cyst.api.host.service import Service, PassiveService
-from cyst.api.logic.access import AuthenticationToken, Authorization, AuthenticationTarget, AccessScheme, \
-    AuthenticationProvider, AccessLevel, AuthenticationTokenType, AuthenticationTokenSecurity, \
-    AuthenticationProviderType
+from cyst.api.host.service import Service
+from cyst.api.logic.access import Authorization, AccessScheme, AuthenticationProvider, AccessLevel, \
+    AuthenticationProviderType, Credential, CredentialSecurity, CredentialType
+from cyst.api.logic.identity import Identity, IdentityState, Scope
 from cyst.api.network.node import Node
 from cyst.api.utils.duration import Duration
 
-from cyst.platform.host.service import PassiveServiceImpl
-from cyst.platform.logic.access import AuthenticationTokenImpl, AuthenticationProviderImpl, AccessSchemeImpl, \
-    AuthorizationImpl, AuthenticationTargetImpl
+from cyst.platform.host.service import PassiveServiceImpl, ServiceImpl
+from cyst.platform.logic.access import AuthenticationProviderImpl, AccessSchemeImpl, AuthorizationImpl, CredentialImpl
+from cyst.platform.logic.identity import IdentityImpl, ScopeImpl, has
 from cyst.platform.network.node import NodeImpl
 
 if TYPE_CHECKING:
@@ -26,188 +26,159 @@ if TYPE_CHECKING:
 class AccessConfigurationImpl(AccessConfiguration):
     def __init__(self, platform: CYSTPlatform):
         self._platform = platform
+        self._credentials: List[CredentialImpl] = []
 
+    # ------------------------------------------------------------------------------------------------------------------
+    # Providers
     def create_authentication_provider(self, provider_type: AuthenticationProviderType,
-                                       token_type: AuthenticationTokenType, security: AuthenticationTokenSecurity,
-                                       ip: Optional[IPAddress], timeout: Duration, id: str = "") -> AuthenticationProvider:
-        return _create_authentication_provider(self._platform, provider_type, token_type, security, ip, timeout, id)
+                                       credential_type: CredentialType, security: CredentialSecurity,
+                                       ip: Optional[IPAddress], timeout: Duration, scope: Optional[Scope] = None,
+                                       id: str = "") -> AuthenticationProvider:
+        if provider_type != AuthenticationProviderType.LOCAL and scope is None:
+            raise ValueError(f"A {provider_type.name.lower()} authentication provider needs the scope it is the "
+                             f"authority of.")
+        id = id or str(uuid.uuid4())
+        provider = AuthenticationProviderImpl(provider_type, credential_type, security, ip, timeout, id,
+                                              ScopeImpl.cast_from(scope) if scope else None)
+        self._platform._general_configuration.add_object(id, provider)
+        return provider
 
-    def create_authentication_token(self, type: AuthenticationTokenType, security: AuthenticationTokenSecurity,
-                                    identity: str, is_local: bool, id: str = "") -> AuthenticationToken:
-        if not id:
-            id = str(uuid.uuid4())
-        # content setting is temporary until encrypted/hashed data is implemented
-        token = AuthenticationTokenImpl(type, security, identity, is_local, id)._set_content(uuid.uuid4())
-        self._platform._general_configuration.add_object(token.id, token)
-        return token
+    def provider_scope(self, provider: AuthenticationProvider) -> Optional[ScopeImpl]:
+        """The scope a provider verifies: a remote or proxy provider's own, or the scope of the service a local one is
+        provided by: the service's own, or its node's. None for a local provider not provided by a service on a node."""
+        provider = AuthenticationProviderImpl.cast_from(provider)
+        if provider.scope:
+            return provider.scope
+        if not provider.service_id:
+            return None
+        general = self._platform._general_configuration
+        service = ServiceImpl.cast_from(general.get_object_by_id(provider.service_id, Service))
+        identities = self._platform._identity_configuration
+        own = identities.scope_of(None, service)
+        if own:
+            return ScopeImpl.cast_from(own)
+        if not service.node_id:
+            return None
+        return identities.node_scope(general.get_object_by_id(service.node_id, Node))
 
-    def register_authentication_token(self, provider: AuthenticationProvider, token: AuthenticationToken) -> bool:
-        if isinstance(provider, AuthenticationProviderImpl):
-            provider.add_token(token)
-            return True
+    # ------------------------------------------------------------------------------------------------------------------
+    # Credentials
+    def create_credential(self, identity: Identity, type: CredentialType, security: CredentialSecurity,
+                          content: str = "") -> Credential:
+        credential = CredentialImpl(IdentityImpl.cast_from(identity), type, security, content or str(uuid.uuid4()))
+        self._credentials.append(credential)
+        return credential
 
-        return False
+    def register_credential(self, provider: AuthenticationProvider, credential: Credential) -> None:
+        provider = AuthenticationProviderImpl.cast_from(provider)
+        credential = CredentialImpl.cast_from(credential)
+        if credential.type != provider.credential_type:
+            raise ValueError(f"{credential!r} is of another kind than the provider '{provider.id}' accepts: "
+                             f"{provider.credential_type.name}.")
+        if self.provider_scope(provider) is not credential.identity.scope:
+            raise ValueError(f"{credential!r} can't be registered with the provider '{provider.id}': its identity "
+                             f"isn't of the scope the provider verifies.")
+        provider.register(credential)
 
-    def create_and_register_authentication_token(self, provider: AuthenticationProvider, identity: str) -> Optional[
-        AuthenticationToken]:
-        if isinstance(provider, AuthenticationProviderImpl):
-            token = self.create_authentication_token(provider.token_type, provider.security, identity,
-                                                     True if provider.type == AuthenticationProviderType.LOCAL else False)
-            self.register_authentication_token(provider, token)
-            return token
+    def unregister_credential(self, provider: AuthenticationProvider, credential: Credential) -> None:
+        AuthenticationProviderImpl.cast_from(provider).unregister(CredentialImpl.cast_from(credential))
 
-        return None
+    def credentials(self, identity: Identity) -> List[Credential]:
+        identity = IdentityImpl.cast_from(identity)
+        return [c for c in self._credentials if c.identity.same(identity)]
 
-    def create_authorization(self, identity: str, access_level: AccessLevel, id: str, nodes: Optional[List[str]] = None,
-                             services: Optional[List[str]] = None) -> Authorization:
-        return _create_authorization(self._platform, identity, access_level, id, nodes, services)
+    def credential_content(self, credential: Credential) -> str:
+        return CredentialImpl.cast_from(credential).content
 
+    def set_credential_content(self, credential: Credential, content: str) -> None:
+        CredentialImpl.cast_from(credential).set_content(content)
+
+    def disable_credential(self, provider: AuthenticationProvider, credential: Credential, time: float) -> None:
+        AuthenticationProviderImpl.cast_from(provider).disable(CredentialImpl.cast_from(credential), time)
+
+    def enable_credential(self, provider: AuthenticationProvider, credential: Credential) -> None:
+        AuthenticationProviderImpl.cast_from(provider).enable(CredentialImpl.cast_from(credential))
+
+    # ------------------------------------------------------------------------------------------------------------------
+    # Schemes and authentication
     def create_access_scheme(self, id: str = "") -> AccessScheme:
-        return _create_access_scheme(self._platform, id)
+        id = id or str(uuid.uuid4())
+        scheme = AccessSchemeImpl(id)
+        self._platform._general_configuration.add_object(scheme.id, scheme)
+        return scheme
 
     def add_provider_to_scheme(self, provider: AuthenticationProvider, scheme: AccessScheme) -> None:
-        if isinstance(scheme, AccessSchemeImpl):
-            scheme.add_provider(provider)
-        else:
-            raise RuntimeError("Attempted to provide a malformed object with AccessScheme interface")
+        AccessSchemeImpl.cast_from(scheme).add_provider(provider)
 
-    def add_authorization_to_scheme(self, auth: Authorization, scheme: AccessScheme) -> None:
-        if isinstance(scheme, AccessSchemeImpl):
-            scheme.add_authorization(auth)
-            scheme.add_identity(auth.identity)
-        else:
-            raise RuntimeError("Attempted to provide a malformed object with AccessScheme interface")
+    def authenticate(self, service: Service, node: Node, identity: str, proofs: List[str]) -> Optional[Authorization]:
+        if not isinstance(service, PassiveServiceImpl):
+            return None
+        schemes = [AccessSchemeImpl.cast_from(s) for s in service.access_schemes]
+        applicable = [s for s in schemes if len(s.factors) == len(proofs)]
+        if not applicable and any(len(s.factors) > len(proofs) for s in schemes):
+            raise ValueError(f"The service {service.id} has no access scheme with {len(proofs)} factor(s), only ones "
+                             f"with more, which need an authentication exchange that isn't modelled yet.")
 
-    def evaluate_token_for_service(self, service: Service, token: AuthenticationToken, node: Node,
-                                   fallback_ip: Optional[IPAddress]) -> Optional[
-        Union[Authorization, AuthenticationTarget]]:
-        # check if node has the service is in interpreter
-        if isinstance(service, PassiveServiceImpl):
-            for scheme in service.access_schemes:
-                result = _assess_token(self._platform, scheme, token)
-                if isinstance(result, Authorization):
-                    return _user_auth_create(self._platform, result, service, node)
-                if isinstance(result, AuthenticationTargetImpl):
-                    if result.address is None:
-                        result.address = fallback_ip
-                    return result
-
+        now = self._platform.clock.current_time()
+        for scheme in applicable:
+            authenticated = self._authenticated(scheme, identity, proofs, now)
+            if authenticated:
+                return self._authorization(authenticated, service, node)
         return None
 
-    def unregister_authentication_token(self, token_identity: str, provider: AuthenticationProvider) -> None:
-        AuthenticationProviderImpl.cast_from(provider).remove_token_by_identity(token_identity)
+    def _authenticated(self, scheme: AccessSchemeImpl, name: str, proofs: List[str],
+                       now: float) -> Optional[IdentityImpl]:
+        """The identity of the name that each factor of a scheme accepts its proof for, the same in all of them."""
+        authenticated = None
+        for (provider, _), proof in zip(scheme.factors, proofs):
+            scope = self.provider_scope(provider)
+            identity = scope.identities.by_name(name) if scope else None
+            if identity is None or identity.state != IdentityState.ENABLED:
+                return None
+            if authenticated is not None and identity is not authenticated:
+                return None
+            if not AuthenticationProviderImpl.cast_from(provider).accepts(identity, proof, now):
+                return None
+            authenticated = identity
+        return authenticated
 
-    def disable_authentication_token(self, provider: AuthenticationProvider, token: AuthenticationToken, time: int) -> None:
-        AuthenticationProviderImpl.cast_from(provider).disable_token(token, time)
+    def _authorization(self, identity: IdentityImpl, service: PassiveServiceImpl, node: Node) -> Authorization:
+        """An authorization at a service, with the access level of the identity's privileges in the node's scope."""
+        identities = self._platform._identity_configuration
+        privileges = identities.privileges(identity, identities.node_scope(node))
+        if has(privileges, AccessLevel.ELEVATED):
+            level = AccessLevel.ELEVATED
+        elif has(privileges, AccessLevel.LIMITED):
+            level = AccessLevel.LIMITED
+        else:
+            level = AccessLevel.NONE
+        authorization = AuthorizationImpl(identity=identity, nodes=[NodeImpl.cast_from(node).id],
+                                          services=[service.name], access_level=level, id=str(uuid.uuid4()))
+        service.add_active_authorization(authorization)
+        return authorization
 
-    def enable_authentication_token(self, provider: AuthenticationProvider, token: AuthenticationToken) -> None:
-        AuthenticationProviderImpl.cast_from(provider).enable_token(token)
+    def create_service_access(self, service: Service, identity: Identity,
+                              contents: Optional[List[str]] = None) -> List[Credential]:
+        schemes = service.passive_service.access_schemes if service.passive_service else []
+        if not schemes:
+            raise ValueError(f"The service {ServiceImpl.cast_from(service).id} has no access scheme.")
+        factors = AccessSchemeImpl.cast_from(schemes[0]).factors
+        contents = contents or [""] * len(factors)
+        if len(contents) != len(factors):
+            raise ValueError(f"There are {len(contents)} contents for {len(factors)} factor(s).")
 
-    def remove_authorization_from_scheme(self, auth: Authorization, scheme: AccessScheme) -> None:
-        AccessSchemeImpl.cast_from(scheme).remove_authorization(auth)
+        credentials = []
+        for (provider, _), content in zip(factors, contents):
+            provider = AuthenticationProviderImpl.cast_from(provider)
+            credential = self.create_credential(identity, provider.credential_type, provider.security, content)
+            self.register_credential(provider, credential)
+            credentials.append(credential)
+        return credentials
 
-    def modify_existing_access(self, service: Service, identity: str, access_level: AccessLevel) -> bool:
-        if isinstance(service, PassiveService):
-            ok, _ = self._access_service(service, identity, access_level, allow_modify=True)
-            return ok
-        return False
-
-    def create_service_access(self, service: Service, identity: str, access_level: AccessLevel,
-                              tokens: List[AuthenticationToken] = None) -> Optional[List[AuthenticationToken]]:
-        if isinstance(service, PassiveService):
-            ok, tokens = self._access_service(service, identity, access_level, tokens)
-            if ok:
-                # Tokens created by the providers of the access scheme are registered like all others. Supplied ones
-                # are registered already, which this does not change.
-                for token in tokens:
-                    self._platform._general_configuration.add_object(token.id, token)
-                return tokens
-        return None
-
-    @staticmethod
-    def _access_service(service: PassiveService, identity: str, access_level: AccessLevel,
-                        tokens: List[AuthenticationToken] = None, allow_modify: bool = False) -> Tuple[bool, List[AuthenticationToken]]:
-        for scheme in PassiveServiceImpl.cast_from(service)._access_schemes:
-            actual_scheme = AccessSchemeImpl.cast_from(scheme)
-            if not actual_scheme.is_local():
-                # TODO: handle non-local providers
-                continue
-
-            if allow_modify and identity in actual_scheme.identities:
-                actual_scheme.modify_access(identity, access_level)
-                return True, []
-
-            elif not allow_modify and identity not in actual_scheme.identities:
-                if tokens and not actual_scheme.match_tokens(tokens):
-                    continue
-                return True, actual_scheme.create_access(identity, access_level, tokens)
-
-        return False, []
-
-
-# ------------------------------------------------------------------------------------------------------------------
-# Access configuration
-def _create_authentication_provider(self: CYSTPlatform, provider_type: AuthenticationProviderType,
-                                   token_type: AuthenticationTokenType, security: AuthenticationTokenSecurity,
-                                   ip: Optional[IPAddress], timeout: Duration, id: str = "") -> AuthenticationProvider:
-    if not id:
-        id = str(uuid.uuid4())
-    a = AuthenticationProviderImpl(provider_type, token_type, security, ip, timeout, id)
-    self._general_configuration.add_object(a.id, a)
-    return a
-
-
-def _create_authorization(self: CYSTPlatform, identity: str, access_level: AccessLevel, id: str, nodes: Optional[List[str]] = None,
-                         services: Optional[List[str]] = None) -> Authorization:
-    if not id:
-        id = str(uuid.uuid4())
-
-    a = AuthorizationImpl(
-        identity=identity,
-        access_level=access_level,
-        id=id,
-        nodes=nodes,
-        services=services
-    )
-
-    self._general_configuration.add_object(id, a)
-    return a
-
-
-def _create_access_scheme(self: CYSTPlatform, id: str = "") -> AccessScheme:
-    if not id:
-        id = str(uuid.uuid4())
-    scheme = AccessSchemeImpl(id)
-    self._general_configuration.add_object(scheme.id, scheme)
-    return scheme
-
-
-def _assess_token(self: CYSTPlatform, scheme: AccessScheme, token: AuthenticationToken) \
-        -> Optional[Union[Authorization, AuthenticationTarget]]:
-
-    for i in range(0, len(scheme.factors)):
-        if scheme.factors[i][0].token_is_registered(token):
-            if i == len(scheme.factors) - 1:
-                return next(filter(lambda auth: auth.identity == token.identity, scheme.authorizations), None)
-            else:
-                return scheme.factors[i + 1][0].target
-    return None
-
-
-def _user_auth_create(self: CYSTPlatform, authorization: Authorization, service: Service, node: Node):
-    if isinstance(authorization, AuthorizationImpl):
-        if (authorization.nodes == ['*'] or NodeImpl.cast_from(node).id in authorization.nodes) and \
-                (authorization.services == ['*'] or service.name in authorization.services):
-
-            ret_auth = AuthorizationImpl(
-                identity=authorization.identity,
-                nodes=[NodeImpl.cast_from(node).id],
-                services=[service.name],
-                access_level=authorization.access_level,
-                id=str(uuid.uuid4())
-            )
-
-            if isinstance(service, PassiveServiceImpl):
-                service.add_active_authorization(ret_auth)  # TODO: check if this can go to public/private auths
-            return ret_auth
-    return None
+    def create_authorization(self, identity: Identity, access_level: AccessLevel, id: str,
+                             nodes: Optional[List[str]] = None, services: Optional[List[str]] = None) -> Authorization:
+        id = id or str(uuid.uuid4())
+        authorization = AuthorizationImpl(identity=identity, access_level=access_level, id=id, nodes=nodes,
+                                          services=services)
+        self._platform._general_configuration.add_object(id, authorization)
+        return authorization

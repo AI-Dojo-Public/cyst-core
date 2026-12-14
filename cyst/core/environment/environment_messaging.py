@@ -8,7 +8,7 @@ from cyst.api.environment.message import Request, Response, Status, Message, Mes
     StatusDetail, ComponentState, Signal
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.platform_interface import PlatformMetadata
-from cyst.api.logic.access import Authorization, AuthenticationTarget, AuthenticationToken
+from cyst.api.logic.access import Authorization, AuthenticationTarget
 from cyst.api.logic.action import Action, ActionType
 from cyst.api.host.service import Service
 from cyst.api.network.node import Node
@@ -32,7 +32,7 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
 
     def create_request(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Optional[Action] = None,
                        session: Optional[Session] = None,
-                       auth: Optional[Union[Authorization, AuthenticationToken]] = None,
+                       auth: Optional[Authorization] = None,
                        original_request: Optional[Request] = None) -> Request:
         request = self._env.platform.messaging.create_request(dst_ip, dst_service, action, session, auth,
                                                               original_request)
@@ -83,7 +83,7 @@ class ServiceMessaging(EnvironmentMessaging):
 
     def create_request(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Optional[Action] = None,
                        session: Optional[Session] = None,
-                       auth: Optional[Union[Authorization, AuthenticationToken]] = None,
+                       auth: Optional[Authorization] = None,
                        original_request: Optional[Request] = None) -> Request:
         return self._messaging.create_request(dst_ip, dst_service, action, session, auth, original_request)
 

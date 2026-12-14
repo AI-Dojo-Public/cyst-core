@@ -1,12 +1,12 @@
 import uuid
 
 from abc import ABC, abstractmethod
-from deprecated.sphinx import versionchanged
+from deprecated.sphinx import versionadded, versionchanged
 from enum import IntEnum
 from typing import Optional, List, Tuple
 from netaddr import IPAddress
 
-from cyst.api.logic.data import Data
+from cyst.api.logic.identity import Identity
 from cyst.api.utils.duration import Duration
 
 
@@ -25,14 +25,16 @@ class AccessLevel(IntEnum):
     ELEVATED = 2
 
 
-class AuthenticationTokenType(IntEnum):
-    """ A type of authentication token.
+@versionchanged(version="0.7.0", reason="Renamed from AuthenticationTokenType.")
+class CredentialType(IntEnum):
+    """ A kind of credential, i.e., of a proof of an identity.
 
     Possible values:
-        :NONE: A sentinel value indicating misconfigured authentication token.
-        :PASSWORD: A password-type auhentication token. Something that can be stored, shared, stolen, etc.
-        :BIOMETRIC: A token that is bound to a user and cannot be appropriated unless the user is made to comply.
-        :DEVICE: A physical token. Can be stolen by a human actor, but cannot be wholly manipulated by an agent.
+        :NONE: A sentinel value indicating a misconfigured credential.
+        :PASSWORD: Something known. It can be stored, shared, stolen, etc.
+        :BIOMETRIC: Something the user is. It can't be appropriated unless the user is made to comply.
+        :DEVICE: Something the user has, e.g., a hardware key. It can be stolen by a human actor, but can't be wholly
+            manipulated by an agent.
     """
     NONE = 0,
     PASSWORD = 1,
@@ -40,13 +42,15 @@ class AuthenticationTokenType(IntEnum):
     DEVICE = 3
 
 
-class AuthenticationTokenSecurity(IntEnum):
-    """ A security precautions on the authentication token.
+@versionchanged(version="0.7.0", reason="Renamed from AuthenticationTokenSecurity.")
+class CredentialSecurity(IntEnum):
+    """ How an authority stores a credential.
 
     Possible values:
-        :OPEN: There are no safeguards on the token. E.g, a plaintext password or any biometric.
-        :SEALED: The token is hashed or encrypted for storage. E.g., /etc/shadow
-        :HIDDEN: The token is never exposed. E.g., stored inside TPM.
+        :OPEN: As it is, e.g., a plaintext password.
+        :SEALED: Hashed or encrypted, e.g., /etc/shadow. The stored content stands for a hash, which has to be cracked
+            to the proof.
+        :HIDDEN: Never exposed, e.g., inside a TPM.
     """
     OPEN = 0,
     SEALED = 1,
@@ -66,79 +70,51 @@ class AuthenticationProviderType(IntEnum):
     REMOTE = 2
 
 
-class AuthenticationToken(ABC):
+@versionadded(version="0.7.0", reason="Replaces AuthenticationToken.")
+class Credential(ABC):
     """
-    Authentication token represents a unit of information that can be used in one phase of authentication exchange
-    to attempt to gain an authorization. It can be anything from PIN to biometrics.
+    A credential is what an authority keeps to verify a proof of an identity: a password, a key, a biometric template.
+    It is bound to an identity and registered with the authentication providers that accept it. A proof is accepted if
+    it equals the credential's content, a string standing for the actual bytes; equal strings mean equal content.
+
+    Credentials are the authorities' records, for behavioral models. Actors don't hold them: they present proofs, which
+    are strings, e.g., a password read from a file whose content equals the credential's. The content is therefore not
+    a part of this interface; it is obtained through
+    :class:`cyst.api.environment.configuration.AccessConfiguration`.
     """
 
     @property
     @abstractmethod
-    def type(self) -> AuthenticationTokenType:
+    def identity(self) -> Identity:
         """
-        Returns a type of the token
+        The identity the credential proves.
 
-        :rtype: AuthenticationTokenType
-        """
-
-    @property
-    @abstractmethod
-    def security(self) -> AuthenticationTokenSecurity:
-        """
-        Returns a security measures of the token.
-
-        :rtype: AuthenticationTokenSecurity
+        :return: The identity.
         """
 
     @property
     @abstractmethod
-    def identity(self) -> str:
+    def type(self) -> CredentialType:
         """
-        Returns or sets the identity of the token, i.e., who is associated with the token and which authorization would
-        be gained if authenticated successfully.
+        The kind of the credential.
 
-        :getter: Returns the identity.
-        :setter: Sets the identity. The token must enable setting the identity, otherwise False is returned.
-        :type: str
-
-        """
-
-    @identity.setter
-    def identity(self, value: str) -> bool:
-        """
-        Sets the identity of the token, i.e., who is associated with the token and which authorization would be
-        gained if authenticated successfully.
-
-        :param value: A new identity.
-        :type value: str
-
-        :return: Indication, whether the identity was correctly set.
-        :rtype: bool
-        """
-
-    @abstractmethod
-    def copy(self) -> Optional['AuthenticationToken']:
-        """
-        Creates a copy of the token.
-
-        :rtype: AuthenticationToken
+        :return: The kind.
         """
 
     @property
     @abstractmethod
-    def content(self) -> Optional[Data]:
+    def security(self) -> CredentialSecurity:
         """
-        Returns the data associated with the token. These data are mostly present with SEALED tokens, as they contained
-        hashed/encrypted values that can be cracked before the token can be used.
+        How the credential is stored.
 
-        :rtype: Optional[Data]
+        :return: The security.
         """
 
 
 class AuthenticationTarget(ABC):
     """
-    An authentication target represents on factor of an authentication scheme. It is a "pointer" to an existing
-    service, with information about which tokens are accepted.
+    An authentication target represents one factor of an authentication scheme. It is a "pointer" to an existing
+    service, with information about which credentials are accepted.
     """
 
     @property
@@ -159,13 +135,14 @@ class AuthenticationTarget(ABC):
         :rtype: str
         """
 
+    @versionchanged(version="0.7.0", reason="Renamed from tokens.")
     @property
     @abstractmethod
-    def tokens(self) -> List[AuthenticationTokenType]:
+    def credential_types(self) -> List[CredentialType]:
         """
-        A list of token types that the service is accepting.
+        The kinds of credentials the target accepts proofs of.
 
-        :rtype: List[AuthenticationTokenType]
+        :return: The kinds.
         """
 
 
@@ -176,14 +153,14 @@ class Authorization(ABC):
     This information must be inferred from other channels.
     """
 
+    @versionchanged(version="0.7.0", reason="The identity is an Identity, not its name.")
     @property
     @abstractmethod
-    def identity(self) -> Optional[str]:
+    def identity(self) -> Identity:
         """
-        The identity of the owner of this authorization.
-        TODO: That Optional[] is suspicious.
+        The identity the authorization is for.
 
-        :rtype: Optional[str]
+        :return: The identity.
         """
 
     @property
@@ -215,10 +192,15 @@ class Authorization(ABC):
         """
 
 
+@versionchanged(version="0.7.0", reason="Removed token_is_registered; credentials are managed by AccessConfiguration.")
 class AuthenticationProvider(ABC):
     """
     Authentication provider is a service that enables evaluation of authentication information. Depending on its type,
     it can authenticate only against itself (as a service), or can serve as an authenticator for other services.
+
+    A provider verifies the identities of one scope: a local provider those of the service it is provided by, or of
+    its node if the service keeps no users of its own; a remote or proxy provider those of the scope it is the
+    authority of, e.g., a domain.
     """
 
     @property
@@ -240,23 +222,15 @@ class AuthenticationProvider(ABC):
         :rtype: AuthenticationTarget
         """
 
-    @abstractmethod
-    def token_is_registered(self, token: AuthenticationToken) -> bool:
-        """
-        Checks whether the supplied authentication token is registered in this provider.
 
-        :param token: The token to check.
-        :type token: AuthenticationToken
-
-        :return: True if token is registered, false otherwise.
-        """
-
-
+@versionchanged(version="0.7.0", reason="Removed identities and authorizations: who can authenticate is given by the "
+                                        "credentials registered with the factors.")
 class AccessScheme(ABC):
     """
-    The access scheme represents the highest level of authentication/authorization framework. The scheme is a set of
-    authentication factors (i.e., authentication providers) with associated authorizations. A scheme is linked to a
-    service and describes the steps an outside actor must undertake to get access to its resources.
+    The access scheme represents the highest level of the authentication framework. The scheme is a sequence of
+    authentication factors (i.e., authentication providers). A scheme is linked to a service and describes the steps an
+    outside actor must undertake to get access to its resources. An identity can authenticate through the scheme if it
+    has a credential registered with each factor.
     """
 
     @property
@@ -267,23 +241,4 @@ class AccessScheme(ABC):
         time in simulated units that an actor has, before the authentication process is terminated.
 
         :rtype: List[Tuple[AuthenticationProvider, int]]:
-        """
-
-    @property
-    @abstractmethod
-    def identities(self) -> List[str]:
-        """
-        Returns a list of identities that are registered with the access scheme.
-
-        :rtype: List[str]
-        """
-
-    @property
-    @abstractmethod
-    def authorizations(self) -> List[Authorization]:
-        """
-        Returns a list of authorization templates that are associated with the scheme. These are not actual
-        authorizations. TODO: Are they? I am really not sure.
-
-        :rtype: List[Authorization]
         """

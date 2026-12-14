@@ -1,14 +1,13 @@
 from copy import deepcopy
+from uuid import uuid4
 from typing import List, Union, Optional, Dict, Any, Type
 
-from cyst.api.configuration import AuthenticationTokenConfig
 from cyst.api.environment.configuration import ObjectType
 from cyst.api.environment.platform import Platform
 from cyst.api.host.service import ActiveService, PassiveService, Service, ActiveServiceWrapper
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration.host.service import ActiveServiceConfig, PassiveServiceConfig
-from cyst.api.configuration.logic.access import AuthorizationConfig, AuthenticationProviderConfig, AccessSchemeConfig, \
-    AuthorizationDomainConfig, FederatedAuthorizationConfig
+from cyst.api.configuration.logic.access import AuthenticationProviderConfig, AccessSchemeConfig, CredentialConfig
 from cyst.api.configuration.logic.data import AccessConfig, DataConfig, VolumeConfig, MountConfig
 from cyst.api.configuration.logic.exploit import ExploitConfig
 from cyst.api.configuration.logic.identity import IdentityConfig, ScopeConfig, GroupConfig, EVERYONE
@@ -19,8 +18,7 @@ from cyst.api.configuration.network.router import RouterConfig
 from cyst.api.configuration.network.switch import SwitchConfig
 from cyst.api.configuration.network.node import NodeConfig
 from cyst.api.host.service import AccessLevel
-from cyst.api.logic.access import AuthenticationTokenSecurity, AuthenticationProviderType, AuthenticationProvider, \
-    Authorization, AccessScheme, AuthenticationToken
+from cyst.api.logic.access import AuthenticationProviderType, AuthenticationProvider, AccessScheme
 from cyst.api.logic.data import Data, Volume
 from cyst.api.logic.identity import Group, Identity, IdentityState, Scope, ScopeType
 from cyst.api.network.node import Node
@@ -30,8 +28,7 @@ from cyst.platform.network.elements import ConnectionImpl
 from cyst.platform.network.node import NodeImpl
 from cyst.platform.host.service import ServiceImpl, PassiveServiceImpl, ServiceState
 from cyst.platform.environment.configuration_data import create_data_from_config
-from cyst.platform.logic.access import AccessSchemeImpl, AuthenticationProviderImpl, AuthorizationImpl, \
-    AuthenticationTokenImpl
+from cyst.platform.logic.access import AccessSchemeImpl, AuthenticationProviderImpl, AuthorizationImpl
 from cyst.platform.logic.data import DataImpl, VolumeImpl
 from cyst.platform.logic.identity import ScopeImpl
 
@@ -41,7 +38,7 @@ from cyst.platform.logic.identity import ScopeImpl
 # ----------------------------------------------------------------------------------------------------------------------
 # Objects whose IDs are unique in a run. (Access control objects aren't yet: they are still created once per use.)
 _UNIQUE_ID_TYPES = (NodeImpl, ServiceImpl, PassiveServiceImpl, VolumeImpl, DataImpl, AccessSchemeImpl,
-                    AuthenticationProviderImpl, AuthorizationImpl, AuthenticationTokenImpl, ScopeImpl)
+                    AuthenticationProviderImpl, AuthorizationImpl, ScopeImpl)
 
 
 class Configurator:
@@ -60,7 +57,6 @@ class Configurator:
         self._passive_services: List[PassiveServiceConfig] = []
         self._firewalls: List[FirewallConfig] = []
         self._interfaces: List[Union[InterfaceConfig, PortConfig]] = []
-        self._authorizations: List[AuthorizationConfig] = []
         self._data: List[DataConfig] = []
         self._volumes: List[VolumeConfig] = []
         self._mounts: List[MountConfig] = []
@@ -68,7 +64,6 @@ class Configurator:
         self._volume_instances: Dict[Any, Volume] = {}
         self._exploits: List[ExploitConfig] = []
         self._authentication_providers: List[AuthenticationProviderConfig] = []
-        self._authentication_tokens: List[AuthenticationTokenConfig] = []
         self._scopes: List[ScopeConfig] = []
         self._identities: List[IdentityConfig] = []
         self._groups: List[GroupConfig] = []
@@ -77,14 +72,16 @@ class Configurator:
         # The identities and groups created from each configuration, by its ref: one for each scope it is configured in
         self._principal_instances: Dict[str, List[Union[Identity, Group]]] = {}
         self._access_schemes: List[AccessSchemeConfig] = []
-        self._authorization_domains: List[AuthorizationDomainConfig] = []
         # Access is created for each passive service: its schemes, their local providers and authorizations, by the
         # service's ID and the ref. Remote and proxy providers are shared, by the ref alone.
         self._access_instances: Dict[Any, Any] = {}
         # Every instance of a provider configuration, for the tokens configured on their own
         self._provider_instances: Dict[str, List[AuthenticationProvider]] = {}
-        # The content of the tokens generated for an identity from a provider configuration, the same on every service
-        self._token_contents: Dict[Any, Any] = {}
+        # The credentials configured for identities, registered once all providers exist, and the content of each
+        # credential configuration, the same wherever its identity is configured
+        self._credentials: List[CredentialConfig] = []
+        self._pending_credentials: List[Any] = []
+        self._credential_contents: Dict[str, str] = {}
 
     def get_object_by_id(self, id: str, object_type: Type[ObjectType]) -> ObjectType:
 
@@ -140,119 +137,76 @@ class Configurator:
 
     def _provider_of(self, provider_cfg: Union[str, AuthenticationProviderConfig],
                      service_id: str) -> AuthenticationProvider:
-        """The authentication provider of a service: its own, or the shared one if it is a remote or proxy one."""
+        """The authentication provider of a service: its own, or the shared one if it is a remote or proxy one, which
+        is created with the scope it is the authority of."""
         provider_cfg = self._config(provider_cfg)
-        shared = provider_cfg.provider_type in (AuthenticationProviderType.REMOTE, AuthenticationProviderType.PROXY)
-        key = provider_cfg.ref if shared else (service_id, provider_cfg.ref)
+        if self._shared(provider_cfg):
+            if provider_cfg.ref not in self._access_instances:
+                raise ConfigurationError(f"The {provider_cfg.provider_type.name.lower()} authentication provider "
+                                         f"'{provider_cfg.id or provider_cfg.name}' isn't the authority of any scope "
+                                         f"(ScopeConfig.authorities), so it verifies no identities.")
+            return self._access_instances[provider_cfg.ref]
+        key = (service_id, provider_cfg.ref)
         if key not in self._access_instances:
-            id = provider_cfg.id or (provider_cfg.name if shared else f"{service_id}.{provider_cfg.name}")
+            id = provider_cfg.id or f"{service_id}.{provider_cfg.name}"
+            self._access_instances[key] = self._new_provider(provider_cfg, id, None)
+        return self._access_instances[key]
+
+    @staticmethod
+    def _shared(provider_cfg: AuthenticationProviderConfig) -> bool:
+        return provider_cfg.provider_type in (AuthenticationProviderType.REMOTE, AuthenticationProviderType.PROXY)
+
+    def _new_provider(self, provider_cfg: AuthenticationProviderConfig, id: str,
+                      scope: Optional[Scope]) -> AuthenticationProvider:
+        try:
             provider = self._platform.configuration.access.create_authentication_provider(
-                provider_cfg.provider_type, provider_cfg.token_type, provider_cfg.token_security, provider_cfg.ip,
-                provider_cfg.timeout, id)
-            self._access_instances[key] = provider
-            self._provider_instances.setdefault(provider_cfg.ref, []).append(provider)
-        return self._access_instances[key]
-
-    def _authorization_of(self, auth_cfg: Union[str, AuthorizationConfig, FederatedAuthorizationConfig],
-                          service_id: str) -> Authorization:
-        """The authorization of a service, its own."""
-        auth_cfg = self._config(auth_cfg)
-        if not isinstance(auth_cfg, (AuthorizationConfig, FederatedAuthorizationConfig)):
-            raise ConfigurationError(f"Wrong object type provided instead of (Federated)AuthorizationConfig: "
-                                     f"{type(auth_cfg).__name__}")
-        key = (service_id, auth_cfg.ref)
-        if key not in self._access_instances:
-            id = auth_cfg.id or f"{service_id}.{auth_cfg.name}"
-            access = self._platform.configuration.access
-            if isinstance(auth_cfg, FederatedAuthorizationConfig):
-                authorization = access.create_authorization(auth_cfg.identity, auth_cfg.access_level, id,
-                                                            auth_cfg.nodes, auth_cfg.services)
-            else:
-                # Without nodes and services, it is a template of the authorizations created on authentication
-                authorization = access.create_authorization(auth_cfg.identity, auth_cfg.access_level, id)
-            self._access_instances[key] = authorization
-        return self._access_instances[key]
-
-    def _token_for(self, provider_cfg: AuthenticationProviderConfig, provider: AuthenticationProvider,
-                   identity: str) -> None:
-        """A token for an identity, registered with a provider. Its content is the same for all instances of the
-        provider's configuration: a credential set up on every service that uses it."""
-        token_id = f"{provider.id}.{identity}"
-        if token_id in self._obj_refs:
-            return
-        key = (provider_cfg.ref, identity)
-        token = self._platform.configuration.access.create_authentication_token(
-            type=provider_cfg.token_type, security=provider_cfg.token_security, identity=identity,
-            is_local=provider_cfg.provider_type == AuthenticationProviderType.LOCAL, id=token_id)
-        if key in self._token_contents:
-            token._set_content(self._token_contents[key])
-        else:
-            self._token_contents[key] = token._content_value
-        self._platform.configuration.access.register_authentication_token(provider, token)
+                provider_cfg.provider_type, provider_cfg.credential_type, provider_cfg.credential_security,
+                provider_cfg.ip, provider_cfg.timeout, scope, id)
+        except ValueError as e:
+            raise ConfigurationError(str(e))
+        self._provider_instances.setdefault(provider_cfg.ref, []).append(provider)
+        return provider
 
     def _scheme_of(self, scheme_cfg: Union[str, AccessSchemeConfig], service_id: str) -> AccessScheme:
-        """The access scheme of a service, its own, with its local providers and authorizations."""
+        """The access scheme of a service, its own, with its local providers."""
         scheme_cfg = self._config(scheme_cfg)
         key = (service_id, scheme_cfg.ref)
         if key not in self._access_instances:
             access = self._platform.configuration.access
             scheme = access.create_access_scheme(scheme_cfg.id or f"{service_id}.{scheme_cfg.name}")
             self._access_instances[key] = scheme
-
-            providers = []
             for provider_cfg in scheme_cfg.authentication_providers:
-                provider_cfg = self._config(provider_cfg)
                 provider = self._provider_of(provider_cfg, service_id)
+                # A local factor of a service's scheme is the service's own provider, even if not listed as provided
+                if not self._shared(self._config(provider_cfg)):
+                    AuthenticationProviderImpl.cast_from(provider).set_service(service_id)
                 access.add_provider_to_scheme(provider, scheme)
-                providers.append((provider_cfg, provider))
-
-            # One token per provider and identity, with a predictable ID, so that it can be obtained by
-            # get_object_by_id
-            for auth_cfg in self._config(scheme_cfg.authorization_domain).authorizations:
-                authorization = self._authorization_of(auth_cfg, service_id)
-                for provider_cfg, provider in providers:
-                    self._token_for(provider_cfg, provider, authorization.identity)
-                access.add_authorization_to_scheme(authorization, scheme)
         return self._access_instances[key]
 
-    def _stored_credential(self, item: Union[str, AuthorizationConfig, FederatedAuthorizationConfig,
-                                             AuthenticationTokenConfig], service_id: str) -> Any:
-        """A credential stored in a service: an authorization, the service's own, or a token configured on its own,
-        which is one token everywhere."""
-        item = self._config(item)
-        if isinstance(item, AuthenticationTokenConfig):
-            return self._configured_token(item)
-        return self._authorization_of(item, service_id)
-
-    def _configured_token(self, token_cfg: AuthenticationTokenConfig) -> AuthenticationToken:
-        """A token configured on its own, created once."""
-        if token_cfg.ref not in self._access_instances:
-            provider_types = {self._refs[ref].token_type for ref in token_cfg.providers if ref in self._refs}
-            if len(provider_types) > 1:
-                raise ConfigurationError(f"The authentication token '{token_cfg.id}' is bound to providers of "
-                                         f"different token types: {', '.join(str(t) for t in provider_types)}.")
-            if not provider_types:
-                raise ConfigurationError(f"Authentication token '{token_cfg.id}' refers to the authentication "
-                                         f"providers {token_cfg.providers}, which no service uses.")
-            self._access_instances[token_cfg.ref] = self._platform.configuration.access.create_authentication_token(
-                type=provider_types.pop(), security=AuthenticationTokenSecurity.OPEN, identity=token_cfg.identity,
-                is_local=True, id=token_cfg.id)
-        return self._access_instances[token_cfg.ref]
-
-    def _register_configured_token(self, token_cfg: AuthenticationTokenConfig) -> None:
-        """A token configured on its own: the agent's credential, one token registered with every instance of the
-        providers it names."""
-        for provider_ref in token_cfg.providers:
-            provider_cfg: Optional[AuthenticationProviderConfig] = self._refs.get(provider_ref)
-            # Providers are instantiated only for the services that use them
-            if not provider_cfg or not self._provider_instances.get(provider_cfg.ref):
-                name = (provider_cfg.id or provider_cfg.name) if provider_cfg else provider_ref
-                raise ConfigurationError(f"Authentication token '{token_cfg.id}' refers to the authentication "
-                                         f"provider '{name}', which no service uses.")
-
-            token = self._configured_token(token_cfg)
-            for provider in self._provider_instances[provider_cfg.ref]:
-                self._platform.configuration.access.register_authentication_token(provider, token)
+    def _register_credentials(self) -> None:
+        """The configured credentials of identities, registered with the instances of their providers that verify the
+        identities' scopes. They exist only once all services, and so all providers, do."""
+        access = self._platform._access_configuration
+        for identity, credential_cfg in self._pending_credentials:
+            credential_cfg = self._config(credential_cfg)
+            provider_cfgs = [self._config(p) for p in credential_cfg.providers]
+            types = {p.credential_type for p in provider_cfgs}
+            if len(types) != 1:
+                raise ConfigurationError(f"A credential of '{identity.name}' is for providers of different kinds of "
+                                         f"credentials, or for none: {', '.join(t.name for t in types)}.")
+            providers = [p for cfg in provider_cfgs for p in self._provider_instances.get(cfg.ref, [])
+                         if access.provider_scope(p) is identity.scope]
+            if not providers:
+                raise ConfigurationError(f"A credential of '{identity.name}' is for providers none of which verifies "
+                                         f"its scope: a local one of a service on its node, or the authority of its "
+                                         f"domain.")
+            # One content for the configuration: the same password wherever the identity is configured
+            content = self._credential_contents.setdefault(credential_cfg.ref,
+                                                           credential_cfg.content or str(uuid4()))
+            credential = access.create_credential(identity, types.pop(), provider_cfgs[0].credential_security,
+                                                  content)
+            for provider in providers:
+                access.register_credential(provider, credential)
 
     def _create_data(self, data_cfg: DataConfig, owner_id: str, node: Optional[Node]) -> Data:
         """Data of a service or a volume, its own. Without an ID in the configuration, it is derived from the owner. The
@@ -310,6 +264,8 @@ class Configurator:
                 # A deleted one leaves only its identifier, for what refers to it by foreign_owner
                 if identity_cfg.state == IdentityState.DELETED:
                     configuration.delete_identity(identity)
+                else:
+                    self._pending_credentials.extend((identity, c) for c in identity_cfg.credentials)
             except ValueError as e:
                 raise ConfigurationError(f"Identity '{identity_cfg.name}': {e}")
             self._principal_instances.setdefault(identity_cfg.ref, []).append(identity)
@@ -356,6 +312,17 @@ class Configurator:
                                          f"{scope_cfg.type.name}; only domains and sites are configured on their own.")
             scope = self._platform.configuration.identity.create_scope(scope_cfg.type, scope_cfg.name, scope_cfg.id)
             self._scope_instances[scope_cfg.ref] = scope
+            # The scope's authorities, remote or proxy providers, shared by the services that use them
+            for provider_cfg in scope_cfg.authorities:
+                provider_cfg = self._config(provider_cfg)
+                if not self._shared(provider_cfg):
+                    raise ConfigurationError(f"The authority of the scope '{scope_cfg.name}' must be a remote or proxy "
+                                             f"provider, not a local one.")
+                if provider_cfg.ref in self._access_instances:
+                    raise ConfigurationError(f"The provider '{provider_cfg.id or provider_cfg.name}' is the authority "
+                                             f"of more than one scope.")
+                self._access_instances[provider_cfg.ref] = self._new_provider(
+                    provider_cfg, provider_cfg.id or provider_cfg.name, scope)
         # Groups can have members of the scopes they trust, so the trust comes before them
         for scope_cfg in self._scopes:
             for trusted in scope_cfg.trusts:
@@ -410,12 +377,6 @@ class Configurator:
         for d in service.private_data:
             self._platform.configuration.service.private_data(s.passive_service).append(
                 self._create_data(d, service_id, node))
-        for a in service.public_authorizations:
-            self._platform.configuration.service.public_authorizations(s.passive_service).append(
-                self._stored_credential(a, service_id))
-        for a in service.private_authorizations:
-            self._platform.configuration.service.private_authorizations(s.passive_service).append(
-                self._stored_credential(a, service_id))
 
         for p in service.parameters:
             self._platform.configuration.service.set_service_parameter(s.passive_service, p[0], p[1])
@@ -467,7 +428,6 @@ class Configurator:
             InterfaceConfig: self._interfaces,
             ActiveServiceConfig: self._active_services,
             PassiveServiceConfig: self._passive_services,
-            AuthorizationConfig: self._authorizations,
             DataConfig: self._data,
             VolumeConfig: self._volumes,
             MountConfig: self._mounts,
@@ -475,9 +435,7 @@ class Configurator:
             ExploitConfig: self._exploits,
             AuthenticationProviderConfig: self._authentication_providers,
             AccessSchemeConfig: self._access_schemes,
-            AuthorizationDomainConfig: self._authorization_domains,
-            FederatedAuthorizationConfig: self._authorizations,
-            AuthenticationTokenConfig: self._authentication_tokens,
+            CredentialConfig: self._credentials,
             ScopeConfig: self._scopes,
             IdentityConfig: self._identities,
             GroupConfig: self._groups,
@@ -506,7 +464,7 @@ class Configurator:
     def configure(self,
                   *configs: Union[NetworkConfig, ConnectionConfig, RouterConfig, NodeConfig,
                                   InterfaceConfig, ActiveServiceConfig, PassiveServiceConfig,
-                                  AuthorizationConfig, DataConfig]) -> None:
+                                  DataConfig]) -> None:
 
         # --------------------------------------------------------------------------------------------------------------
         # Store all the configuration items
@@ -621,9 +579,8 @@ class Configurator:
             self._add_traffic_processors(sw, switch.traffic_processors)
             self._platform.configuration.network.add_node(sw)
 
-        # Tokens configured on their own are registered with every instance of their providers, so they exist only now
-        for token_cfg in self._authentication_tokens:
-            self._register_configured_token(token_cfg)
+        # Credentials are registered with the providers of services, so they exist only now
+        self._register_credentials()
 
         # 5) Connections
         connections = []

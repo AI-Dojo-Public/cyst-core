@@ -4,7 +4,7 @@ from netaddr import *
 
 from cyst.api.environment.message import MessageType, Message, Request, Response, Status, Timeout, T, Signal, ComponentState
 from cyst.api.host.service import ActiveService
-from cyst.api.logic.access import Authorization, AuthenticationToken, AuthenticationTarget
+from cyst.api.logic.access import Authorization, AuthenticationTarget
 from cyst.api.logic.action import Action
 from cyst.api.logic.metadata import Metadata
 from cyst.api.network.session import Session
@@ -25,7 +25,7 @@ class Content:
 class MessageImpl(Message):
     def __init__(self, type: MessageType, src_ip: IPAddress = None, dst_ip: IPAddress = None,
                  dst_service: str = "", session: Session = None,
-                 auth: Optional[Union[Authorization, AuthenticationToken, AuthenticationTarget]] = None, force_id: int = -1,
+                 auth: Optional[Union[Authorization, AuthenticationTarget]] = None, force_id: int = -1,
                  *, metadata: Metadata) -> None:
 
         super(MessageImpl, self).__init__()
@@ -135,11 +135,11 @@ class MessageImpl(Message):
         self._session = value
 
     @property
-    def auth(self) -> Optional[Union[Authorization, AuthenticationToken, AuthenticationTarget]]:
+    def auth(self) -> Optional[Union[Authorization, AuthenticationTarget]]:
         return self._auth
 
     @auth.setter
-    def auth(self, value: Union[Authorization, AuthenticationToken, AuthenticationTarget]) -> None:
+    def auth(self, value: Union[Authorization, AuthenticationTarget]) -> None:
         self._auth = value
 
     def __str__(self) -> str:
@@ -182,7 +182,7 @@ class MessageImpl(Message):
 
 class RequestImpl(MessageImpl, Request):
     def __init__(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Action = None,
-                 session: Session = None, auth: Optional[Union[Authorization, AuthenticationToken, AuthenticationTarget]] = None,
+                 session: Session = None, auth: Optional[Union[Authorization, AuthenticationTarget]] = None,
                  original_request: Optional[Request] = None, *, metadata: Metadata):
 
         if type(dst_ip) is str:
@@ -233,7 +233,7 @@ class RequestImpl(MessageImpl, Request):
 class ResponseImpl(MessageImpl, Response):
     def __init__(self, request: MessageImpl, status: Status = None,
                  content: Any = None, session: Session = None,
-                 auth: Optional[Union[Authorization, AuthenticationToken, AuthenticationTarget]] = None,
+                 auth: Optional[Union[Authorization, AuthenticationTarget]] = None,
                  original_response: Optional[Response] = None, *, metadata: Metadata) -> None:
 
         # A response goes from where its request is addressed to where it came from, by the request's own addressing
@@ -412,7 +412,7 @@ class SignalImpl(Signal):
         return None
 
     @property
-    def auth(self) -> Optional[Union[Authorization, AuthenticationToken, AuthenticationTarget]]:
+    def auth(self) -> Optional[Union[Authorization, AuthenticationTarget]]:
         return None
 
     @property

@@ -80,12 +80,6 @@ class ServiceConfigurationImpl(ServiceConfiguration):
     def properties(self, service: PassiveService) -> Dict[str, Any]:
         return PassiveServiceImpl.cast_from(service).properties
 
-    def public_authorizations(self, service: PassiveService) -> List[Authorization]:
-        return PassiveServiceImpl.cast_from(service).public_authorizations
-
-    def private_authorizations(self, service: PassiveService) -> List[Authorization]:
-        return PassiveServiceImpl.cast_from(service).private_authorizations
-
     def sessions(self, service: PassiveService) -> Dict[str, Session]:
         return PassiveServiceImpl.cast_from(service).sessions
 

@@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
 from typing import List, Optional, Dict, Any, Union, Callable, Awaitable
 
 from cyst.api.logic.action import Action
-from cyst.api.logic.access import Authorization, AuthenticationToken
+from cyst.api.logic.access import Authorization
 from cyst.api.environment.environment import EnvironmentMessaging
 from cyst.api.environment.message import Request, Response, MessageType, Message
 from cyst.api.environment.resources import EnvironmentResources
@@ -21,7 +21,7 @@ class ScriptedActorControl(ABC):
 
     @abstractmethod
     def execute_action(self, target: str, service: str, action: Action, session: Session | str | None = None,
-                       auth: Optional[Union[Authorization, AuthenticationToken]] = None,
+                       auth: Optional[Authorization] = None,
                        metadata: Optional[Dict[Union[str, type], Any]] = None) -> Request:
         """
         Sends a request with the given action. The values in `metadata` are set in the request's metadata before it is
@@ -85,7 +85,7 @@ class ScriptedActor(ActiveService, ScriptedActorControl):
         return self._sessions
 
     def execute_action(self, target: str, service: str, action: Action, session: Session | str | None = None,
-                       auth: Optional[Union[Authorization, AuthenticationToken]] = None,
+                       auth: Optional[Authorization] = None,
                        metadata: Optional[Dict[Union[str, type], Any]] = None) -> Request:
 
         if isinstance(session, str):

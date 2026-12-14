@@ -123,7 +123,7 @@ class ActionParameterType(Enum):
         :IDENTITY: The parameter is an identity of a user in the system.
         :IDENTIFIER: The parameter is some kind of identifier.
         :DURATION: The parameter represents a time duration in the platform's time, as a Duration.
-        :TOKEN: The parameter is an instance of a token object, such as cyst.api.logic.access.AuthenticationToken.
+        :TOKEN: The parameter is a list of proofs of an identity, e.g., a password and a one-time code, as strings.
         :DATA: Added as a temporary solution for actions and communication that carries actual data not encoded into
             the message structure. Given the complicated definition of parameters and factual uselessness of fitting
             data into a domain that can be sampled, this will likely be replaced by a more top-level solution.

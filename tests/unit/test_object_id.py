@@ -14,12 +14,10 @@ import unittest
 from netaddr import IPAddress, IPNetwork
 
 from cyst.api.configuration import NodeConfig, RouterConfig, PassiveServiceConfig, ActiveServiceConfig, \
-    InterfaceConfig, ConnectionConfig, AccessLevel, AuthenticationProviderConfig, AuthenticationTokenConfig, \
-    AuthenticationProviderType, AuthenticationTokenType, AuthenticationTokenSecurity, AccessSchemeConfig, \
-    AuthorizationDomainConfig, AuthorizationDomainType, AuthorizationConfig
+    InterfaceConfig, ConnectionConfig, AccessLevel, AuthenticationProviderConfig, CredentialConfig, \
+    AuthenticationProviderType, CredentialType, CredentialSecurity, AccessSchemeConfig, IdentityConfig
 from cyst.api.environment.environment import Environment
 from cyst.api.host.service import Service, ActiveService, PassiveService
-from cyst.api.logic.access import AuthenticationToken
 from cyst.api.network.node import Node
 from cyst.api.utils.counter import Counter
 from cyst.api.environment.errors import ConfigurationError
@@ -27,22 +25,18 @@ from cyst.api.environment.errors import ConfigurationError
 
 def create_configuration():
     provider = AuthenticationProviderConfig(provider_type=AuthenticationProviderType.LOCAL,
-                                            token_type=AuthenticationTokenType.PASSWORD,
-                                            token_security=AuthenticationTokenSecurity.OPEN, id="local_auth")
-    token = AuthenticationTokenConfig(identity="user", providers=[provider.ref], id="user_token")
+                                            credential_type=CredentialType.PASSWORD,
+                                            credential_security=CredentialSecurity.OPEN, id="local_auth")
 
     target = NodeConfig(
+        identities=[IdentityConfig("user", credentials=[CredentialConfig([provider])])],
         active_services=[],
         passive_services=[
             PassiveServiceConfig(name="lighttpd", owner="www", version="1.4.62", access_level=AccessLevel.LIMITED,
                                  local=False, authentication_providers=[provider],
-                                 access_schemes=[AccessSchemeConfig(
-                                     authentication_providers=[provider],
-                                     authorization_domain=AuthorizationDomainConfig(
-                                         type=AuthorizationDomainType.LOCAL,
-                                         authorizations=[AuthorizationConfig("user", AccessLevel.LIMITED)]))]),
+                                 access_schemes=[AccessSchemeConfig(authentication_providers=[provider])]),
             PassiveServiceConfig(name="home", owner="user", version="1.0.0", access_level=AccessLevel.LIMITED,
-                                 local=True, private_authorizations=[token]),
+                                 local=True),
         ],
         shell="",
         traffic_processors=[],
@@ -64,7 +58,7 @@ def create_configuration():
         traffic_processors=[],
         id="router",
     )
-    return [provider, token, target, attacker, router,
+    return [provider, target, attacker, router,
             ConnectionConfig(target, 0, router, 0), ConnectionConfig(attacker, 0, router, 1)]
 
 
@@ -106,11 +100,6 @@ class ObjectIdTest(unittest.TestCase):
 
         self.assertEqual(self.general.get_object_id(service), "attacker_node.attacker")
 
-    def test_0004_configured_token(self):
-        token = self.general.get_object_by_id("user_token", AuthenticationToken)
-
-        self.assertEqual(self.general.get_object_id(token), "user_token")
-
     def test_0005_objects_created_at_runtime(self):
         node = self._env.configuration.node.create_node("runtime_node")
         service = self._env.configuration.service.create_passive_service("minio", owner="minio", version="1.0.0")
@@ -120,37 +109,20 @@ class ObjectIdTest(unittest.TestCase):
         service_id = self.general.get_object_id(service)
         self.assertIs(self.general.get_object_by_id(service_id, Service), service)
 
-    def test_0006_tokens_created_at_runtime(self):
-        access = self._env.configuration.access
-        named = access.create_authentication_token(AuthenticationTokenType.PASSWORD, AuthenticationTokenSecurity.OPEN,
-                                                   "user", True, id="named_token")
-        generated = access.create_authentication_token(AuthenticationTokenType.PASSWORD,
-                                                       AuthenticationTokenSecurity.OPEN, "user", True)
-
-        self.assertEqual(self.general.get_object_id(named), "named_token")
-        self.assertIs(self.general.get_object_by_id(self.general.get_object_id(generated), AuthenticationToken),
-                      generated)
-
-    def test_0007_tokens_created_by_granting_access(self):
-        # Tokens created by the providers of an access scheme are registered like all others.
-        service = self.general.get_object_by_id("target.lighttpd", Service)
-        tokens = self._env.configuration.access.create_service_access(service, "new_user", AccessLevel.LIMITED)
-
-        self.assertTrue(tokens)
-        for token in tokens:
-            self.assertIs(self.general.get_object_by_id(self.general.get_object_id(token), AuthenticationToken), token)
-
     def test_0008_round_trip(self):
-        for id, object_type in (("target", Node), ("target.lighttpd", Service), ("attacker_node.attacker", Service),
-                                ("user_token", AuthenticationToken)):
+        for id, object_type in (("target", Node), ("target.lighttpd", Service), ("attacker_node.attacker", Service)):
             with self.subTest(id=id):
                 obj = self.general.get_object_by_id(id, object_type)
                 self.assertIs(self.general.get_object_by_id(self.general.get_object_id(obj), object_type), obj)
 
     def test_0009_objects_without_an_id_fail(self):
+        # Credentials have no IDs, as identities don't: a credential is its identity's record at its providers.
         active = self.general.get_object_by_id("attacker_node.attacker", ActiveService)
+        target = self.general.get_object_by_id("target", Node)
+        user = self._env.configuration.identity.get_identity(self._env.configuration.identity.scope_of(target), "user")
+        [credential] = self._env.configuration.access.credentials(user)
 
-        for obj in (object(), active):
+        for obj in (object(), active, credential):
             with self.subTest(obj=type(obj).__name__):
                 with self.assertRaises(ValueError):
                     self.general.get_object_id(obj)

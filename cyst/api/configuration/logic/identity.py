@@ -4,6 +4,7 @@ from typing import List, Union
 from uuid import uuid4
 
 from cyst.api.configuration.configuration import ConfigItem
+from cyst.api.configuration.logic.access import AuthenticationProviderConfig, CredentialConfig
 from cyst.api.logic.access import AccessLevel
 from cyst.api.logic.identity import IdentityState, ScopeType
 from cyst.api.logic.privilege import Privileges
@@ -36,6 +37,9 @@ class IdentityConfig(ConfigItem):
     :param privileges: The privileges the identity holds in its scope, besides those of its groups.
     :type privileges: Privileges
 
+    :param credentials: The credentials of the identity, registered with the providers that verify its scope.
+    :type credentials: List[Union[CredentialConfig, str]]
+
     :param id: Not used: an identity has no ID of its own; it is its scope and its identifier.
     :type id: str
     """
@@ -43,6 +47,7 @@ class IdentityConfig(ConfigItem):
     identifier: str = ""
     state: IdentityState = IdentityState.ENABLED
     privileges: Privileges = field(default_factory=Privileges)
+    credentials: List[Union[CredentialConfig, str]] = field(default_factory=list)
     ref: str = field(default_factory=lambda: str(uuid4()))
     id: str = ""
 
@@ -107,6 +112,10 @@ class ScopeConfig(ConfigItem):
     :param anonymous_access: Whether anonymous callers count as members of Everyone in the scope.
     :type anonymous_access: bool
 
+    :param authorities: The remote or proxy authentication providers that verify the scope's identities, e.g., a
+        domain's controller.
+    :type authorities: List[Union[AuthenticationProviderConfig, str]]
+
     :param trusts: The scopes whose identities this scope accepts. Trust is not transitive.
     :type trusts: List[Union[ScopeConfig, str]]
 
@@ -118,6 +127,7 @@ class ScopeConfig(ConfigItem):
     groups: List[Union[GroupConfig, str]] = field(default_factory=list)
     trusts: List[Union['ScopeConfig', str]] = field(default_factory=list)
     anonymous_access: bool = False
+    authorities: List[Union[AuthenticationProviderConfig, str]] = field(default_factory=list)
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__scope"
     id: str = ""

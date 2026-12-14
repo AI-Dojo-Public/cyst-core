@@ -12,8 +12,8 @@ from cyst.api.environment.message import Message
 from cyst.api.environment.physical import PhysicalAccess, PhysicalLocation, PhysicalConnection
 from cyst.api.host.service import Service, PassiveService, ActiveService
 from cyst.api.logic.action import ActionParameterDomain
-from cyst.api.logic.access import Authorization, AccessLevel, AuthenticationTokenType, AuthenticationTokenSecurity,\
-    AuthenticationToken, AuthenticationProviderType, AuthenticationProvider, AccessScheme, AuthenticationTarget
+from cyst.api.logic.access import Authorization, AccessLevel, CredentialType, CredentialSecurity, Credential, \
+    AuthenticationProviderType, AuthenticationProvider, AccessScheme, AuthenticationTarget
 from cyst.api.logic.data import Data, DataAccess, Mount, Volume
 from cyst.api.logic.identity import Group, Identity, IdentityState, Scope, ScopeType
 from cyst.api.logic.privilege import Privileges
@@ -795,36 +795,6 @@ class ServiceConfiguration(ABC):
         """
 
     @abstractmethod
-    def public_authorizations(self, service: PassiveService) -> List[Authorization]:
-        """
-        Gets access to public authorizations present at the service.
-
-        Warning:
-            This function is deprecated and will be removed soon, as it does not conform to the current
-            authentication/authorization framework.
-
-        :param service: An instance of the passive service.
-        :type service: PassiveService
-
-        :return: A list of publicly available authorization instances.
-        """
-
-    @abstractmethod
-    def private_authorizations(self, service: PassiveService) -> List[Authorization]:
-        """
-        Gets access to private authorizations present at the service.
-
-        Warning:
-            This function is deprecated and will be removed soon, as it does not conform to the current
-            authentication/authorization framework.
-
-        :param service: An instance of the passive service.
-        :type service: PassiveService
-
-        :return: A list of privately available authorization instances.
-        """
-
-    @abstractmethod
     def sessions(self, service: PassiveService) -> List[Session]:
         """
         Gets access to sessions that are connected to the service. These sessions can either be the ones created as
@@ -839,7 +809,8 @@ class ServiceConfiguration(ABC):
     @abstractmethod
     def provides_auth(self, service: Service, auth_provider: AuthenticationProvider) -> None:
         """
-        Adds an authentication provider to a service.
+        Adds an authentication provider to a service. A local provider then verifies the identities of the service's
+        own scope, or of its node's scope if the service keeps no users of its own.
 
         TODO
             This function, if it is really intended to stay, must be renamed to something better, such as add_auth_provider.
@@ -1181,16 +1152,24 @@ class ActionConfiguration(ABC):
         """
 
 
+@versionchanged(version="0.7.0", reason="Credentials replace authentication tokens, and who can authenticate is given "
+                                        "by the credentials registered with the factors of a scheme, not by "
+                                        "authorization domains.")
 class AccessConfiguration(ABC):
     """
-    Access configuration enables manipulation of authentication and authorization primitives, creation of access schemes
-    and evaluation of authentication tokens.
+    Access configuration enables manipulation of the authentication framework: authentication providers, the
+    credentials registered with them, access schemes, and authentication against a service.
+
+    A provider verifies the identities of one scope (see :class:`cyst.api.logic.access.AuthenticationProvider`). A
+    credential of an identity of that scope can be registered with it. An identity can authenticate through an access
+    scheme of a service if it has a credential registered with each of its factors and presents a proof equal to each.
     """
-    @versionchanged(version="0.7.0", reason="The timeout is a Duration.")
+    @versionchanged(version="0.7.0", reason="The timeout is a Duration. Tokens became credentials. A remote or proxy "
+                                            "provider is given the scope it is the authority of.")
     @abstractmethod
     def create_authentication_provider(self, provider_type: AuthenticationProviderType,
-                                       token_type: AuthenticationTokenType, security: AuthenticationTokenSecurity,
-                                       ip: Optional[IPAddress], timeout: Duration,
+                                       credential_type: CredentialType, security: CredentialSecurity,
+                                       ip: Optional[IPAddress], timeout: Duration, scope: Optional[Scope] = None,
                                        id: str = "") -> AuthenticationProvider:
         """
         Authentication provider represents an authentication mechanism that can be employed in services via the access
@@ -1199,11 +1178,11 @@ class AccessConfiguration(ABC):
         :param provider_type: The type of authentication provider.
         :type provider_type: AuthenticationProviderType
 
-        :param token_type: The type of tokens that are employed by this authentication provider.
-        :type token_type: AuthenticationTokenType
+        :param credential_type: The kind of credentials the provider accepts proofs of.
+        :type credential_type: CredentialType
 
-        :param token_security: Security mechanism applied to stored tokens.
-        :type token_security: AuthenticationTokenSecurity
+        :param security: How the provider stores credentials.
+        :type security: CredentialSecurity
 
         :param ip: An optional IP address, which is intended for remote or federated providers. It represents an IP
             address where this provider can be accessed.
@@ -1213,121 +1192,151 @@ class AccessConfiguration(ABC):
             before the attempt is discarded as unsuccessful.
         :type timeout: Duration
 
+        :param scope: The scope whose identities the provider verifies. Required for a remote or proxy provider, e.g.,
+            a domain's; a local provider gets the scope of the service it is provided by (see
+            :func:`ServiceConfiguration.provides_auth`).
+        :type scope: Optional[Scope]
+
         :param id: A unique identification of the provider within the simulation. If no value is provided, the system
                    will generate a unique one.
         :type id: str
 
-        :return: An authentication provider instance.
+        :return: An authentication provider instance. Raises ValueError for a remote or proxy provider without a scope.
         """
 
+    @versionadded(version="0.7.0")
     @abstractmethod
-    def create_authentication_token(self, type: AuthenticationTokenType, security: AuthenticationTokenSecurity,
-                                    identity: str, is_local: bool, id: str = "") -> AuthenticationToken:
+    def create_credential(self, identity: Identity, type: CredentialType, security: CredentialSecurity,
+                          content: str = "") -> Credential:
         """
-        Creates an authentication token for a given identity. This token is given a unique identifier, which
-        distinguishes it from other tokens.
+        Creates a credential of an identity. It isn't accepted anywhere until it is registered with providers.
 
-        Warning:
-            The documentation is missing the description of the is_local parameter and it implications
+        :param identity: The identity the credential proves.
+        :type identity: Identity
 
-        :param type: A type of the authentication token.
-        :type type: AuthenticationTokenType
+        :param type: The kind of the credential.
+        :type type: CredentialType
 
-        :param security: A level of security for the authentication token.
-        :type security: AuthenticationTokenSecurity
+        :param security: How the credential is stored.
+        :type security: CredentialSecurity
 
-        :param identity: A identity this token is bound to. In theory, no identity needs to be provided (such as
-            access code to doors). However, not using it here may have unintended consequences.
+        :param content: The content, a string standing for the actual bytes, e.g., a password. A proof equal to it is
+            accepted. Generated if not provided. The same content in several credentials, e.g., of different
+            identities, is a reused password.
+        :type content: str
 
-        :param is_local: No idea...
-        :type is_local: bool
-
-        :param id: An ID of the token. If not provided, it is generated.
-        :type id: str
-
-        :return: An instance of authentication token.
+        :return: The credential.
         """
 
+    @versionadded(version="0.7.0")
     @abstractmethod
-    def register_authentication_token(self, provider: AuthenticationProvider, token: AuthenticationToken) -> bool:
+    def register_credential(self, provider: AuthenticationProvider, credential: Credential) -> None:
         """
-        Registers an authentication token with the authentication provider. After that, anyone possessing the token
-        can authenticate against the provider.
+        Registers a credential with a provider, which then accepts proofs equal to its content.
 
-        :param provider: An instance of the authentication provider.
+        :param provider: The provider.
         :type provider: AuthenticationProvider
 
-        :param token: An instance of the authentication token.
-        :type token: AuthenticationToken
+        :param credential: The credential.
+        :type credential: Credential
 
-        :return: Indication, whether registration was successful.
+        :return: None. Raises ValueError if the credential is of another kind than the provider accepts, or if its
+            identity isn't of the scope the provider verifies.
         """
 
+    @versionadded(version="0.7.0")
     @abstractmethod
-    def unregister_authentication_token(self, token_identity: str, provider: AuthenticationProvider) -> None:
+    def unregister_credential(self, provider: AuthenticationProvider, credential: Credential) -> None:
         """
-        Unregisters authentication token from given provider based on given token identity.
+        Unregisters a credential from a provider.
 
-        :param token_identity: An identity for token to be unregistered from provider.
-        :type token_identity: str
-
-        :param provider: An authentication provider to unregister token from.
+        :param provider: The provider.
         :type provider: AuthenticationProvider
+
+        :param credential: The credential.
+        :type credential: Credential
+
+        :return: None
+        """
+
+    @versionadded(version="0.7.0")
+    @abstractmethod
+    def credentials(self, identity: Identity) -> List[Credential]:
+        """
+        Gets the credentials of an identity.
+
+        :param identity: The identity.
+        :type identity: Identity
+
+        :return: The credentials.
+        """
+
+    @versionadded(version="0.7.0")
+    @abstractmethod
+    def credential_content(self, credential: Credential) -> str:
+        """
+        Gets the content of a credential, e.g., to reveal it when a model's action dumps it. For a sealed credential,
+        it is the proof the stored hash stands for.
+
+        :param credential: The credential.
+        :type credential: Credential
+
+        :return: The content.
+        """
+
+    @versionadded(version="0.7.0")
+    @abstractmethod
+    def set_credential_content(self, credential: Credential, content: str) -> None:
+        """
+        Changes the content of a credential, e.g., a password change.
+
+        :param credential: The credential.
+        :type credential: Credential
+
+        :param content: The new content.
+        :type content: str
+
+        :return: None
+        """
+
+    @versionadded(version="0.7.0", reason="Replaces disable_authentication_token.")
+    @abstractmethod
+    def disable_credential(self, provider: AuthenticationProvider, credential: Credential, time: float) -> None:
+        """
+        Makes a provider refuse a credential until a time of the platform, e.g., a lockout after failed attempts.
+
+        :param provider: The provider.
+        :type provider: AuthenticationProvider
+
+        :param credential: The credential.
+        :type credential: Credential
+
+        :param time: The time of the platform until which the credential is refused.
+        :type time: float
+
+        :return: None
+        """
+
+    @versionadded(version="0.7.0", reason="Replaces enable_authentication_token.")
+    @abstractmethod
+    def enable_credential(self, provider: AuthenticationProvider, credential: Credential) -> None:
+        """
+        Makes a provider accept a disabled credential again.
+
+        :param provider: The provider.
+        :type provider: AuthenticationProvider
+
+        :param credential: The credential.
+        :type credential: Credential
 
         :return: None
         """
 
     @abstractmethod
-    def create_and_register_authentication_token(self, provider: AuthenticationProvider, identity: str) -> Optional[AuthenticationToken]:
-        """
-        A convenience function that combines the effects of create_authentication_token() and
-        register_authentication_token().
-
-        :param provider: An instance of the authentication provider.
-        :type provider: AuthenticationProvider
-
-        :param identity: A identity the created token is bound to. In theory, no identity needs to be provided (such as
-            access code to doors). However, not using it here may have unintended consequences.
-        :type identity: str
-
-        :return: An instance of authentication token that is already registered.
-        """
-
-    @abstractmethod
-    def create_authorization(self, identity: str, access_level: AccessLevel, id: str, nodes: Optional[List[str]] = None,
-                             services: Optional[List[str]] = None) -> Authorization:
-        """
-        Creates and authorization for a given identity. The authorization gives the identity access to selected nodes
-        and services with a given access level.
-
-        :param identity: An identity for whom the authorization is created.
-        :type identity: str
-
-        :param access_level: An access level this authorization provides.
-        :type access_level: AccessLevel
-
-        :param id: A unique identifier of this authorization. TODO: I have no idea, what is the purpose.
-        :type id: str
-
-        :param nodes: A list of node ids this authorization works on. This is intended for federated identities, which
-            can are shared among different nodes and services. For local authentication providers, this parameters
-            is of no use.
-        :type nodes: Optional[List[str]]
-
-        :param services: A list of service ids this authorization works on. This is intended for federated identities,
-            which can are shared among different nodes and services. For local authentication providers, this parameters
-            is of no use.
-        :type services: Optional[List[str]]
-
-        :return: An authorization token.
-        """
-
-    @abstractmethod
     def create_access_scheme(self, id: str = "") -> AccessScheme:
         """
-        Creates an empty access scheme. The access scheme is a combination of authentication providers, which use a
-        supplied authorizations. The access scheme provides means to describe multiple authentication schemes
-        within one service or multi-factor authentication.
+        Creates an empty access scheme. The access scheme is a sequence of authentication providers, which provides
+        means to describe multiple authentication schemes within one service or multi-factor authentication.
 
         :param id: A unique identification of the scheme within the simulation. If no value is provided, the system
                    will generate a unique one.
@@ -1339,7 +1348,7 @@ class AccessConfiguration(ABC):
     @abstractmethod
     def add_provider_to_scheme(self, provider : AuthenticationProvider, scheme: AccessScheme) -> None:
         """
-        Adds an authentication provider to the access scheme.
+        Adds an authentication provider to the access scheme, as its next factor.
 
         :param provider: An authentication provider.
         :type provider: AuthenticationProvider
@@ -1350,137 +1359,83 @@ class AccessConfiguration(ABC):
         :return: None
         """
 
+    @versionadded(version="0.7.0", reason="Replaces evaluate_token_for_service.")
     @abstractmethod
-    def add_authorization_to_scheme(self, auth: Authorization, scheme: AccessScheme) -> None:
+    def authenticate(self, service: Service, node: Node, identity: str, proofs: List[str]) -> Optional[Authorization]:
         """
-        Adds an authorization to the access scheme.
+        Authenticates against a service: whether one of its access schemes accepts the proofs for the identity of the
+        name, in the scope its factors verify. The proofs are given one for each factor, in order, as in a login form
+        with a password and a one-time code; each must equal the content of a credential of the identity registered
+        with its factor. An identity that is disabled or deleted can't authenticate, and neither can a credential that
+        is disabled.
 
-        :param auth: An instance of authorization.
-        :type auth: Authorization
+        A scheme with more factors than proofs given would need an authentication exchange, with a challenge for the
+        next factor, which isn't modelled yet.
 
-        :param scheme: An access scheme to add authorization to.
-        :type scheme: AccessScheme
-
-        :return: None
-        """
-
-    @abstractmethod
-    def remove_authorization_from_scheme(self, auth: Authorization, scheme: AccessScheme) -> None:
-        """
-        Removes given authorization from given scheme by setting its access level to AccessLevel.NONE
-
-        :param auth: An authorization to be removed from scheme.
-        :type auth: Authorization
-
-        :param scheme: A scheme.
-        :type scheme: AccessScheme
-
-        :return: None
-        """
-
-    @abstractmethod
-    def evaluate_token_for_service(self, service: Service, token: AuthenticationToken, node: Node,
-                                   fallback_ip: Optional[IPAddress])\
-            -> Optional[Union[Authorization, AuthenticationTarget]]:
-        """
-        Evaluates if a token authenticates against a service. For single-factor authentications, this function returns
-        either a working authorization token or none, depending on success. For multi-factor authentications, if it is
-        the last factor, then it behaves as a single-factor authentication. If it is not, then it will either return a
-        next authentication target in given scheme or none, depending on success.
-
-        TODO
-            Add the description of fallback_ip.
-
-        :param service: An instance of the service the evaluation is against.
+        :param service: The service.
         :type service: Service
 
-        :param token: An instance of the authentication token.
-        :type token: AuthenticationToken
-
-        :param node: An instance of the node where the service resides on.
+        :param node: The node of the service.
         :type node: Node
 
-        :param fallback_ip: No idea
-        :type fallback_ip: Optional[IPAddress]
-
-        :return: Either a working authorization, a next target, or just none if the authentication was not successful.
-        """
-
-    @abstractmethod
-    def disable_authentication_token(self, provider: AuthenticationProvider, token: AuthenticationToken, time: int) -> None:
-        """
-        Disables given token until given time of the platform.
-
-        :param provider: An authentication provider that contains token to be disabled.
-        :type provider: AuthenticationProvider
-
-        :param token: An authentication token to be disabled.
-        :type token: AuthenticationToken
-
-        :param time: A time of the platform.
-        :type time: int
-
-        :return: None
-        """
-
-    @abstractmethod
-    def enable_authentication_token(self, provider: AuthenticationProvider, token: AuthenticationToken) -> None:
-        """
-        Enables given token.
-
-        :param provider: An authentication provider that contains token to be enabled.
-        :type provider: AuthenticationProvider
-
-        :param token: An authentication token to be enabled.
-        :type token: AuthenticationToken
-
-        :return: None
-        """
-
-    @abstractmethod
-    def create_service_access(self, service: Service, identity: str, access_level: AccessLevel,
-                              tokens: List[AuthenticationToken] = None) -> Optional[List[AuthenticationToken]]:
-        """
-        Create a means to access the given passive service by registering authentication tokens
-        under the given identity.
-
-        TODO: Currently works only for local providers.
-
-        :param service: A passive service to grant access to.
-        :type service: PassiveService
-
-        :param identity: An identity of the user which will gain the access.
-                         It must not be already present in one of the access schemes.
+        :param identity: The name of the identity, as an actor gives it, e.g., "alice".
         :type identity: str
 
-        :param access_level: The level of access which will be created.
-        :type access_level: AccessLevel
+        :param proofs: The proofs, one for each factor, e.g., a password.
+        :type proofs: List[str]
 
-        :param tokens: Tokens to be optionally used instead of creating new ones.
-        :type tokens: List[AuthenticationToken]
-
-        :return: List of authentication tokens if successful, None otherwise.
+        :return: An authorization for the identity at the service, with the access level of its privileges in the
+            scope of the service's node, or None if no scheme with as many factors as proofs accepts them. Raises
+            ValueError if the service has no such scheme, only ones with more factors.
         """
 
+    @versionchanged(version="0.7.0", reason="Creates credentials of an identity, not tokens of a name, and no longer "
+                                            "sets an access level, which privileges give.")
     @abstractmethod
-    def modify_existing_access(self, service: Service, identity: str, access_level: AccessLevel) -> bool:
+    def create_service_access(self, service: Service, identity: Identity,
+                              contents: Optional[List[str]] = None) -> List[Credential]:
         """
-        Modify the access level of the given passive service. No new tokens are created.
+        A shorthand to let an identity authenticate through the first access scheme of a passive service: creates a
+        credential for each of its factors and registers it there.
 
-        TODO: Currently works only for local providers.
+        :param service: The passive service.
+        :type service: Service
 
-        :param service: A passive service to grant access to.
-        :type service: PassiveService
+        :param identity: The identity, of the scopes the factors verify.
+        :type identity: Identity
 
-        :param identity: An identity of the user which access will be modified.
-                         It must be already present at one of the access scheme.
-        :type identity: str
+        :param contents: The contents of the credentials, one for each factor. Generated if not provided.
+        :type contents: Optional[List[str]]
 
-        :param access_level: The level of access which will be modified.
+        :return: The credentials, one for each factor. Raises ValueError if the service has no access scheme.
+        """
+
+    @versionchanged(version="0.7.0", reason="The identity is an Identity.")
+    @abstractmethod
+    def create_authorization(self, identity: Identity, access_level: AccessLevel, id: str,
+                             nodes: Optional[List[str]] = None, services: Optional[List[str]] = None) -> Authorization:
+        """
+        Creates an authorization for an identity. The authorization gives the identity access to selected nodes and
+        services with a given access level. Authorizations are replaced by contexts later.
+
+        :param identity: The identity the authorization is for.
+        :type identity: Identity
+
+        :param access_level: An access level this authorization provides.
         :type access_level: AccessLevel
 
-        :return: True if successful, False otherwise.
+        :param id: A unique ID of this authorization.
+        :type id: str
+
+        :param nodes: A list of node IDs this authorization works on. All nodes if not provided.
+        :type nodes: Optional[List[str]]
+
+        :param services: A list of service names this authorization works on. All services if not provided.
+        :type services: Optional[List[str]]
+
+        :return: The authorization.
         """
+
 
 class PhysicalConfiguration(ABC):
     """
