@@ -207,9 +207,9 @@ class Configurator:
             content = self._credential_contents.setdefault(credential_cfg.ref,
                                                            credential_cfg.content or str(uuid4()))
             credential = access.create_credential(identity, types.pop(), provider_cfgs[0].credential_security,
-                                                  content, credential_cfg.address)
+                                                  content, credential_cfg.address, context=None)
             for provider in providers:
-                access.register_credential(provider, credential)
+                access.register_credential(provider, credential, context=None)
 
     def _create_data(self, data_cfg: DataConfig, owner_id: str, node: Optional[Node]) -> Data:
         """Data of a service or a volume, its own. Without an ID in the configuration, it is derived from the owner. The
@@ -262,11 +262,11 @@ class Configurator:
             identity_cfg = self._config(identity_cfg)
             try:
                 identity = configuration.create_identity(scope, identity_cfg.name, identity_cfg.identifier,
-                                                         identity_cfg.state == IdentityState.ENABLED)
-                configuration.set_privileges(identity, identity_cfg.privileges)
+                                                         identity_cfg.state == IdentityState.ENABLED, context=None)
+                configuration.set_privileges(identity, identity_cfg.privileges, context=None)
                 # A deleted one leaves only its identifier, for what refers to it by foreign_owner
                 if identity_cfg.state == IdentityState.DELETED:
-                    configuration.delete_identity(identity)
+                    configuration.delete_identity(identity, context=None)
                 else:
                     self._pending_credentials.extend((identity, c) for c in identity_cfg.credentials)
             except ValueError as e:
@@ -283,8 +283,8 @@ class Configurator:
                 raise ConfigurationError("Everyone is a well-known group, the same in every scope; it isn't configured "
                                          "in one.")
             try:
-                group = configuration.create_group(scope, group_cfg.name, group_cfg.identifier)
-                configuration.set_privileges(group, group_cfg.privileges)
+                group = configuration.create_group(scope, group_cfg.name, group_cfg.identifier, context=None)
+                configuration.set_privileges(group, group_cfg.privileges, context=None)
             except ValueError as e:
                 raise ConfigurationError(f"Group '{group_cfg.name}': {e}")
             self._principal_instances.setdefault(group_cfg.ref, []).append(group)
@@ -292,7 +292,7 @@ class Configurator:
         for group_cfg, group in created:
             for member_cfg in group_cfg.members:
                 try:
-                    configuration.add_member(group, self._principal_of(member_cfg, scope, group_cfg.name))
+                    configuration.add_member(group, self._principal_of(member_cfg, scope, group_cfg.name), context=None)
                 except ValueError as e:
                     raise ConfigurationError(f"Group '{group_cfg.name}': {e}")
 
@@ -304,7 +304,7 @@ class Configurator:
             target = self._principal_of(grant_cfg.target, scope, grant_cfg.name) if grant_cfg.target else None
             try:
                 self._platform.configuration.identity.add_identity_grant(
-                    scope, IdentityGrant(subject, target, grant_cfg.proof))
+                    scope, IdentityGrant(subject, target, grant_cfg.proof), context=None)
             except ValueError as e:
                 raise ConfigurationError(f"Grant '{grant_cfg.name}': {e}")
 
@@ -313,7 +313,7 @@ class Configurator:
         """The identities and groups of a scope, and its policy on anonymous access."""
         self._create_identities(scope, identities)
         self._create_groups(scope, groups)
-        self._platform.configuration.identity.set_anonymous_access(scope, anonymous_access)
+        self._platform.configuration.identity.set_anonymous_access(scope, anonymous_access, context=None)
 
     def _scope_of(self, scope_cfg: Union[str, ScopeConfig]) -> Scope:
         """A shared scope, created from its configuration."""
@@ -341,25 +341,26 @@ class Configurator:
         # Groups can have members of the scopes they trust, so the trust comes before them
         for scope_cfg in self._scopes:
             for trusted in scope_cfg.trusts:
-                self._platform.configuration.identity.add_trust(self._scope_of(scope_cfg), self._scope_of(trusted))
+                self._platform.configuration.identity.add_trust(self._scope_of(scope_cfg), self._scope_of(trusted),
+                                                                context=None)
         for scope_cfg in self._scopes:
             self._create_identities(self._scope_of(scope_cfg), scope_cfg.identities)
         for scope_cfg in self._scopes:
             scope = self._scope_of(scope_cfg)
             self._create_groups(scope, scope_cfg.groups)
-            self._platform.configuration.identity.set_anonymous_access(scope, scope_cfg.anonymous_access)
+            self._platform.configuration.identity.set_anonymous_access(scope, scope_cfg.anonymous_access, context=None)
             self._create_grants(scope, scope_cfg.grants)
 
     def _create_node_identities(self, node_cfg: NodeConfig, node: Node) -> None:
         """The node's local accounts and the scopes it trusts, before anything on the node refers to them."""
         scope = self._platform.configuration.identity.get_scope(node)
         for trusted in node_cfg.trusts:
-            self._platform.configuration.identity.add_trust(scope, self._scope_of(trusted))
+            self._platform.configuration.identity.add_trust(scope, self._scope_of(trusted), context=None)
         self._create_principals(scope, node_cfg.identities, node_cfg.groups, node_cfg.anonymous_access)
         identities = self._platform.configuration.identity
         if not node_cfg.default_grants:
             for grant in identities.identity_grants(scope):
-                identities.remove_identity_grant(scope, grant)
+                identities.remove_identity_grant(scope, grant, context=None)
         self._create_grants(scope, node_cfg.grants)
 
     def _create_active_service(self, service_cfg: ActiveServiceConfig, node: Node) -> Service:
@@ -566,8 +567,8 @@ class Configurator:
                 identity = self._principal_of(inbox_cfg.identity, self._platform.configuration.identity.get_scope(n),
                                               inbox_cfg.name)
                 try:
-                    self._platform.configuration.access.create_inbox(identity, n, inbox_cfg.address, inbox_cfg.path,
-                                                                     inbox_cfg.name)
+                    self._platform.configuration.access.create_inbox(identity, n, inbox_cfg.address,
+                                                                     inbox_cfg.path, inbox_cfg.name, context=None)
                 except ValueError as e:
                     raise ConfigurationError(str(e))
 

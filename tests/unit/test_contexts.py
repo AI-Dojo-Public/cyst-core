@@ -40,6 +40,9 @@ from cyst.api.logic.behavioral_model import BehavioralModel
 from cyst.api.logic.context import ContextKind, ContextState
 from cyst.api.logic.exploit import ExploitLocality, ExploitCategory
 from cyst.api.logic.privilege import Privileges
+
+from cyst.platform.logic.context import ContextImpl
+from cyst.platform.logic.identity import IdentityImpl, ScopeImpl
 from cyst.api.network.firewall import FirewallPolicy, FirewallChainType
 from cyst.api.network.node import Node
 from cyst.api.utils.duration import Duration, msecs
@@ -241,14 +244,14 @@ class OwnContextTest(ContextTestCase):
 class RequestTest(ContextTestCase):
 
     def test_0000_a_remote_request_is_anonymous(self):
-        self.assertIsNone(self.whoami())
+        self.assertEqual(self.whoami(), ("Anonymous", Level.NONE))
 
     def test_0001_a_bare_session_gives_nothing(self):
         session = self.send("192.168.0.2", "ssh", "cyst:network:create_session").session
 
         self.assertIsNotNone(session)
         self.assertEqual(self.context.get_contexts(session), [])
-        self.assertIsNone(self.whoami(session))
+        self.assertEqual(self.whoami(session), ("Anonymous", Level.NONE))
 
     def test_0002_a_login_gives_the_identity(self):
         response = self.send("192.168.0.2", "ssh", "cyst:network:create_session", identity="user1", proofs=["pw1"])
@@ -325,7 +328,7 @@ class OperationTest(ContextTestCase):
         self.context.end(context)
 
         self.assertEqual(context.state, ContextState.ENDED)
-        self.assertIsNone(self.whoami(session))
+        self.assertEqual(self.whoami(session), ("Anonymous", Level.NONE))
 
     def test_0006_a_session_login_one_factor_at_a_time(self):
         # The session carries the pending login; the next proof goes through it
@@ -346,7 +349,7 @@ class OperationTest(ContextTestCase):
         session = self.session()
         user1 = self.context.establish(session, "user1", ["pw1"]).identity
 
-        self._env.configuration.identity.set_privileges(user1, Privileges(Level.ELEVATED))
+        self._env.configuration.identity.set_privileges(user1, Privileges(Level.ELEVATED), context=None)
 
         self.assertEqual(self.first(session).privileges.level, Level.LIMITED)
 
@@ -386,7 +389,7 @@ class TokenTest(ContextTestCase):
         [token] = self.login().tokens
 
         content = self.send("192.168.0.2", "webapp", "ctx:whoami", tokens=[token]).content
-        self.assertEqual((content["as"], content["tokens"]), (None, ["user1"]))
+        self.assertEqual((content["as"], content["tokens"]), (("Anonymous", Level.NONE), ["user1"]))
 
     def test_0004_a_copy_works(self):
         # Whoever holds the token can use it: a cookie read from a browser profile is the same string
@@ -478,9 +481,9 @@ class AssumeTest(ContextTestCase):
         grant = IdentityGrant(identity.get_identity(scope, "user2"), identity.get_identity(scope, "svc"),
                               GrantProof.NONE)
 
-        identity.add_identity_grant(scope, grant)
+        identity.add_identity_grant(scope, grant, context=None)
         self.assertIsNotNone(self.context.assume(user2, "svc", []))
-        identity.remove_identity_grant(scope, grant)
+        identity.remove_identity_grant(scope, grant, context=None)
         self.assertNotIn(grant, identity.identity_grants(scope))
 
 
@@ -492,11 +495,11 @@ class WheelTest(ContextTestCase):
         scope = identity.get_scope(self.target)
         for grant in identity.identity_grants(scope):
             if grant.subject is identity.everyone:
-                identity.remove_identity_grant(scope, grant)
-        wheel = identity.create_group(scope, "wheel")
-        identity.add_member(wheel, identity.get_identity(scope, "user2"))
+                identity.remove_identity_grant(scope, grant, context=None)
+        wheel = identity.create_group(scope, "wheel", context=None)
+        identity.add_member(wheel, identity.get_identity(scope, "user2"), context=None)
         identity.add_identity_grant(scope, IdentityGrant(wheel, identity.get_identity(scope, "root"),
-                                                         GrantProof.TARGET))
+                                                         GrantProof.TARGET), context=None)
         user1_session = self.send("192.168.0.2", "ssh", "cyst:network:create_session", identity="user1",
                                   proofs=["pw1"]).session
 
@@ -562,6 +565,16 @@ class DeriveTest(ContextTestCase):
         self.assertEqual(child.state, ContextState.ACTIVE)
         with self.assertRaises(ValueError):
             self.context.derive(self.first(second), second)
+
+    def test_0001_nothing_from_an_anonymous_context(self):
+        session = self.send("192.168.0.2", "bastion", "cyst:network:create_session").session
+        identities = self._env.configuration.identity
+        anonymous = ContextImpl(ContextKind.ANONYMOUS, IdentityImpl.cast_from(identities.anonymous),
+                                Privileges(Level.NONE), ScopeImpl.cast_from(identities.get_scope(self.target)),
+                                self.target, None)
+
+        with self.assertRaises(ValueError):
+            self.context.derive(anonymous, session)
 
 
 if __name__ == '__main__':

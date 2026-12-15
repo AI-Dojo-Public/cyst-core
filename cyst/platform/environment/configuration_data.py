@@ -9,8 +9,8 @@ from cyst.api.configuration.logic.data import DataConfig
 from cyst.api.environment.configuration import DataConfiguration
 from cyst.api.host.service import Service
 from cyst.api.logic.data import Data, DataAccess, DataTimes, Mount, Volume
-from cyst.api.logic.context import Context, ContextState
-from cyst.api.logic.identity import Group, Identity, Scope
+from cyst.api.logic.context import Context, ContextKind, ContextState
+from cyst.api.logic.identity import Group, Identity
 from cyst.api.logic.privilege import DATA_READ_ANY, DATA_WRITE_ANY
 from cyst.api.network.node import Node
 from cyst.api.environment.errors import ConfigurationError
@@ -86,10 +86,11 @@ class DataConfigurationImpl(DataConfiguration):
         mount, relative = location
         return VolumeImpl.cast_from(mount.volume).get(relative)
 
-    def read(self, node: Node, path: str, service: Optional[Service] = None) -> str:
+    def read(self, node: Node, path: str, service: Optional[Service] = None, *, context: Optional[Context]) -> str:
         data = self.resolve(node, path, service)
         if not data:
             raise FileNotFoundError(f"No data at {path}.")
+        self._require(data, DataAccess.READ, context, path)
         data = DataImpl.cast_from(data)
         data.set_times(replace(data.times, accessed=self._now()))
         return data._content
@@ -111,11 +112,18 @@ class DataConfigurationImpl(DataConfiguration):
     def create(self, node: Node, path: str, owner: Union[Identity, str], content: str, size: int,
                service: Optional[Service] = None, description: str = "",
                access: Optional[Mapping[Union[Identity, Group], Iterable[DataAccess]]] = None,
-               properties: Optional[Dict[str, Any]] = None) -> Data:
+               properties: Optional[Dict[str, Any]] = None, *, context: Optional[Context]) -> Data:
         mount, relative = self._writable(node, path, service)
         if isinstance(owner, str):
             owner = self._platform._identity_configuration.resolve(
                 self._platform._identity_configuration.node_scope(node), owner)
+        if context is not None:
+            if context.state != ContextState.ACTIVE or context.kind == ContextKind.ANONYMOUS:
+                raise PermissionError(f"Data can't be created at {path} without an identity.")
+            # As only root gives files to others
+            if not IdentityImpl.cast_from(owner).same(IdentityImpl.cast_from(context.identity)) and \
+                    not has(context.privileges, DATA_WRITE_ANY):
+                raise PermissionError(f"{context.identity!r} can't create data at {path} owned by {owner!r}.")
         volume = VolumeImpl.cast_from(mount.volume)
         if volume.get(relative):
             raise FileExistsError(f"There is data at {path} already.")
@@ -127,26 +135,31 @@ class DataConfigurationImpl(DataConfiguration):
         volume.add(data)
         return data
 
-    def write(self, node: Node, path: str, content: str, size: int, service: Optional[Service] = None) -> Data:
+    def write(self, node: Node, path: str, content: str, size: int, service: Optional[Service] = None, *,
+              context: Optional[Context]) -> Data:
         mount, relative = self._writable(node, path, service)
         data = VolumeImpl.cast_from(mount.volume).get(relative)
         if not data:
             raise FileNotFoundError(f"No data at {path}.")
+        self._require(data, DataAccess.WRITE, context, path)
 
         now = self._now()
         data.set_content(content, size)
         data.set_times(replace(data.times, modified=now, changed=now))
         return data
 
-    def delete(self, node: Node, path: str, service: Optional[Service] = None) -> None:
+    def delete(self, node: Node, path: str, service: Optional[Service] = None, *, context: Optional[Context]) -> None:
         mount, relative = self._writable(node, path, service)
         volume = VolumeImpl.cast_from(mount.volume)
-        if not volume.get(relative):
+        data = volume.get(relative)
+        if not data:
             raise FileNotFoundError(f"No data at {path}.")
+        self._require(data, DataAccess.WRITE, context, path)
         volume.remove(relative)
 
     def set_times(self, data: Data, created: Optional[float] = None, modified: Optional[float] = None,
-                  accessed: Optional[float] = None) -> None:
+                  accessed: Optional[float] = None, *, context: Optional[Context]) -> None:
+        self._require(data, DataAccess.WRITE, context, data.path)
         data = DataImpl.cast_from(data)
         times = data.times
         data.set_times(DataTimes(created=times.created if created is None else created,
@@ -154,33 +167,34 @@ class DataConfigurationImpl(DataConfiguration):
                                  accessed=times.accessed if accessed is None else accessed,
                                  changed=self._now()))
 
-    def check_access(self, data: Data, context: Optional[Context], access: DataAccess,
-                     scope: Optional[Scope] = None) -> bool:
-        identities = self._platform._identity_configuration
-        identity = None
-        if context is not None and context.state != ContextState.ACTIVE:
+    def check_access(self, data: Data, access: DataAccess, *, context: Optional[Context]) -> bool:
+        if context is None:
+            return True
+        if context.state != ContextState.ACTIVE:
             # Nothing can be done under a pending or ended context, not even what anyone can do
             return False
-        if context is not None:
-            # The context's identity, as it was established, and its privileges, fixed then
-            identity = IdentityImpl.cast_from(context.identity)
-            scope = context.scope
-            owner = data.owner
-            if owner is not None and identity.same(owner):
-                return True
-            if has(context.privileges, DATA_READ_ANY if access == DataAccess.READ else DATA_WRITE_ANY):
-                return True
+        identities = self._platform._identity_configuration
+        # The context's identity, as it was established, and its privileges, fixed then
+        identity = IdentityImpl.cast_from(context.identity)
+        owner = data.owner
+        if owner is not None and identity.same(owner):
+            return True
+        if has(context.privileges, DATA_READ_ANY if access == DataAccess.READ else DATA_WRITE_ANY):
+            return True
         for subject, rights in data.access.items():
             if access not in rights:
                 continue
             if isinstance(subject, GroupImpl):
-                if identity is None and scope is None:
-                    continue
-                if identities.is_member_or_anonymous(identity, subject, scope):
+                if identities.is_member_in(identity, subject, context.scope):
                     return True
-            elif identity is not None and identity.same(subject):
+            elif identity.same(subject):
                 return True
         return False
+
+    def _require(self, data: Data, access: DataAccess, context: Optional[Context], path: str) -> None:
+        """Raises PermissionError unless the data can be accessed under the context."""
+        if not self.check_access(data, access, context=context):
+            raise PermissionError(f"{context.identity!r} has no right to {access.name.lower()} {path}.")
 
     def properties(self, data: Data) -> Dict[str, Any]:
         return DataImpl.cast_from(data).properties

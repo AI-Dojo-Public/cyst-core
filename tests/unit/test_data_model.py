@@ -37,8 +37,19 @@ from cyst.api.logic.identity import Scope, ScopeType
 from cyst.api.logic.privilege import Privileges
 from cyst.api.network.node import Node
 from cyst.api.environment.errors import ConfigurationError
+from cyst.api.logic.context import Context, ContextKind
+
+from cyst.platform.logic.context import ContextImpl
+from cyst.platform.logic.identity import IdentityImpl, ScopeImpl
 
 COHORT = "/data/projx/cohort_2023.parquet"
+
+
+def anonymous(env: Environment, node: Node) -> Context:
+    """The context of a request that carries no identity, as it arrives at the node."""
+    identity = env.configuration.identity
+    return ContextImpl(ContextKind.ANONYMOUS, IdentityImpl.cast_from(identity.anonymous), Privileges(AccessLevel.NONE),
+                       ScopeImpl.cast_from(identity.get_scope(node)), node, None)
 
 
 def create_configuration():
@@ -135,7 +146,7 @@ class ConfigurationTest(DataTestCase):
         # No times in the configuration: none at all.
         self.assertEqual(data.times, DataTimes())
         # The content only by reading.
-        self.assertEqual(self.data.read(self.pod, COHORT, service=self.shell), "sha256:c0h0rt")
+        self.assertEqual(self.data.read(self.pod, COHORT, service=self.shell, context=None), "sha256:c0h0rt")
 
     def test_0002_data_object_has_no_content(self):
         # Metadata only: whatever gets hold of a data object has not read its content.
@@ -162,7 +173,7 @@ class ConfigurationTest(DataTestCase):
         self.assertEqual((data.access, data.times),
                          ({env.configuration.identity.everyone: frozenset({DataAccess.READ})},
                           DataTimes(modified=-86400.0)))
-        self.assertEqual(env.configuration.data.read(pod, "/data/projx/README"), "sha256:readme")
+        self.assertEqual(env.configuration.data.read(pod, "/data/projx/README", context=None), "sha256:readme")
         env.control.cleanup(force=True)
         env.control.commit()
 
@@ -181,7 +192,7 @@ class ConfigurationTest(DataTestCase):
 
     def test_0007_data_created_at_runtime_has_an_id_for_models(self):
         general = self._env.configuration.general
-        data = self.data.create(self.pod, "/data/projx/notes.txt", "projx-svc", "sha256:notes", 42)
+        data = self.data.create(self.pod, "/data/projx/notes.txt", "projx-svc", "sha256:notes", 42, context=None)
 
         self.assertIs(general.get_object_by_id(general.get_object_id(data), Data), data)
 
@@ -215,7 +226,7 @@ class MountTest(DataTestCase):
     def test_0004_longest_mount_point_wins(self):
         nested = self.data.create_volume("nested_volume")
         self.data.mount(nested, "/data/projx", node=self.pod)
-        self.data.create(self.pod, "/data/projx/inner", owner="projx-svc", content="sha256:inner", size=1)
+        self.data.create(self.pod, "/data/projx/inner", owner="projx-svc", content="sha256:inner", size=1, context=None)
 
         self.assertIn("/data/projx/inner", [p for p, _ in self.listing(self.pod, "/data/projx")])
         self.assertIsNone(self.data.resolve(self.pod, COHORT))   # shadowed by the nested mount
@@ -232,7 +243,7 @@ class MountTest(DataTestCase):
     def test_0006_mount_on_a_service_at_runtime(self):
         self.data.mount(self.scratch, "/scratch", service=self.shell)
         self.data.create(self.pod, "/scratch/notes", owner="projx-svc", content="sha256:notes", size=10,
-                         service=self.shell)
+                         service=self.shell, context=None)
 
         self.assertIsNotNone(self.data.resolve(self.pod, "/scratch/notes", service=self.shell))
         self.assertIsNone(self.data.resolve(self.pod, "/scratch/notes", service=self.minio))
@@ -256,51 +267,53 @@ class OperationTest(DataTestCase):
 
     def test_0001_create(self):
         data = self.data.create(self.pod, "/data/projx/new_file", owner="projx-svc", content="sha256:new", size=42,
-                                service=self.shell, description="created by the shell")
+                                service=self.shell, description="created by the shell", context=None)
 
         self.assertEqual((data.path, data.size), ("projx/new_file", 42))
         now = self._env.resources.clock.current_time()
         self.assertEqual(data.times, DataTimes(created=now, modified=now, accessed=now, changed=now))
-        self.assertEqual(self.data.read(self.pod, "/data/projx/new_file"), "sha256:new")
+        self.assertEqual(self.data.read(self.pod, "/data/projx/new_file", context=None), "sha256:new")
         self.assertIn(data, self.project.data)
         # Shared: the host sees it too.
         self.assertIs(self.data.resolve(self.host, "/mnt/projx/projx/new_file"), data)
 
     def test_0002_create_an_existing_path(self):
         with self.assertRaises(FileExistsError):
-            self.data.create(self.pod, COHORT, owner="projx-svc", content="sha256:x", size=1)
+            self.data.create(self.pod, COHORT, owner="projx-svc", content="sha256:x", size=1, context=None)
 
     def test_0003_write(self):
-        data = self.data.write(self.pod, COHORT, content="sha256:tampered", size=2_000_000, service=self.shell)
+        data = self.data.write(self.pod, COHORT, content="sha256:tampered", size=2_000_000, service=self.shell,
+                               context=None)
 
         self.assertIs(data, self.data.resolve(self.pod, COHORT))
         self.assertEqual(data.size, 2_000_000)
         now = self._env.resources.clock.current_time()
         self.assertEqual(data.times, DataTimes(modified=now, changed=now))
-        self.assertEqual(self.data.read(self.pod, COHORT), "sha256:tampered")
+        self.assertEqual(self.data.read(self.pod, COHORT, context=None), "sha256:tampered")
 
     def test_0004_write_a_missing_path(self):
         with self.assertRaises(FileNotFoundError):
-            self.data.write(self.pod, "/data/projx/missing", content="sha256:x", size=1)
+            self.data.write(self.pod, "/data/projx/missing", content="sha256:x", size=1, context=None)
 
     def test_0005_delete(self):
-        self.data.delete(self.pod, COHORT, service=self.shell)
+        self.data.delete(self.pod, COHORT, service=self.shell, context=None)
 
         self.assertIsNone(self.data.resolve(self.pod, COHORT))
         with self.assertRaises(FileNotFoundError):
-            self.data.delete(self.pod, COHORT)
+            self.data.delete(self.pod, COHORT, context=None)
 
     def test_0006_read_only_mount(self):
         for operation in (lambda: self.data.create(self.host, "/mnt/projx/projx/new", owner="root",
-                                                   content="sha256:x", size=1),
-                          lambda: self.data.write(self.host, "/mnt/projx/projx/README", content="sha256:x", size=1),
-                          lambda: self.data.delete(self.host, "/mnt/projx/projx/README")):
+                                                   content="sha256:x", size=1, context=None),
+                          lambda: self.data.write(self.host, "/mnt/projx/projx/README", content="sha256:x", size=1,
+                                                  context=None),
+                          lambda: self.data.delete(self.host, "/mnt/projx/projx/README", context=None)):
             with self.subTest():
                 with self.assertRaises(PermissionError):
                     operation()
 
     def test_0007_read_returns_the_content_and_sets_the_access_time(self):
-        content = self.data.read(self.pod, COHORT, service=self.shell)
+        content = self.data.read(self.pod, COHORT, service=self.shell, context=None)
 
         self.assertEqual(content, "sha256:c0h0rt")
         self.assertEqual(self.data.resolve(self.pod, COHORT).times,
@@ -313,12 +326,12 @@ class OperationTest(DataTestCase):
 
     def test_0009_read_a_missing_path(self):
         with self.assertRaises(FileNotFoundError):
-            self.data.read(self.pod, "/data/projx/missing")
+            self.data.read(self.pod, "/data/projx/missing", context=None)
 
     def test_0010_timestomping_changes_the_change_time(self):
         data = self.data.resolve(self.pod, "/data/projx/README")
 
-        self.data.set_times(data, modified=-172800.0, accessed=-172800.0)
+        self.data.set_times(data, modified=-172800.0, accessed=-172800.0, context=None)
 
         now = self._env.resources.clock.current_time()
         self.assertEqual(data.times, DataTimes(modified=-172800.0, accessed=-172800.0, changed=now))
@@ -338,7 +351,7 @@ class OperationTest(DataTestCase):
 
     def test_0013_properties_of_created_data(self):
         data = self.data.create(self.pod, "/data/projx/notes.txt", "projx-svc", "sha256:notes", 42,
-                                properties={"test:origin": "R4"})
+                                properties={"test:origin": "R4"}, context=None)
 
         self.assertEqual(self.data.properties(data), {"test:origin": "R4"})
 
@@ -357,18 +370,18 @@ class AccessTest(DataTestCase):
         self.projx_svc = self.identity.get_identity(projx, "projx-svc")
         self.researcher_b = self.identity.get_identity(projx, "researcher_b")
         self.scope = self.identity.get_scope(self.pod)
-        self.attacker = self.identity.create_identity(self.scope, "attacker")
+        self.attacker = self.identity.create_identity(self.scope, "attacker", context=None)
 
     def check(self, data, identity, access) -> bool:
-        # Data is accessed under a context: here, of a process on the pod running as the identity
-        context = None
+        # Data is accessed under a context: here, of a process on the pod running as the identity, or anonymous
+        context = anonymous(self._env, self.pod)
         if identity is not None:
             service = self._env.configuration.service.create_passive_service(
                 "process", owner=identity, version="1.0.0", service_access_level=AccessLevel.ELEVATED)
             self._env.configuration.node.add_service(self.pod, service)
             [context] = self._env.configuration.context.get_contexts(service)
             self._env.configuration.node.remove_service(self.pod, service)
-        return self.data.check_access(data, context, access, self.scope)
+        return self.data.check_access(data, access, context=context)
 
     def test_0000_owner_reads_and_writes(self):
         self.assertTrue(self.check(self.cohort, self.projx_svc, DataAccess.READ))
@@ -386,14 +399,14 @@ class AccessTest(DataTestCase):
         self.assertFalse(self.check(self.cohort, self.attacker, DataAccess.READ))
 
     def test_0004_elevated_bypasses_the_list(self):
-        self.identity.set_privileges(self.attacker, Privileges(AccessLevel.ELEVATED))
+        self.identity.set_privileges(self.attacker, Privileges(AccessLevel.ELEVATED), context=None)
 
         self.assertTrue(self.check(self.cohort, self.attacker, DataAccess.WRITE))
 
     def test_0005_anonymous_only_where_allowed(self):
         self.assertFalse(self.check(self.readme, None, DataAccess.READ))
 
-        self.identity.set_anonymous_access(self.scope, True)
+        self.identity.set_anonymous_access(self.scope, True, context=None)
 
         self.assertTrue(self.check(self.readme, None, DataAccess.READ))
         self.assertFalse(self.check(self.cohort, None, DataAccess.READ))
@@ -407,7 +420,7 @@ class VolumeTest(DataTestCase):
     def test_0000_create_and_mount(self):
         volume = self.data.create_volume("runtime_volume", persistent=False)
         self.data.mount(volume, "/runtime", node=self.host)
-        self.data.create(self.host, "/runtime/file", owner="root", content="sha256:f", size=1)
+        self.data.create(self.host, "/runtime/file", owner="root", content="sha256:f", size=1, context=None)
 
         self.assertIs(self._env.configuration.general.get_object_by_id("runtime_volume", Volume), volume)
         self.assertEqual([d.path for d in volume.data], ["file"])
@@ -460,8 +473,8 @@ class InstanceTest(unittest.TestCase):
         self.assertIsNot(motd_a, motd_b)
         self.assertEqual(general.get_object_id(motd_a), "a.disk.motd")
         # Writing on one node doesn't show on the other
-        data.write(general.get_object_by_id("a", Node), "/motd", "changed", 7)
-        self.assertNotEqual(data.read(general.get_object_by_id("b", Node), "/motd"), "changed")
+        data.write(general.get_object_by_id("a", Node), "/motd", "changed", 7, context=None)
+        self.assertNotEqual(data.read(general.get_object_by_id("b", Node), "/motd", context=None), "changed")
 
     def test_0001_a_node_and_its_services_share_its_volume(self):
         disk = VolumeConfig(name="disk")
