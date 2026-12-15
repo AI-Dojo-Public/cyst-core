@@ -12,7 +12,7 @@ from cyst.api.logic.access import AccessScheme, AuthenticationProvider, Authenti
     CredentialSecurity, CredentialType, Inbox, Verification
 from cyst.api.logic.data import DataAccess
 from cyst.api.utils.counter import Counter
-from cyst.api.logic.context import ContextKind
+from cyst.api.logic.context import Context, ContextKind
 from cyst.api.logic.identity import Identity, IdentityState, Scope
 from cyst.api.network.node import Node
 from cyst.api.utils.duration import Duration
@@ -71,15 +71,18 @@ class AccessConfigurationImpl(AccessConfiguration):
     # ------------------------------------------------------------------------------------------------------------------
     # Credentials
     def create_credential(self, identity: Identity, type: CredentialType, security: CredentialSecurity,
-                          content: str = "", address: str = "") -> Credential:
+                          content: str = "", address: str = "", *, context: Optional[Context]) -> Credential:
+        self._authorize(context, identity, own=True)
         credential = CredentialImpl(IdentityImpl.cast_from(identity), type, security, content or str(uuid.uuid4()),
                                     address)
         self._credentials.append(credential)
         return credential
 
-    def register_credential(self, provider: AuthenticationProvider, credential: Credential) -> None:
+    def register_credential(self, provider: AuthenticationProvider, credential: Credential, *,
+                            context: Optional[Context]) -> None:
         provider = AuthenticationProviderImpl.cast_from(provider)
         credential = CredentialImpl.cast_from(credential)
+        self._authorize(context, credential.identity, own=True)
         if credential.type != provider.credential_type:
             raise ValueError(f"{credential!r} is of another kind than the provider '{provider.id}' accepts: "
                              f"{provider.credential_type.name}.")
@@ -88,8 +91,11 @@ class AccessConfigurationImpl(AccessConfiguration):
                              f"isn't of the scope the provider verifies.")
         provider.register(credential)
 
-    def unregister_credential(self, provider: AuthenticationProvider, credential: Credential) -> None:
-        AuthenticationProviderImpl.cast_from(provider).unregister(CredentialImpl.cast_from(credential))
+    def unregister_credential(self, provider: AuthenticationProvider, credential: Credential, *,
+                              context: Optional[Context]) -> None:
+        credential = CredentialImpl.cast_from(credential)
+        self._authorize(context, credential.identity, own=True)
+        AuthenticationProviderImpl.cast_from(provider).unregister(credential)
 
     def credentials(self, identity: Identity) -> List[Credential]:
         identity = IdentityImpl.cast_from(identity)
@@ -98,14 +104,26 @@ class AccessConfigurationImpl(AccessConfiguration):
     def credential_content(self, credential: Credential) -> str:
         return CredentialImpl.cast_from(credential).content
 
-    def set_credential_content(self, credential: Credential, content: str) -> None:
-        CredentialImpl.cast_from(credential).set_content(content)
+    def set_credential_content(self, credential: Credential, content: str, *, context: Optional[Context]) -> None:
+        credential = CredentialImpl.cast_from(credential)
+        self._authorize(context, credential.identity, own=True)
+        credential.set_content(content)
 
-    def disable_credential(self, provider: AuthenticationProvider, credential: Credential, time: float) -> None:
-        AuthenticationProviderImpl.cast_from(provider).disable(CredentialImpl.cast_from(credential), time)
+    def disable_credential(self, provider: AuthenticationProvider, credential: Credential, time: float, *,
+                           context: Optional[Context]) -> None:
+        credential = CredentialImpl.cast_from(credential)
+        self._authorize(context, credential.identity)
+        AuthenticationProviderImpl.cast_from(provider).disable(credential, time)
 
-    def enable_credential(self, provider: AuthenticationProvider, credential: Credential) -> None:
-        AuthenticationProviderImpl.cast_from(provider).enable(CredentialImpl.cast_from(credential))
+    def enable_credential(self, provider: AuthenticationProvider, credential: Credential, *,
+                          context: Optional[Context]) -> None:
+        credential = CredentialImpl.cast_from(credential)
+        self._authorize(context, credential.identity)
+        AuthenticationProviderImpl.cast_from(provider).enable(credential)
+
+    def _authorize(self, context: Optional[Context], identity: Identity, own: bool = False) -> None:
+        """Raises PermissionError unless a context may manage an identity's credentials, with `own` also its own."""
+        self._platform._identity_configuration.authorize_on(context, identity, own=own)
 
     # ------------------------------------------------------------------------------------------------------------------
     # Schemes and authentication
@@ -163,7 +181,9 @@ class AccessConfigurationImpl(AccessConfiguration):
 
     # ------------------------------------------------------------------------------------------------------------------
     # Inboxes and delivered proofs
-    def create_inbox(self, identity: Identity, node: Node, address: str, path: str, name: str = "") -> Inbox:
+    def create_inbox(self, identity: Identity, node: Node, address: str, path: str, name: str = "", *,
+                     context: Optional[Context]) -> Inbox:
+        self._authorize(context, identity, own=True)
         identity = IdentityImpl.cast_from(identity)
         node_id = NodeImpl.cast_from(node).id
         path = normalize_path(path)
@@ -207,8 +227,8 @@ class AccessConfigurationImpl(AccessConfiguration):
             access={holder: [DataAccess.READ] for holder, _ in inbox.holders})
         return proof
 
-    def create_service_access(self, service: Service, identity: Identity,
-                              contents: Optional[List[str]] = None) -> List[Credential]:
+    def create_service_access(self, service: Service, identity: Identity, contents: Optional[List[str]] = None, *,
+                              context: Optional[Context]) -> List[Credential]:
         schemes = service.passive_service.access_schemes if service.passive_service else []
         if not schemes:
             raise ValueError(f"The service {ServiceImpl.cast_from(service).id} has no access scheme.")
@@ -220,7 +240,8 @@ class AccessConfigurationImpl(AccessConfiguration):
         credentials = []
         for (provider, _), content in zip(factors, contents):
             provider = AuthenticationProviderImpl.cast_from(provider)
-            credential = self.create_credential(identity, provider.credential_type, provider.security, content)
-            self.register_credential(provider, credential)
+            credential = self.create_credential(identity, provider.credential_type, provider.security,
+                                                content, context=context)
+            self.register_credential(provider, credential, context=context)
             credentials.append(credential)
         return credentials

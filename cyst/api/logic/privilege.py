@@ -12,6 +12,11 @@ DATA_READ_ANY = "data:read_any"
 #: The privilege to create, change, or delete any data, regardless of its access list.
 DATA_WRITE_ANY = "data:write_any"
 
+#: The privilege to manage the identities of a scope: to create, change, and delete identities and groups, their
+#: memberships, privileges, and credentials, e.g., of an account operator. See
+#: :class:`cyst.api.environment.configuration.IdentityConfiguration`.
+IDENTITY_MANAGE = "identity:manage"
+
 
 @versionadded(version="0.7.0")
 @dataclass(frozen=True)

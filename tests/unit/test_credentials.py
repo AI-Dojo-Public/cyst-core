@@ -231,26 +231,26 @@ class StateTest(CredentialTestCase):
         provider = self.provider("ssh")
         [credential] = self.access.credentials(self.account("root"))
 
-        self.access.disable_credential(provider, credential, float("inf"))
+        self.access.disable_credential(provider, credential, float("inf"), context=None)
         self.assertIsNone(self.authenticate("ssh", "root", "toor"))
 
-        self.access.enable_credential(provider, credential)
+        self.access.enable_credential(provider, credential, context=None)
         self.assertIsInstance(self.authenticate("ssh", "root", "toor"), Context)
 
     def test_0001_disabled_or_deleted_identity(self):
         root = self.account("root")
 
-        self.identity.set_enabled(root, False)
+        self.identity.set_enabled(root, False, context=None)
         self.assertIsNone(self.authenticate("ssh", "root", "toor"))
 
-        self.identity.set_enabled(root, True)
-        self.identity.delete_identity(root)
+        self.identity.set_enabled(root, True, context=None)
+        self.identity.delete_identity(root, context=None)
         self.assertIsNone(self.authenticate("ssh", "root", "toor"))
 
     def test_0002_changed_password(self):
         [credential] = self.access.credentials(self.account("root"))
 
-        self.access.set_credential_content(credential, "n3w")
+        self.access.set_credential_content(credential, "n3w", context=None)
 
         self.assertIsNone(self.authenticate("ssh", "root", "toor"))
         self.assertIsInstance(self.authenticate("ssh", "root", "n3w"), Context)
@@ -258,7 +258,7 @@ class StateTest(CredentialTestCase):
     def test_0003_unregistered(self):
         [credential] = self.access.credentials(self.account("root"))
 
-        self.access.unregister_credential(self.provider("ssh"), credential)
+        self.access.unregister_credential(self.provider("ssh"), credential, context=None)
 
         self.assertIsNone(self.authenticate("ssh", "root", "toor"))
 
@@ -278,32 +278,34 @@ class RuntimeTest(CredentialTestCase):
 
     def test_0001_create_and_register(self):
         guest = self.account("guest")
-        credential = self.access.create_credential(guest, CredentialType.PASSWORD, CredentialSecurity.OPEN, "guest")
+        credential = self.access.create_credential(guest, CredentialType.PASSWORD, CredentialSecurity.OPEN, "guest",
+                                                   context=None)
 
         self.assertIsNone(self.authenticate("ssh", "guest", "guest"))
-        self.access.register_credential(self.provider("ssh"), credential)
+        self.access.register_credential(self.provider("ssh"), credential, context=None)
         self.assertIsInstance(self.authenticate("ssh", "guest", "guest"), Context)
 
     def test_0002_generated_content(self):
         credential = self.access.create_credential(self.account("guest"), CredentialType.PASSWORD,
-                                                   CredentialSecurity.OPEN)
+                                                   CredentialSecurity.OPEN, context=None)
 
         self.assertTrue(self.access.credential_content(credential))
 
     def test_0003_registration_checks_the_kind_and_the_scope(self):
-        key = self.access.create_credential(self.account("guest"), CredentialType.DEVICE, CredentialSecurity.OPEN)
+        key = self.access.create_credential(self.account("guest"), CredentialType.DEVICE, CredentialSecurity.OPEN,
+                                            context=None)
         with self.assertRaises(ValueError):
-            self.access.register_credential(self.provider("ssh"), key)
+            self.access.register_credential(self.provider("ssh"), key, context=None)
 
         alice = self.identity.get_identity(self.general.get_object_by_id("CORP", Scope), "alice")
-        foreign = self.access.create_credential(alice, CredentialType.PASSWORD, CredentialSecurity.OPEN)
+        foreign = self.access.create_credential(alice, CredentialType.PASSWORD, CredentialSecurity.OPEN, context=None)
         with self.assertRaises(ValueError):
-            self.access.register_credential(self.provider("ssh"), foreign)
+            self.access.register_credential(self.provider("ssh"), foreign, context=None)
 
     def test_0004_service_access(self):
         guest = self.account("guest")
-        credentials = self.access.create_service_access(self.general.get_object_by_id("server.vpn", Service), guest,
-                                                        ["pw", "key"])
+        credentials = self.access.create_service_access(self.general.get_object_by_id("server.vpn", Service),
+                                                        guest, ["pw", "key"], context=None)
 
         self.assertEqual([c.type for c in credentials], [Kind.PASSWORD, Kind.DEVICE])
         self.assertIsInstance(self.authenticate("vpn", "guest", "pw", "key"), Context)
@@ -389,7 +391,7 @@ class DeliveryTest(CredentialTestCase):
         access = self._env.configuration.access
 
         identity = self._env.configuration.identity
-        phone_user = identity.create_identity(identity.get_scope(self.phone), "someone")
+        phone_user = identity.create_identity(identity.get_scope(self.phone), "someone", context=None)
         self.assertIn(self.account("operator"), sms.access)
         self.assertNotIn(phone_user, sms.access)
         self.assertEqual([a for a, _ in access.inboxes(self.account("operator"))],
@@ -407,15 +409,16 @@ class DeliveryTest(CredentialTestCase):
         access = self._env.configuration.access
         guest = self.account("guest")
 
-        inbox = access.create_inbox(guest, self.server, "guest@corp", "/var/mail/guest")
-        shared = access.create_inbox(guest, self.server, "helpdesk@corp", "/var/mail/helpdesk", "helpdesk")
+        inbox = access.create_inbox(guest, self.server, "guest@corp", "/var/mail/guest", context=None)
+        shared = access.create_inbox(guest, self.server, "helpdesk@corp", "/var/mail/helpdesk", "helpdesk",
+                                     context=None)
 
         self.assertNotEqual(inbox.name, "helpdesk")
         self.assertEqual(shared.name, "helpdesk")
         with self.assertRaises(ValueError):
-            access.create_inbox(guest, self.server, "x", "/elsewhere/helpdesk", "helpdesk")
+            access.create_inbox(guest, self.server, "x", "/elsewhere/helpdesk", "helpdesk", context=None)
         with self.assertRaises(ValueError):
-            access.create_inbox(guest, self.server, "x", "/nowhere/mail")
+            access.create_inbox(guest, self.server, "x", "/nowhere/mail", context=None)
 
     def test_0006_the_challenge_expires(self):
         context = self.authenticate("portal", "operator", "s3cr3t")

@@ -2,17 +2,18 @@ from __future__ import annotations
 
 import uuid
 
-from typing import TYPE_CHECKING, Dict, List, Optional, Set, Union
+from typing import TYPE_CHECKING, Dict, Iterable, List, Optional, Set, Union
 
 from cyst.api.environment.configuration import IdentityConfiguration
 from cyst.api.host.service import Service
 from cyst.api.logic.access import AccessLevel
+from cyst.api.logic.context import Context, ContextState
 from cyst.api.logic.identity import Group, GrantProof, Identity, IdentityGrant, IdentityState, Scope, ScopeType
-from cyst.api.logic.privilege import Privileges
+from cyst.api.logic.privilege import IDENTITY_MANAGE, Privileges
 from cyst.api.network.node import Node
 
 from cyst.platform.host.service import ServiceImpl
-from cyst.platform.logic.identity import GroupImpl, IdentityImpl, ScopeImpl, combine, has, validate
+from cyst.platform.logic.identity import GroupImpl, IdentityImpl, ScopeImpl, combine, covers, has, validate
 from cyst.platform.network.node import NodeImpl
 
 if TYPE_CHECKING:
@@ -63,13 +64,15 @@ class IdentityConfigurationImpl(IdentityConfiguration):
             self._service_scopes[service.id] = self._new_scope(f"{service.id}.scope", service.name, ScopeType.SERVICE)
         return self._service_scopes[service.id]
 
-    def add_trust(self, scope: Scope, trusted: Scope) -> None:
+    def add_trust(self, scope: Scope, trusted: Scope, *, context: Optional[Context]) -> None:
+        self.authorize(context, scope, AccessLevel.ELEVATED)
         scope = ScopeImpl.cast_from(scope)
         trusted = ScopeImpl.cast_from(trusted)
         if trusted is not scope and trusted not in scope.trusts:
             scope.trusts.append(trusted)
 
-    def remove_trust(self, scope: Scope, trusted: Scope) -> None:
+    def remove_trust(self, scope: Scope, trusted: Scope, *, context: Optional[Context]) -> None:
+        self.authorize(context, scope, AccessLevel.ELEVATED)
         scope = ScopeImpl.cast_from(scope)
         trusted = ScopeImpl.cast_from(trusted)
         if trusted in scope.trusts:
@@ -78,7 +81,8 @@ class IdentityConfigurationImpl(IdentityConfiguration):
     def trusts(self, scope: Scope) -> List[Scope]:
         return list(ScopeImpl.cast_from(scope).trusts)
 
-    def set_anonymous_access(self, scope: Scope, allowed: bool) -> None:
+    def set_anonymous_access(self, scope: Scope, allowed: bool, *, context: Optional[Context]) -> None:
+        self.authorize(context, scope, AccessLevel.ELEVATED)
         ScopeImpl.cast_from(scope).set_anonymous_access(allowed)
 
     def anonymous_access(self, scope: Scope) -> bool:
@@ -86,7 +90,10 @@ class IdentityConfigurationImpl(IdentityConfiguration):
 
     # ------------------------------------------------------------------------------------------------------------------
     # Identities
-    def create_identity(self, scope: Scope, name: str, identifier: str = "", enabled: bool = True) -> Identity:
+    def create_identity(self, scope: Scope, name: str, identifier: str = "", enabled: bool = True, *,
+                        context: Optional[Context]) -> Identity:
+        # A new identity holds LIMITED
+        self.authorize(context, scope, reach=[Privileges()])
         scope = ScopeImpl.cast_from(scope)
         self._check_new(scope, name, identifier, scope.identities, "an identity")
         identity = IdentityImpl(identifier or scope.identities.free_identifier(), name, scope, enabled)
@@ -102,16 +109,19 @@ class IdentityConfigurationImpl(IdentityConfiguration):
     def identities(self, scope: Scope) -> List[Identity]:
         return list(ScopeImpl.cast_from(scope).identities.all())
 
-    def rename_identity(self, identity: Identity, name: str) -> None:
+    def rename_identity(self, identity: Identity, name: str, *, context: Optional[Context]) -> None:
+        self.authorize_on(context, identity)
         identity = IdentityImpl.cast_from(identity)
         self._rename(identity, name, identity.scope.identities, "an identity")
 
-    def delete_identity(self, identity: Identity) -> None:
+    def delete_identity(self, identity: Identity, *, context: Optional[Context]) -> None:
+        self.authorize_on(context, identity)
         identity = IdentityImpl.cast_from(identity)
         identity.scope.identities.remove(identity)
         identity.set_deleted()
 
-    def set_enabled(self, identity: Identity, enabled: bool) -> None:
+    def set_enabled(self, identity: Identity, enabled: bool, *, context: Optional[Context]) -> None:
+        self.authorize_on(context, identity)
         identity = IdentityImpl.cast_from(identity)
         if identity.deleted:
             raise ValueError(f"The identity {identity!r} is deleted.")
@@ -125,7 +135,8 @@ class IdentityConfigurationImpl(IdentityConfiguration):
         scope = ScopeImpl.cast_from(scope)
         return own is scope or own in scope.trusts
 
-    def add_identity_grant(self, scope: Scope, grant: IdentityGrant) -> None:
+    def add_identity_grant(self, scope: Scope, grant: IdentityGrant, *, context: Optional[Context]) -> None:
+        self.authorize(context, scope, AccessLevel.ELEVATED)
         scope = ScopeImpl.cast_from(scope)
         subject = _principal(grant.subject)
         if not scope.accepts(subject.scope):
@@ -135,7 +146,8 @@ class IdentityConfigurationImpl(IdentityConfiguration):
         if grant not in scope.grants:
             scope.grants.append(grant)
 
-    def remove_identity_grant(self, scope: Scope, grant: IdentityGrant) -> None:
+    def remove_identity_grant(self, scope: Scope, grant: IdentityGrant, *, context: Optional[Context]) -> None:
+        self.authorize(context, scope, AccessLevel.ELEVATED)
         scope = ScopeImpl.cast_from(scope)
         if grant in scope.grants:
             scope.grants.remove(grant)
@@ -163,7 +175,8 @@ class IdentityConfigurationImpl(IdentityConfiguration):
     def everyone(self) -> Group:
         return self._everyone
 
-    def create_group(self, scope: Scope, name: str, identifier: str = "") -> Group:
+    def create_group(self, scope: Scope, name: str, identifier: str = "", *, context: Optional[Context]) -> Group:
+        self.authorize(context, scope)
         scope = ScopeImpl.cast_from(scope)
         if scope.type == ScopeType.WORLD:
             raise ValueError("The well-known groups can't be added to.")
@@ -181,17 +194,20 @@ class IdentityConfigurationImpl(IdentityConfiguration):
     def groups(self, scope: Scope) -> List[Group]:
         return list(ScopeImpl.cast_from(scope).groups.all())
 
-    def rename_group(self, group: Group, name: str) -> None:
+    def rename_group(self, group: Group, name: str, *, context: Optional[Context]) -> None:
         group = self._changeable(group)
+        self.authorize_on(context, group)
         self._rename(group, name, group.scope.groups, "a group")
 
-    def delete_group(self, group: Group) -> None:
+    def delete_group(self, group: Group, *, context: Optional[Context]) -> None:
         group = self._changeable(group)
+        self.authorize_on(context, group)
         group.scope.groups.remove(group)
         group.set_deleted()
 
-    def add_member(self, group: Group, member: Union[Identity, Group]) -> None:
+    def add_member(self, group: Group, member: Union[Identity, Group], *, context: Optional[Context]) -> None:
         group = self._changeable(group)
+        self.authorize_on(context, group)
         member = _principal(member)
         if group.deleted or member.deleted:
             raise ValueError(f"Can't add {member!r} to {group!r}: one of them is deleted.")
@@ -200,8 +216,9 @@ class IdentityConfigurationImpl(IdentityConfiguration):
         if not any(member.same(m) for m in group.members):
             group.members.append(member)
 
-    def remove_member(self, group: Group, member: Union[Identity, Group]) -> None:
+    def remove_member(self, group: Group, member: Union[Identity, Group], *, context: Optional[Context]) -> None:
         group = self._changeable(group)
+        self.authorize_on(context, group)
         member = _principal(member)
         group.members[:] = [m for m in group.members if not member.same(m)]
 
@@ -214,11 +231,13 @@ class IdentityConfigurationImpl(IdentityConfiguration):
 
     # ------------------------------------------------------------------------------------------------------------------
     # Privileges
-    def set_privileges(self, holder: Union[Identity, Group], privileges: Privileges) -> None:
+    def set_privileges(self, holder: Union[Identity, Group], privileges: Privileges, *,
+                       context: Optional[Context]) -> None:
         holder = _principal(holder)
         if isinstance(holder, GroupImpl):
             self._changeable(holder)
         validate(privileges)
+        self.authorize_on(context, holder, privileges)
         holder.set_privileges(privileges)
 
     def held_privileges(self, holder: Union[Identity, Group]) -> Privileges:
@@ -244,12 +263,52 @@ class IdentityConfigurationImpl(IdentityConfiguration):
         return has(self.privileges(identity, scope), privilege)
 
     # ------------------------------------------------------------------------------------------------------------------
+    # Authorization of changes
+    def authorize(self, context: Optional[Context], scope: Scope, privilege: Union[AccessLevel, str] = IDENTITY_MANAGE,
+                  reach: Iterable[Privileges] = (), own: Optional[Identity] = None) -> None:
+        """Raises PermissionError unless a context may make a change in a scope: it holds the privilege there, and the
+        privileges the change reaches, of what it changes or what it gives, are within its own. A change of its own
+        identity's, if `own` is given, is always allowed. No context is the environment itself, which may do
+        anything."""
+        if context is None:
+            return
+        if context.state != ContextState.ACTIVE:
+            raise PermissionError(f"The context of {context.identity!r} isn't active.")
+        if own is not None and IdentityImpl.cast_from(own).same(IdentityImpl.cast_from(context.identity)):
+            return
+        held = self.acting_privileges(context, scope)
+        if not has(held, privilege) or not all(covers(held, p) for p in reach):
+            raise PermissionError(f"{context.identity!r} isn't allowed to make the change in the scope "
+                                  f"{ScopeImpl.cast_from(scope).id}.")
+
+    def authorize_on(self, context: Optional[Context], principal: Union[Identity, Group],
+                     *given: Privileges, own: bool = False) -> None:
+        """Raises PermissionError unless a context may change an identity or a group, and give it privileges. With
+        `own`, an identity may change itself."""
+        if context is None:
+            return
+        principal = _principal(principal)
+        held = principal.privileges if isinstance(principal, GroupImpl) else \
+            self.privileges(principal, principal.scope)
+        self.authorize(context, principal.scope, reach=[held, *given],
+                       own=principal if own and isinstance(principal, IdentityImpl) else None)
+
+    def acting_privileges(self, context: Context, scope: Scope) -> Privileges:
+        """The privileges a context acts with in a scope: its own in its scope; in another one, those of its identity
+        there, unless the context holds fewer than its identity, e.g., a restricted token."""
+        if ScopeImpl.cast_from(scope) is ScopeImpl.cast_from(context.scope):
+            return context.privileges
+        if not covers(context.privileges, self.privileges(context.identity, context.scope)):
+            return Privileges(AccessLevel.NONE)
+        return self.privileges(context.identity, scope)
+
+    # ------------------------------------------------------------------------------------------------------------------
     # Internal
     def resolve(self, scope: Scope, name: str) -> IdentityImpl:
         """An identity of a scope by its name, created if the scope doesn't have it: the owner given by a name."""
         identity = self.get_identity(scope, name)
         if identity is None:
-            identity = self.create_identity(scope, name)
+            identity = self.create_identity(scope, name, context=None)
             # Created by the shorthand: services naming it give it their access level (see resolve_owner)
             self._shorthand[id(identity)] = None
         return IdentityImpl.cast_from(identity)

@@ -184,7 +184,7 @@ class ConfigurationTest(IdentityTestCase):
         self.assertIsNone(self.local(self.server, "bob"))
         self.assertNotIn("1001", [i.identifier for i in self.identity.identities(scope)])
         # Its identifier isn't assigned again
-        self.assertNotEqual(self.identity.create_identity(scope, "carol").identifier, "1001")
+        self.assertNotEqual(self.identity.create_identity(scope, "carol", context=None).identifier, "1001")
 
 
 class ConfigurationErrorTest(unittest.TestCase):
@@ -287,11 +287,11 @@ class TrustTest(IdentityTestCase):
         workstation = self.identity.get_scope(self.workstation)
         alice = self.identity.get_identity(self.corp, "alice")
 
-        self.identity.add_trust(workstation, self.corp)
+        self.identity.add_trust(workstation, self.corp, context=None)
         self.assertTrue(self.identity.is_valid_in(alice, workstation))
         self.assertEqual(self.identity.trusts(workstation), [self.corp])
 
-        self.identity.remove_trust(workstation, self.corp)
+        self.identity.remove_trust(workstation, self.corp, context=None)
         self.assertFalse(self.identity.is_valid_in(alice, workstation))
 
 
@@ -302,7 +302,7 @@ class RuntimeTest(IdentityTestCase):
 
     def test_0000_create_a_shared_scope(self):
         site = self.identity.create_scope(ScopeType.SITE, "headquarters")
-        guard = self.identity.create_identity(site, "guard")
+        guard = self.identity.create_identity(site, "guard", context=None)
 
         self.assertEqual((site.type, site.name), (ScopeType.SITE, "headquarters"))
         self.assertIs(self.identity.get_identity(site, "guard"), guard)
@@ -316,18 +316,18 @@ class RuntimeTest(IdentityTestCase):
     def test_0002_names_and_identifiers_are_unique_in_a_scope(self):
         alice = self.identity.get_identity(self.corp, "alice")
         with self.assertRaises(ValueError):
-            self.identity.create_identity(self.corp, "alice")
+            self.identity.create_identity(self.corp, "alice", context=None)
         with self.assertRaises(ValueError):
-            self.identity.create_identity(self.corp, "alicia", identifier=alice.identifier)
+            self.identity.create_identity(self.corp, "alicia", identifier=alice.identifier, context=None)
 
     def test_0003_deleted_and_created_again_is_another_identity(self):
         scope = self.identity.get_scope(self.server)
         old = self.local(self.server, "root")
 
-        self.identity.delete_identity(old)
+        self.identity.delete_identity(old, context=None)
         self.assertIsNone(self.local(self.server, "root"))
         self.assertEqual(self.identity.state(old), IdentityState.DELETED)
-        new = self.identity.create_identity(scope, "root")
+        new = self.identity.create_identity(scope, "root", context=None)
 
         self.assertIsNot(new, old)
         self.assertNotEqual(new.identifier, old.identifier)
@@ -339,45 +339,45 @@ class RuntimeTest(IdentityTestCase):
 
     def test_0004_reused_identifier(self):
         scope = self.identity.get_scope(self.server)
-        self.identity.delete_identity(self.local(self.server, "root"))
+        self.identity.delete_identity(self.local(self.server, "root"), context=None)
 
         # As a reused UID: the new identity owns what the old one did
-        toor = self.identity.create_identity(scope, "toor", identifier="0")
+        toor = self.identity.create_identity(scope, "toor", identifier="0", context=None)
 
         self.assertIs(self.server.services["ssh"].owner, toor)
 
     def test_0005_rename(self):
         root = self.local(self.server, "root")
 
-        self.identity.rename_identity(root, "admin")
+        self.identity.rename_identity(root, "admin", context=None)
 
         self.assertIs(self.local(self.server, "admin"), root)
         self.assertIsNone(self.local(self.server, "root"))
         self.assertEqual((root.identifier, root.name), ("0", "admin"))
         self.assertIs(self.server.services["ssh"].owner, root)
         with self.assertRaises(ValueError):
-            self.identity.rename_identity(root, "backup")
+            self.identity.rename_identity(root, "backup", context=None)
 
     def test_0006_disable_and_enable(self):
         alice = self.identity.get_identity(self.corp, "alice")
 
-        self.identity.set_enabled(alice, False)
+        self.identity.set_enabled(alice, False, context=None)
         self.assertEqual(self.identity.state(alice), IdentityState.DISABLED)
-        self.identity.set_enabled(alice, True)
+        self.identity.set_enabled(alice, True, context=None)
         self.assertEqual(self.identity.state(alice), IdentityState.ENABLED)
 
     def test_0007_deleted_is_not_disabled(self):
         alice = self.identity.get_identity(self.corp, "alice")
-        self.identity.set_enabled(alice, False)
+        self.identity.set_enabled(alice, False, context=None)
 
-        self.identity.delete_identity(alice)
+        self.identity.delete_identity(alice, context=None)
 
         self.assertEqual(self.identity.state(alice), IdentityState.DELETED)
         self.assertNotIn(alice, self.identity.identities(self.corp))
         with self.assertRaises(ValueError):
-            self.identity.set_enabled(alice, True)
+            self.identity.set_enabled(alice, True, context=None)
         with self.assertRaises(ValueError):
-            self.identity.rename_identity(alice, "alice2")
+            self.identity.rename_identity(alice, "alice2", context=None)
 
     def test_0008_active_service_owned_by_a_name(self):
         agent = self._env.configuration.service.create_active_service("scripted_actor", "operator", "agent",

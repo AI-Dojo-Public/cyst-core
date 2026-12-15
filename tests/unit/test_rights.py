@@ -136,29 +136,29 @@ class GroupTest(RightsTestCase):
         self.assertEqual(self.account("root").identifier, "0")
         self.assertIs(self.identity.get_group_by_identifier(self.local, "0"), self.group("Administrators"))
         with self.assertRaises(ValueError):
-            self.identity.create_group(self.local, "wheel", identifier="0")
+            self.identity.create_group(self.local, "wheel", identifier="0", context=None)
 
     def test_0004_rename_and_delete(self):
         devs = self.group("devs")
 
-        self.identity.rename_group(devs, "engineers")
+        self.identity.rename_group(devs, "engineers", context=None)
         self.assertIs(self.group("engineers"), devs)
         self.assertTrue(self.identity.is_member(self.domain("bob"), self.group("staff")))
 
-        self.identity.delete_group(devs)
+        self.identity.delete_group(devs, context=None)
         self.assertIsNone(self.group("engineers"))
         self.assertEqual(devs.name, "")
         self.assertEqual(self.identity.members(devs), [])
         self.assertFalse(self.identity.is_member(self.domain("bob"), self.group("staff")))
 
     def test_0005_members_of_untrusted_scopes(self):
-        workstation_group = self.identity.create_group(self.identity.get_scope(self.workstation), "users")
+        workstation_group = self.identity.create_group(self.identity.get_scope(self.workstation), "users", context=None)
 
         with self.assertRaises(ValueError):
-            self.identity.add_member(workstation_group, self.domain("bob"))
+            self.identity.add_member(workstation_group, self.domain("bob"), context=None)
 
     def test_0006_remove_member(self):
-        self.identity.remove_member(self.group("devs"), self.domain("bob"))
+        self.identity.remove_member(self.group("devs"), self.domain("bob"), context=None)
 
         self.assertFalse(self.identity.is_member(self.domain("bob"), self.group("devs")))
 
@@ -173,24 +173,25 @@ class EveryoneTest(RightsTestCase):
 
     def test_0001_any_identity_is_a_member(self):
         for identity in (self.account("nobody"), self.domain("bob"),
-                         self.identity.create_identity(self.identity.get_scope(self.workstation), "guest")):
+                         self.identity.create_identity(self.identity.get_scope(self.workstation), "guest",
+                                                       context=None)):
             self.assertTrue(self.identity.is_member(identity, self.identity.everyone))
 
     def test_0002_can_be_a_member(self):
-        users = self.identity.create_group(self.local, "users")
+        users = self.identity.create_group(self.local, "users", context=None)
 
-        self.identity.add_member(users, self.identity.everyone)
+        self.identity.add_member(users, self.identity.everyone, context=None)
 
         self.assertTrue(self.identity.is_member(self.domain("bob"), users))
 
     def test_0003_can_not_be_changed(self):
         everyone = self.identity.everyone
-        for change in (lambda: self.identity.rename_group(everyone, "All"),
-                       lambda: self.identity.delete_group(everyone),
-                       lambda: self.identity.add_member(everyone, self.account("root")),
-                       lambda: self.identity.remove_member(everyone, self.account("root")),
-                       lambda: self.identity.set_privileges(everyone, Privileges(AccessLevel.LIMITED)),
-                       lambda: self.identity.create_group(everyone.scope, "Others")):
+        for change in (lambda: self.identity.rename_group(everyone, "All", context=None),
+                       lambda: self.identity.delete_group(everyone, context=None),
+                       lambda: self.identity.add_member(everyone, self.account("root"), context=None),
+                       lambda: self.identity.remove_member(everyone, self.account("root"), context=None),
+                       lambda: self.identity.set_privileges(everyone, Privileges(AccessLevel.LIMITED), context=None),
+                       lambda: self.identity.create_group(everyone.scope, "Others", context=None)):
             with self.assertRaises(ValueError):
                 change()
 
@@ -253,9 +254,10 @@ class PrivilegeTest(RightsTestCase):
 
     def test_0008_sources_combine(self):
         toor = self.account("toor")
-        writers = self.identity.create_group(self.local, "writers")
-        self.identity.set_privileges(writers, Privileges(AccessLevel.LIMITED, granted=frozenset({DATA_WRITE_ANY})))
-        self.identity.add_member(writers, toor)
+        writers = self.identity.create_group(self.local, "writers", context=None)
+        self.identity.set_privileges(writers, Privileges(AccessLevel.LIMITED, granted=frozenset({DATA_WRITE_ANY})),
+                                     context=None)
+        self.identity.add_member(writers, toor, context=None)
 
         self.assertTrue(self.has(toor, DATA_WRITE_ANY))
         self.assertTrue(self.has(toor, AccessLevel.ELEVATED))
@@ -265,11 +267,11 @@ class PrivilegeTest(RightsTestCase):
                            Privileges(AccessLevel.LIMITED, excluded=frozenset({DATA_READ_ANY})),
                            Privileges(AccessLevel.NONE, granted=frozenset({DATA_READ_ANY}))):
             with self.assertRaises(ValueError):
-                self.identity.set_privileges(self.account("root"), privileges)
+                self.identity.set_privileges(self.account("root"), privileges, context=None)
 
     def test_0010_deleted_identity_has_none(self):
         alice = self.domain("alice")
-        self.identity.delete_identity(alice)
+        self.identity.delete_identity(alice, context=None)
 
         self.assertFalse(self.has(alice, AccessLevel.LIMITED, self.corp))
 
@@ -318,7 +320,7 @@ class AccessTest(RightsTestCase):
         backup = self.account("backup")
         started = self.process(backup)
 
-        self.identity.remove_member(self.group("Backup Operators"), backup)
+        self.identity.remove_member(self.group("Backup Operators"), backup, context=None)
 
         self.assertTrue(self.check("secret", None, DataAccess.READ, started))
         self.assertFalse(self.check("secret", backup, DataAccess.READ))
@@ -326,13 +328,13 @@ class AccessTest(RightsTestCase):
     def test_0005_anonymous(self):
         self.assertFalse(self.check("motd", None, DataAccess.READ))
 
-        self.identity.set_anonymous_access(self.local, True)
+        self.identity.set_anonymous_access(self.local, True, context=None)
 
         self.assertTrue(self.check("motd", None, DataAccess.READ))
         self.assertFalse(self.check("plans", None, DataAccess.READ))
 
     def test_0006_entries_follow_identifiers(self):
-        self.identity.rename_group(self.group("staff"), "employees")
+        self.identity.rename_group(self.group("staff"), "employees", context=None)
 
         self.assertTrue(self.check("plans", self.domain("bob"), DataAccess.READ))
 

@@ -1227,7 +1227,7 @@ class AccessConfiguration(ABC):
     @versionadded(version="0.7.0")
     @abstractmethod
     def create_credential(self, identity: Identity, type: CredentialType, security: CredentialSecurity,
-                          content: str = "", address: str = "") -> Credential:
+                          content: str = "", address: str = "", *, context: Optional[Context]) -> Credential:
         """
         Creates a credential of an identity. It isn't accepted anywhere until it is registered with providers.
 
@@ -1248,12 +1248,17 @@ class AccessConfiguration(ABC):
         :param address: For providers that deliver their proofs: the address of the identity's inbox they go to.
         :type address: str
 
-        :return: The credential.
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            :class:`IdentityConfiguration`). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
+        :return: The credential. Raises PermissionError if the context isn't allowed to make the change.
         """
 
     @versionadded(version="0.7.0")
     @abstractmethod
-    def register_credential(self, provider: AuthenticationProvider, credential: Credential) -> None:
+    def register_credential(self, provider: AuthenticationProvider, credential: Credential, *,
+                            context: Optional[Context]) -> None:
         """
         Registers a credential with a provider, which then accepts proofs equal to its content.
 
@@ -1263,13 +1268,19 @@ class AccessConfiguration(ABC):
         :param credential: The credential.
         :type credential: Credential
 
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            :class:`IdentityConfiguration`). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
         :return: None. Raises ValueError if the credential is of another kind than the provider accepts, or if its
-            identity isn't of the scope the provider verifies.
+            identity isn't of the scope the provider verifies. Raises PermissionError if the context isn't allowed to
+            make the change.
         """
 
     @versionadded(version="0.7.0")
     @abstractmethod
-    def unregister_credential(self, provider: AuthenticationProvider, credential: Credential) -> None:
+    def unregister_credential(self, provider: AuthenticationProvider, credential: Credential, *,
+                              context: Optional[Context]) -> None:
         """
         Unregisters a credential from a provider.
 
@@ -1279,7 +1290,11 @@ class AccessConfiguration(ABC):
         :param credential: The credential.
         :type credential: Credential
 
-        :return: None
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            :class:`IdentityConfiguration`). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
+        :return: None. Raises PermissionError if the context isn't allowed to make the change.
         """
 
     @versionadded(version="0.7.0")
@@ -1309,7 +1324,7 @@ class AccessConfiguration(ABC):
 
     @versionadded(version="0.7.0")
     @abstractmethod
-    def set_credential_content(self, credential: Credential, content: str) -> None:
+    def set_credential_content(self, credential: Credential, content: str, *, context: Optional[Context]) -> None:
         """
         Changes the content of a credential, e.g., a password change.
 
@@ -1319,12 +1334,17 @@ class AccessConfiguration(ABC):
         :param content: The new content.
         :type content: str
 
-        :return: None
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            :class:`IdentityConfiguration`). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
+        :return: None. Raises PermissionError if the context isn't allowed to make the change.
         """
 
     @versionadded(version="0.7.0")
     @abstractmethod
-    def create_inbox(self, identity: Identity, node: Node, address: str, path: str, name: str = "") -> Inbox:
+    def create_inbox(self, identity: Identity, node: Node, address: str, path: str, name: str = "", *,
+                     context: Optional[Context]) -> Inbox:
         """
         Gives an identity an inbox: a place on a node where data arrives for it, e.g., the one-time proofs of
         providers whose verification is DELIVERED, known to the identity by an opaque address, e.g., a phone number or
@@ -1349,7 +1369,12 @@ class AccessConfiguration(ABC):
         :param name: The name of the inbox within its node. Generated, and so unique, if not provided.
         :type name: str
 
-        :return: The inbox. Raises ValueError if an inbox of the name exists on the node with another path.
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            :class:`IdentityConfiguration`). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
+        :return: The inbox. Raises ValueError if an inbox of the name exists on the node with another path. Raises
+            PermissionError if the context isn't allowed to make the change.
         """
 
     @versionadded(version="0.7.0")
@@ -1366,7 +1391,8 @@ class AccessConfiguration(ABC):
 
     @versionadded(version="0.7.0", reason="Replaces disable_authentication_token.")
     @abstractmethod
-    def disable_credential(self, provider: AuthenticationProvider, credential: Credential, time: float) -> None:
+    def disable_credential(self, provider: AuthenticationProvider, credential: Credential, time: float, *,
+                           context: Optional[Context]) -> None:
         """
         Makes a provider refuse a credential until a time of the platform, e.g., a lockout after failed attempts.
 
@@ -1379,12 +1405,17 @@ class AccessConfiguration(ABC):
         :param time: The time of the platform until which the credential is refused.
         :type time: float
 
-        :return: None
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            :class:`IdentityConfiguration`). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
+        :return: None. Raises PermissionError if the context isn't allowed to make the change.
         """
 
     @versionadded(version="0.7.0", reason="Replaces enable_authentication_token.")
     @abstractmethod
-    def enable_credential(self, provider: AuthenticationProvider, credential: Credential) -> None:
+    def enable_credential(self, provider: AuthenticationProvider, credential: Credential, *,
+                          context: Optional[Context]) -> None:
         """
         Makes a provider accept a disabled credential again.
 
@@ -1394,7 +1425,11 @@ class AccessConfiguration(ABC):
         :param credential: The credential.
         :type credential: Credential
 
-        :return: None
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            :class:`IdentityConfiguration`). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
+        :return: None. Raises PermissionError if the context isn't allowed to make the change.
         """
 
     @versionchanged(version="0.7.0", reason="Added the kind of context the scheme issues.")
@@ -1430,10 +1465,11 @@ class AccessConfiguration(ABC):
         """
 
     @versionchanged(version="0.7.0", reason="Creates credentials of an identity, not tokens of a name, and no longer "
-                                            "sets an access level, which privileges give.")
+                                            "sets an access level, which privileges give. Takes the context the "
+                                            "change is made under.")
     @abstractmethod
-    def create_service_access(self, service: Service, identity: Identity,
-                              contents: Optional[List[str]] = None) -> List[Credential]:
+    def create_service_access(self, service: Service, identity: Identity, contents: Optional[List[str]] = None, *,
+                              context: Optional[Context]) -> List[Credential]:
         """
         A shorthand to let an identity authenticate through the first access scheme of a passive service: creates a
         credential for each of its factors and registers it there.
@@ -1447,7 +1483,12 @@ class AccessConfiguration(ABC):
         :param contents: The contents of the credentials, one for each factor. Generated if not provided.
         :type contents: Optional[List[str]]
 
-        :return: The credentials, one for each factor. Raises ValueError if the service has no access scheme.
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            :class:`IdentityConfiguration`). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
+        :return: The credentials, one for each factor. Raises ValueError if the service has no access scheme. Raises
+            PermissionError if the context isn't allowed to make the change.
         """
 
 
@@ -2010,6 +2051,22 @@ class IdentityConfiguration(ABC):
 
     The identities of a scope are those the environment knows of: the configured ones and the ones created since. A
     platform backed by real systems may know of fewer than exist there.
+
+    Changes of identities, groups, privileges, and scopes, and of credentials and inboxes (see
+    :class:`AccessConfiguration`), take the context they are made under, e.g., the context of the request an actor
+    makes them with, as a real system refuses useradd to an ordinary user. With no context, the environment itself
+    makes the change, e.g., when a scenario is set up, and nothing is checked. A context must be ACTIVE, and in the
+    scope of the change, i.e., of the identity, group, or credential changed, or the scope changed or added to:
+
+    - the scope's own settings, i.e., its trust, identity grants, and anonymous access, need ELEVATED;
+    - the rest needs the privilege IDENTITY_MANAGE of :mod:`cyst.api.logic.privilege`, which ELEVATED implies, e.g., of
+      an account operator;
+    - nobody reaches above themselves: identities and groups with privileges the context's don't cover can't be
+      changed, nor can privileges be given that the context's don't cover;
+    - anyone may manage their own credentials and inboxes, except enabling and disabling credentials.
+
+    The context's privileges count in its own scope. In another scope, e.g., a domain, those of its identity there
+    count, unless the context holds fewer than its identity, e.g., a restricted token.
     """
 
     @abstractmethod
@@ -2044,7 +2101,7 @@ class IdentityConfiguration(ABC):
         """
 
     @abstractmethod
-    def add_trust(self, scope: Scope, trusted: Scope) -> None:
+    def add_trust(self, scope: Scope, trusted: Scope, *, context: Optional[Context]) -> None:
         """
         Makes a scope accept the identities of another scope, e.g., a node joining a domain.
 
@@ -2054,11 +2111,15 @@ class IdentityConfiguration(ABC):
         :param trusted: The scope whose identities are accepted.
         :type trusted: Scope
 
-        :return: None
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            the class's description). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
+        :return: None. Raises PermissionError if the context isn't allowed to make the change.
         """
 
     @abstractmethod
-    def remove_trust(self, scope: Scope, trusted: Scope) -> None:
+    def remove_trust(self, scope: Scope, trusted: Scope, *, context: Optional[Context]) -> None:
         """
         Makes a scope stop accepting the identities of another scope.
 
@@ -2068,7 +2129,11 @@ class IdentityConfiguration(ABC):
         :param trusted: The scope whose identities are no longer accepted.
         :type trusted: Scope
 
-        :return: None
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            the class's description). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
+        :return: None. Raises PermissionError if the context isn't allowed to make the change.
         """
 
     @abstractmethod
@@ -2083,7 +2148,8 @@ class IdentityConfiguration(ABC):
         """
 
     @abstractmethod
-    def create_identity(self, scope: Scope, name: str, identifier: str = "", enabled: bool = True) -> Identity:
+    def create_identity(self, scope: Scope, name: str, identifier: str = "", enabled: bool = True, *,
+                        context: Optional[Context]) -> Identity:
         """
         Creates an identity in a scope.
 
@@ -2101,7 +2167,12 @@ class IdentityConfiguration(ABC):
         :param enabled: Whether the identity can be used.
         :type enabled: bool
 
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            the class's description). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
         :return: The identity. Raises ValueError if the scope already has an identity of the name or the identifier.
+            Raises PermissionError if the context isn't allowed to make the change.
         """
 
     @abstractmethod
@@ -2144,7 +2215,7 @@ class IdentityConfiguration(ABC):
         """
 
     @abstractmethod
-    def rename_identity(self, identity: Identity, name: str) -> None:
+    def rename_identity(self, identity: Identity, name: str, *, context: Optional[Context]) -> None:
         """
         Renames an identity. It stays the same identity, with the same identifier, so what refers to it is unaffected.
 
@@ -2154,12 +2225,16 @@ class IdentityConfiguration(ABC):
         :param name: The new name, unique among the scope's identities.
         :type name: str
 
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            the class's description). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
         :return: None. Raises ValueError if the scope already has an identity of the name, or if the identity is
-            deleted.
+            deleted. Raises PermissionError if the context isn't allowed to make the change.
         """
 
     @abstractmethod
-    def delete_identity(self, identity: Identity) -> None:
+    def delete_identity(self, identity: Identity, *, context: Optional[Context]) -> None:
         """
         Deletes an identity from its scope. What refers to it, e.g., data it owns, keeps referring to it, as files keep
         the UID of a deleted user; the identity no longer has a name.
@@ -2167,11 +2242,15 @@ class IdentityConfiguration(ABC):
         :param identity: The identity.
         :type identity: Identity
 
-        :return: None
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            the class's description). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
+        :return: None. Raises PermissionError if the context isn't allowed to make the change.
         """
 
     @abstractmethod
-    def set_enabled(self, identity: Identity, enabled: bool) -> None:
+    def set_enabled(self, identity: Identity, enabled: bool, *, context: Optional[Context]) -> None:
         """
         Enables or disables an identity. A disabled identity exists, but no one can start acting as it.
 
@@ -2181,7 +2260,12 @@ class IdentityConfiguration(ABC):
         :param enabled: Whether the identity can be used.
         :type enabled: bool
 
-        :return: None. Raises ValueError if the identity is deleted.
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            the class's description). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
+        :return: None. Raises ValueError if the identity is deleted. Raises PermissionError if the context isn't allowed
+            to make the change.
         """
 
     @abstractmethod
@@ -2212,7 +2296,7 @@ class IdentityConfiguration(ABC):
 
 
     @abstractmethod
-    def set_anonymous_access(self, scope: Scope, allowed: bool) -> None:
+    def set_anonymous_access(self, scope: Scope, allowed: bool, *, context: Optional[Context]) -> None:
         """
         Sets whether anonymous callers, i.e., those who presented no identity, count as members of Everyone in a scope,
         e.g., Windows' "Everyone includes Anonymous" or null sessions. It is not allowed unless set.
@@ -2223,7 +2307,11 @@ class IdentityConfiguration(ABC):
         :param allowed: Whether anonymous callers are members of Everyone.
         :type allowed: bool
 
-        :return: None
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            the class's description). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
+        :return: None. Raises PermissionError if the context isn't allowed to make the change.
         """
 
     @abstractmethod
@@ -2238,7 +2326,7 @@ class IdentityConfiguration(ABC):
         """
 
     @abstractmethod
-    def add_identity_grant(self, scope: Scope, grant: IdentityGrant) -> None:
+    def add_identity_grant(self, scope: Scope, grant: IdentityGrant, *, context: Optional[Context]) -> None:
         """
         Adds an identity grant to a scope: who may assume which identity there, and with whose proof, e.g., a line of
         sudoers. A node's scope starts with a default grant, unless configured otherwise: anyone may assume any of its
@@ -2250,11 +2338,16 @@ class IdentityConfiguration(ABC):
         :param grant: The grant. Its subject must be of the scope or of a scope it trusts, and its target of the scope.
         :type grant: IdentityGrant
 
-        :return: None. Raises ValueError if the subject or the target can't be used in the scope.
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            the class's description). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
+        :return: None. Raises ValueError if the subject or the target can't be used in the scope. Raises PermissionError
+            if the context isn't allowed to make the change.
         """
 
     @abstractmethod
-    def remove_identity_grant(self, scope: Scope, grant: IdentityGrant) -> None:
+    def remove_identity_grant(self, scope: Scope, grant: IdentityGrant, *, context: Optional[Context]) -> None:
         """
         Removes an identity grant from a scope.
 
@@ -2264,7 +2357,11 @@ class IdentityConfiguration(ABC):
         :param grant: The grant.
         :type grant: IdentityGrant
 
-        :return: None
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            the class's description). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
+        :return: None. Raises PermissionError if the context isn't allowed to make the change.
         """
 
     @abstractmethod
@@ -2291,7 +2388,7 @@ class IdentityConfiguration(ABC):
         """
 
     @abstractmethod
-    def create_group(self, scope: Scope, name: str, identifier: str = "") -> Group:
+    def create_group(self, scope: Scope, name: str, identifier: str = "", *, context: Optional[Context]) -> Group:
         """
         Creates a group in a scope.
 
@@ -2305,7 +2402,12 @@ class IdentityConfiguration(ABC):
             assigns one it has never assigned to a group before.
         :type identifier: str
 
-        :return: The group. Raises ValueError if the scope already has a group of the name or the identifier.
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            the class's description). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
+        :return: The group. Raises ValueError if the scope already has a group of the name or the identifier. Raises
+            PermissionError if the context isn't allowed to make the change.
         """
 
     @abstractmethod
@@ -2348,7 +2450,7 @@ class IdentityConfiguration(ABC):
         """
 
     @abstractmethod
-    def rename_group(self, group: Group, name: str) -> None:
+    def rename_group(self, group: Group, name: str, *, context: Optional[Context]) -> None:
         """
         Renames a group. It stays the same group, with the same identifier and members.
 
@@ -2358,12 +2460,16 @@ class IdentityConfiguration(ABC):
         :param name: The new name, unique among the scope's groups.
         :type name: str
 
-        :return: None. Raises ValueError if the scope already has a group of the name, if the group is deleted, or if
-            it is a well-known group.
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            the class's description). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
+        :return: None. Raises ValueError if the scope already has a group of the name, if the group is deleted, or if it
+            is a well-known group. Raises PermissionError if the context isn't allowed to make the change.
         """
 
     @abstractmethod
-    def delete_group(self, group: Group) -> None:
+    def delete_group(self, group: Group, *, context: Optional[Context]) -> None:
         """
         Deletes a group. What refers to it, e.g., an access list, keeps its identifier, which no longer has a name, and
         it has no members.
@@ -2371,11 +2477,16 @@ class IdentityConfiguration(ABC):
         :param group: The group.
         :type group: Group
 
-        :return: None. Raises ValueError for a well-known group.
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            the class's description). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
+        :return: None. Raises ValueError for a well-known group. Raises PermissionError if the context isn't allowed to
+            make the change.
         """
 
     @abstractmethod
-    def add_member(self, group: Group, member: Union[Identity, Group]) -> None:
+    def add_member(self, group: Group, member: Union[Identity, Group], *, context: Optional[Context]) -> None:
         """
         Adds a member to a group: an identity or a group of the group's scope, or of a scope the group's scope trusts.
 
@@ -2385,12 +2496,17 @@ class IdentityConfiguration(ABC):
         :param member: The identity or group to add.
         :type member: Union[Identity, Group]
 
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            the class's description). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
         :return: None. Raises ValueError if the member's scope isn't trusted by the group's, if the group or the member
-            is deleted, or if the group is a well-known group, whose membership is computed.
+            is deleted, or if the group is a well-known group, whose membership is computed. Raises PermissionError if
+            the context isn't allowed to make the change.
         """
 
     @abstractmethod
-    def remove_member(self, group: Group, member: Union[Identity, Group]) -> None:
+    def remove_member(self, group: Group, member: Union[Identity, Group], *, context: Optional[Context]) -> None:
         """
         Removes a member from a group.
 
@@ -2400,7 +2516,12 @@ class IdentityConfiguration(ABC):
         :param member: The identity or group to remove.
         :type member: Union[Identity, Group]
 
-        :return: None. Raises ValueError for a well-known group.
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            the class's description). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
+        :return: None. Raises ValueError for a well-known group. Raises PermissionError if the context isn't allowed to
+            make the change.
         """
 
     @abstractmethod
@@ -2432,7 +2553,8 @@ class IdentityConfiguration(ABC):
     # ------------------------------------------------------------------------------------------------------------------
     # Privileges
     @abstractmethod
-    def set_privileges(self, holder: Union[Identity, Group], privileges: Privileges) -> None:
+    def set_privileges(self, holder: Union[Identity, Group], privileges: Privileges, *,
+                       context: Optional[Context]) -> None:
         """
         Sets the privileges an identity or a group holds in its scope. An identity holds LIMITED unless set otherwise,
         a group NONE.
@@ -2443,8 +2565,12 @@ class IdentityConfiguration(ABC):
         :param privileges: The privileges.
         :type privileges: Privileges
 
-        :return: None. Raises ValueError if the privileges grant names with another level than LIMITED, or exclude
-            names with another level than ELEVATED.
+        :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
+            the class's description). None for the environment itself, e.g., setting up a scenario.
+        :type context: Optional[Context]
+
+        :return: None. Raises ValueError if the privileges grant names with another level than LIMITED, or exclude names
+            with another level than ELEVATED. Raises PermissionError if the context isn't allowed to make the change.
         """
 
     @abstractmethod

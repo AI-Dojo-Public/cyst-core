@@ -346,7 +346,7 @@ class OperationTest(ContextTestCase):
         session = self.session()
         user1 = self.context.establish(session, "user1", ["pw1"]).identity
 
-        self._env.configuration.identity.set_privileges(user1, Privileges(Level.ELEVATED))
+        self._env.configuration.identity.set_privileges(user1, Privileges(Level.ELEVATED), context=None)
 
         self.assertEqual(self.first(session).privileges.level, Level.LIMITED)
 
@@ -478,9 +478,9 @@ class AssumeTest(ContextTestCase):
         grant = IdentityGrant(identity.get_identity(scope, "user2"), identity.get_identity(scope, "svc"),
                               GrantProof.NONE)
 
-        identity.add_identity_grant(scope, grant)
+        identity.add_identity_grant(scope, grant, context=None)
         self.assertIsNotNone(self.context.assume(user2, "svc", []))
-        identity.remove_identity_grant(scope, grant)
+        identity.remove_identity_grant(scope, grant, context=None)
         self.assertNotIn(grant, identity.identity_grants(scope))
 
 
@@ -492,11 +492,11 @@ class WheelTest(ContextTestCase):
         scope = identity.get_scope(self.target)
         for grant in identity.identity_grants(scope):
             if grant.subject is identity.everyone:
-                identity.remove_identity_grant(scope, grant)
-        wheel = identity.create_group(scope, "wheel")
-        identity.add_member(wheel, identity.get_identity(scope, "user2"))
+                identity.remove_identity_grant(scope, grant, context=None)
+        wheel = identity.create_group(scope, "wheel", context=None)
+        identity.add_member(wheel, identity.get_identity(scope, "user2"), context=None)
         identity.add_identity_grant(scope, IdentityGrant(wheel, identity.get_identity(scope, "root"),
-                                                         GrantProof.TARGET))
+                                                         GrantProof.TARGET), context=None)
         user1_session = self.send("192.168.0.2", "ssh", "cyst:network:create_session", identity="user1",
                                   proofs=["pw1"]).session
 

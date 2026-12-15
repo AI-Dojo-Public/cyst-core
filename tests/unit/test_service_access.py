@@ -95,10 +95,12 @@ class TemplateTest(ServiceAccessTestCase):
     def test_0001_granting_access_on_one_service_changes_only_it(self):
         identity = self._env.configuration.identity
         intruder_alpha = identity.create_identity(identity.get_scope(self.general.get_object_by_id("alpha", Node)),
-                                                  "intruder")
-        identity.create_identity(identity.get_scope(self.general.get_object_by_id("beta", Node)), "intruder")
+                                                  "intruder", context=None)
+        identity.create_identity(identity.get_scope(self.general.get_object_by_id("beta", Node)), "intruder",
+                                 context=None)
 
-        self._env.configuration.access.create_service_access(self.service("alpha.ssh"), intruder_alpha, ["letmein"])
+        self._env.configuration.access.create_service_access(self.service("alpha.ssh"), intruder_alpha,
+                                                             ["letmein"], context=None)
 
         self.assertIsInstance(self.authenticate("alpha.ssh", "intruder", "letmein"), Context)
         self.assertIsNone(self.authenticate("beta.ssh", "intruder", "letmein"))

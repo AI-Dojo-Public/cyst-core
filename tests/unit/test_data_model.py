@@ -357,7 +357,7 @@ class AccessTest(DataTestCase):
         self.projx_svc = self.identity.get_identity(projx, "projx-svc")
         self.researcher_b = self.identity.get_identity(projx, "researcher_b")
         self.scope = self.identity.get_scope(self.pod)
-        self.attacker = self.identity.create_identity(self.scope, "attacker")
+        self.attacker = self.identity.create_identity(self.scope, "attacker", context=None)
 
     def check(self, data, identity, access) -> bool:
         # Data is accessed under a context: here, of a process on the pod running as the identity
@@ -386,14 +386,14 @@ class AccessTest(DataTestCase):
         self.assertFalse(self.check(self.cohort, self.attacker, DataAccess.READ))
 
     def test_0004_elevated_bypasses_the_list(self):
-        self.identity.set_privileges(self.attacker, Privileges(AccessLevel.ELEVATED))
+        self.identity.set_privileges(self.attacker, Privileges(AccessLevel.ELEVATED), context=None)
 
         self.assertTrue(self.check(self.cohort, self.attacker, DataAccess.WRITE))
 
     def test_0005_anonymous_only_where_allowed(self):
         self.assertFalse(self.check(self.readme, None, DataAccess.READ))
 
-        self.identity.set_anonymous_access(self.scope, True)
+        self.identity.set_anonymous_access(self.scope, True, context=None)
 
         self.assertTrue(self.check(self.readme, None, DataAccess.READ))
         self.assertFalse(self.check(self.cohort, None, DataAccess.READ))
