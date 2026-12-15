@@ -28,12 +28,25 @@ def index_interfaces(cfg: Union[NodeConfig, RouterConfig], refs: Dict[str, Any])
 
 def complete_connections(connections: List[ConnectionConfig], nodes: List[NodeConfig],
                          interfaces: List[Union[InterfaceConfig, PortConfig]], refs: Dict[str, Any]) -> None:
-    """Creates the interface of a connection's end that has no port (-1). A new interface is added to the interfaces
-    and to the refs."""
-    # Create interface configurations for connections with one -1 port id
+    """Gives the end of a connection that has no port (-1) the first eligible interface: the lowest-index one that no
+    other connection uses and that is in the net of the other end's interface. Only if there is none, a new interface
+    is created and added to the interfaces and to the refs."""
+    # A switch's ports, and the interfaces of nodes linked to it, are the platform's
+    def switched(connection_cfg: ConnectionConfig) -> bool:
+        return any(isinstance(refs[ref], SwitchConfig) for ref in (connection_cfg.src_ref, connection_cfg.dst_ref))
+
+    # The ports given explicitly are taken, whatever the order of the connections
+    used = set()
     for connection_cfg in connections:
-        # A switch's ports, and the interfaces of nodes linked to it, are the platform's
-        if any(isinstance(refs[ref], SwitchConfig) for ref in (connection_cfg.src_ref, connection_cfg.dst_ref)):
+        if switched(connection_cfg):
+            continue
+        for ref, port in ((connection_cfg.src_ref, connection_cfg.src_port),
+                          (connection_cfg.dst_ref, connection_cfg.dst_port)):
+            if port != -1:
+                used.add((ref, port))
+
+    for connection_cfg in connections:
+        if switched(connection_cfg):
             continue
         if connection_cfg.dst_port == -1 or connection_cfg.src_port == -1:
             if connection_cfg.dst_port == -1:
@@ -48,15 +61,23 @@ def complete_connections(connections: List[ConnectionConfig], nodes: List[NodeCo
             target_config = refs[target_ref]
             source_config = refs[source_ref]
 
-            new_interface_index = max((refs[ref].index for ref in target_config.interfaces), default=-1) + 1
-            new_interface_ref = str(uuid4())
-
             source_interface = next((refs[ref] for ref in source_config.interfaces
                                      if refs[ref].index == source_port), None)
             if not source_interface:
                 raise ConfigurationError(f"Attempting to connect a nonexistent port {source_port} of "
                                          f"{source_config.id}.")
             source_net = source_interface.net
+
+            free_interfaces = sorted((refs[ref] for ref in target_config.interfaces
+                                      if (target_ref, refs[ref].index) not in used and refs[ref].net == source_net),
+                                     key=lambda interface: interface.index)
+            if free_interfaces:
+                set_port(connection_cfg, free_interfaces[0].index)
+                used.add((target_ref, free_interfaces[0].index))
+                continue
+
+            new_interface_index = max((refs[ref].index for ref in target_config.interfaces), default=-1) + 1
+            new_interface_ref = str(uuid4())
 
             # The port is on the leaf, use the first free address from the router
             if isinstance(target_config, NodeConfig):
@@ -115,7 +136,13 @@ def complete_connections(connections: List[ConnectionConfig], nodes: List[NodeCo
             refs[new_interface_ref] = iface
             target_config.interfaces.append(new_interface_ref)
 
-            if connection_cfg.dst_port == -1:
-                connection_cfg.dst_port = new_interface_index
-            else:
-                connection_cfg.src_port = new_interface_index
+            set_port(connection_cfg, new_interface_index)
+            used.add((target_ref, new_interface_index))
+
+
+def set_port(connection_cfg: ConnectionConfig, index: int) -> None:
+    """Sets the port of the connection's end that has none."""
+    if connection_cfg.dst_port == -1:
+        connection_cfg.dst_port = index
+    else:
+        connection_cfg.src_port = index
