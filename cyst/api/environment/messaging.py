@@ -1,11 +1,10 @@
 from abc import ABC, abstractmethod
 from deprecated.sphinx import versionchanged, versionadded
 from netaddr import IPAddress
-from typing import Any, Optional, Union, Dict
+from typing import Any, Optional, Union, Dict, List
 
 from cyst.api.environment.message import Message, Request, Response, Status, Signal, ComponentState
 from cyst.api.logic.action import Action
-from cyst.api.logic.access import Authorization, AuthenticationTarget, AuthenticationToken
 from cyst.api.network.session import Session, SessionKind
 from cyst.api.utils.duration import Duration, secs
 
@@ -35,9 +34,10 @@ class EnvironmentMessaging(ABC):
 
     @abstractmethod
     @versionchanged(version="0.6.0", reason="Added original request parameter to enable request copying")
+    @versionchanged(version="0.7.0", reason="Authentication tokens replace auth.")
     def create_request(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Optional[Action] = None,
                        session: Optional[Session] = None,
-                       auth: Optional[Union[Authorization, AuthenticationToken]] = None,
+                       tokens: Optional[List[str]] = None,
                        original_request: Optional[Request] = None) -> Request:
         """
         Creates a message of type REQUEST. This function is a domain of active services.
@@ -57,11 +57,9 @@ class EnvironmentMessaging(ABC):
         :param session: An optional session to use for a routing of this message.
         :type session: Session
 
-        :param auth: Either authentication or authorization token to use for this message. If an authentication token
-            is provided and the type of action is _not_ meta:authenticate, then the system will internally attempt to
-            obtain an authorization by means of the meta:authenticate action and the proceed with the original action.
-            More in the description of the authentication/authorization framework.
-        :type auth: Union[Authorization, AuthenticationToken]
+        :param tokens: The authentication tokens the request presents, by their content, e.g., a session cookie a
+            login issued, or one found on a compromised node.
+        :type tokens: Optional[List[str]]
 
         :param original_request: If provided, values from the original request are used to fill blanks in the new
             request. This is seldom needed in agent's code and is more useful when creating behavioral models.
@@ -72,8 +70,9 @@ class EnvironmentMessaging(ABC):
 
     @abstractmethod
     @versionchanged(version="0.6.0", reason="Added original response parameter to enable response copying")
-    def create_response(self, request: Request, status: Status, content: Optional[Any] = None, session: Optional[Session] = None,
-                        auth: Optional[Union[Authorization, AuthenticationTarget]] = None,
+    @versionchanged(version="0.7.0", reason="Authentication tokens replace auth.")
+    def create_response(self, request: Request, status: Status, content: Optional[Any] = None,
+                        session: Optional[Session] = None, tokens: Optional[List[str]] = None,
                         original_response: Optional[Response] = None) -> Response:
         """
         Creates a message of type RESPONSE. This response is always created from a request.
@@ -94,10 +93,10 @@ class EnvironmentMessaging(ABC):
             the response. Otherwise, the message would not be correctly routed.
         :type session: Session
 
-        :param auth: By convention, this parameter should be the original request's authorization token, unless the
-            request resulted in a creation of a new authorization token, or unless the request-response is a part of
-            a multi-factor authentication (in which case an Authenticationtarget is returned).
-        :type auth: Optional[Union[Authorization, AuthenticationTarget]]
+        :param tokens: The authentication tokens the destination issues, e.g., on a login (see
+            :func:`cyst.api.environment.configuration.ContextConfiguration.get_token`). Not the tokens the request
+            presented, which aren't sent back.
+        :type tokens: Optional[List[str]]
 
         :param original_response: If provided, values from the original response are used to fill blanks in the new
             request. This is seldom needed in agent's code and is more useful when creating behavioral models.

@@ -8,7 +8,9 @@ from cyst.api.environment.configuration import (
     ActionConfiguration,
     AccessConfiguration,
     PhysicalConfiguration,
-    DataConfiguration
+    DataConfiguration,
+    IdentityConfiguration,
+    ContextConfiguration
 )
 
 class EnvironmentConfigurationImpl(EnvironmentConfiguration):
@@ -23,6 +25,8 @@ class EnvironmentConfigurationImpl(EnvironmentConfiguration):
         self._access = platform.access
         self._physical = physical
         self._data = platform.data
+        self._identity = platform.identity
+        self._context = platform.context
 
     @property
     def general(self) -> GeneralConfiguration:
@@ -59,3 +63,11 @@ class EnvironmentConfigurationImpl(EnvironmentConfiguration):
     @property
     def data(self) -> DataConfiguration:
         return self._data
+
+    @property
+    def identity(self) -> IdentityConfiguration:
+        return self._identity
+
+    @property
+    def context(self) -> ContextConfiguration:
+        return self._context

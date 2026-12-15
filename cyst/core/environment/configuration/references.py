@@ -6,7 +6,6 @@ from types import UnionType
 from typing import Any, Dict, Iterable, Optional, Union, get_args, get_origin, get_type_hints
 
 from cyst.api.configuration.configuration import ConfigItem
-from cyst.api.configuration.logic.access import AuthenticationTokenConfig
 from cyst.api.environment.errors import ConfigurationError
 
 
@@ -59,12 +58,6 @@ def resolve(refs: Dict[str, Any], item: ConfigItem, resolving: Optional[set] = N
     if item.ref in resolving:
         return item
     resolving.add(item.ref)
-
-    # The platform takes the providers of authentication tokens as refs. They are checked, not replaced.
-    if isinstance(item, AuthenticationTokenConfig):
-        for provider in item.providers:
-            referenced(refs, item, "providers", provider)
-        return item
 
     for key, is_list in reference_fields(type(item)).items():
         value = getattr(item, key, None)

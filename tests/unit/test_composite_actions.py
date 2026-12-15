@@ -115,33 +115,33 @@ class CAMModel(BehavioralModel):
 
     async def process_composite_noop_action(self, message: Request) -> Tuple[Duration, Response]:
         response = self._messaging.create_response(message, status=Status(StatusOrigin.SYSTEM, StatusValue.SUCCESS),
-                                                   content="Noop action finished", session=message.session, auth=message.auth)
+                                                   content="Noop action finished", session=message.session)
         return secs(1), response
 
     async def process_composite_noop_action_2(self, message: Request) -> Tuple[Duration, Response]:
         action = self._action_store.get("cam:composite:noop_action")
         request = self._messaging.create_request(message.dst_ip, message.dst_service, action, message.session,
-                                                 message.auth, message)
+                                                 message.tokens, message)
         await self._cam.call_action(request, secs(0))
         response = self._messaging.create_response(message, status=Status(StatusOrigin.SYSTEM, StatusValue.SUCCESS),
-                                                   content="Noop action 2 finished", session=message.session, auth=message.auth)
+                                                   content="Noop action 2 finished", session=message.session)
         return secs(1), response
 
     async def process_composite_delay_action(self, message: Request) -> Tuple[Duration, Response]:
         await self._cam.delay(secs(10))
 
         response = self._messaging.create_response(message, status=Status(StatusOrigin.SYSTEM, StatusValue.SUCCESS),
-                                                   content="Delay action finished", session=message.session, auth=message.auth)
+                                                   content="Delay action finished", session=message.session)
         return secs(1), response
 
     async def process_composite_simple_action(self, message: Request) -> Tuple[Duration, Response]:
         action = self._action_store.get("cyst:test:echo_success")
         request = self._messaging.create_request(message.dst_ip, message.dst_service, action, message.session,
-                                                 message.auth, message)
+                                                 message.tokens, message)
         await self._cam.call_action(request, secs(0))
 
         response = self._messaging.create_response(message, status=Status(StatusOrigin.SYSTEM, StatusValue.SUCCESS),
-                                                   content="Simple action finished", session=message.session, auth=message.auth)
+                                                   content="Simple action finished", session=message.session)
         return secs(1), response
 
     async def process_composite_scan_net(self, message: Request) -> Tuple[Duration, Response]:
@@ -174,7 +174,7 @@ class CAMModel(BehavioralModel):
         }
 
         response = self._messaging.create_response(message, status=Status(StatusOrigin.NETWORK, StatusValue.SUCCESS),
-                                                   content=content, session=message.session, auth=message.auth)
+                                                   content=content, session=message.session)
 
         # Time represents a delay on top of all the time it took to process
         return secs(0), response
@@ -234,7 +234,7 @@ class CAMModel(BehavioralModel):
 
     def process_direct_scan_host(self, message: Request, node: Node):
         response = self._messaging.create_response(message, status=Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
-                                                   session=message.session, auth=message.auth)
+                                                   session=message.session)
 
         return secs(1), response
 

@@ -8,7 +8,7 @@ from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.environment.clock import Clock
 from cyst.api.environment.configuration import EnvironmentConfiguration, GeneralConfiguration, NodeConfiguration, \
     ServiceConfiguration, NetworkConfiguration, ExploitConfiguration, AccessConfiguration, ActionConfiguration, \
-    PhysicalConfiguration, DataConfiguration
+    PhysicalConfiguration, DataConfiguration, IdentityConfiguration, ContextConfiguration
 from cyst.api.environment.infrastructure import EnvironmentInfrastructure
 from cyst.api.environment.message import Message, MessageType, Timeout
 from cyst.api.environment.messaging import EnvironmentMessaging
@@ -24,6 +24,8 @@ from cyst.platform.host.service import Service, ServiceImpl
 from cyst.platform.environment.clock import PlatformClock
 from cyst.platform.environment.configuration_access import AccessConfigurationImpl
 from cyst.platform.environment.configuration_data import DataConfigurationImpl
+from cyst.platform.environment.configuration_identity import IdentityConfigurationImpl
+from cyst.platform.environment.configuration_context import ContextConfigurationImpl
 from cyst.platform.environment.configuration_general import GeneralConfigurationImpl
 from cyst.platform.environment.configuration_network import NetworkConfigurationImpl
 from cyst.platform.environment.configuration_node import NodeConfigurationImpl
@@ -71,6 +73,8 @@ class CYSTPlatform(Platform, EnvironmentConfiguration):
         self._node_configuration = NodeConfigurationImpl(self)
         self._service_configuration = ServiceConfigurationImpl(self)
         self._data_configuration = DataConfigurationImpl(self)
+        self._identity_configuration = IdentityConfigurationImpl(self)
+        self._context_configuration = ContextConfigurationImpl(self)
 
         self._network = Network(self._general_configuration)
         self._sessions_to_add: List[Tuple[str, List[Union[str, Node]], Optional[str], Optional[str], Optional[Session], bool, Optional[str]]] = []
@@ -163,6 +167,14 @@ class CYSTPlatform(Platform, EnvironmentConfiguration):
     @property
     def data(self) -> DataConfiguration:
         return self._data_configuration
+
+    @property
+    def identity(self) -> IdentityConfiguration:
+        return self._identity_configuration
+
+    @property
+    def context(self) -> ContextConfiguration:
+        return self._context_configuration
 
     # ------------------------------------------------------------------------------------------------------------------
     @property

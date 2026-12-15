@@ -129,10 +129,9 @@ def _create_session_from_message(self: CYSTPlatform, message: Message, reverse_d
                                   kind: SessionKind = SessionKind.PROXY) -> Session:
     message = MessageImpl.cast_from(message)
 
-    if message.auth:
-        owner = message.auth.identity
-    else:
-        owner = message.dst_service
+    # The session's owner is a name, until sessions stop having owners; what a session runs as is the context bound at
+    # its end
+    owner = message.dst_service
     # The hops the request took outside its session
     path = message.transit.routed
     parent = message.session

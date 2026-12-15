@@ -3,11 +3,12 @@ import unittest
 from netaddr import IPAddress, IPNetwork
 
 from cyst.api.configuration import AuthenticationProviderConfig, PassiveServiceConfig, AccessSchemeConfig, \
-    AuthorizationDomainConfig, AuthorizationDomainType, AuthorizationConfig, NodeConfig, InterfaceConfig, \
+    IdentityConfig, CredentialConfig, NodeConfig, InterfaceConfig, \
     ActiveServiceConfig, RouterConfig, ConnectionConfig, FirewallConfig, FirewallChainConfig
 from cyst.api.host.service import Service
-from cyst.api.logic.access import AccessLevel, AuthenticationProviderType, AuthenticationTokenType, \
-    AuthenticationTokenSecurity, AuthenticationProvider, AuthenticationToken, Authorization
+from cyst.api.logic.access import AccessLevel, AuthenticationProviderType, CredentialType, CredentialSecurity, \
+    AuthenticationProvider
+from cyst.api.logic.privilege import Privileges
 from cyst.api.environment.environment import Environment
 from cyst.api.environment.control import EnvironmentState
 from cyst.api.environment.configuration import ServiceParameter
@@ -21,8 +22,8 @@ from cyst_services.scripted_actor.main import ScriptedActorControl
 
 local_password_auth = AuthenticationProviderConfig(
     provider_type=AuthenticationProviderType.LOCAL,
-    token_type=AuthenticationTokenType.PASSWORD,
-    token_security=AuthenticationTokenSecurity.SEALED,
+    credential_type=CredentialType.PASSWORD,
+    credential_security=CredentialSecurity.SEALED,
     timeout=secs(30)
 )
 
@@ -33,22 +34,15 @@ ssh_service = PassiveServiceConfig(
     local=False,
     access_level=AccessLevel.ELEVATED,
     authentication_providers=[local_password_auth("openssh_local_auth", id="openssh_local_auth_id")],
-    access_schemes=[AccessSchemeConfig(
-        authentication_providers=["openssh_local_auth"],
-        authorization_domain=AuthorizationDomainConfig(
-            type=AuthorizationDomainType.LOCAL,
-            authorizations=[
-                AuthorizationConfig("root", AccessLevel.ELEVATED)
-            ]
-        )
-    )],
+    access_schemes=[AccessSchemeConfig(authentication_providers=["openssh_local_auth"])],
     parameters=[
-        (ServiceParameter.ENABLE_SESSION, True),
-        (ServiceParameter.SESSION_ACCESS_LEVEL, AccessLevel.LIMITED)
+        (ServiceParameter.ENABLE_SESSION, True)
     ]
 )
 
 target1 = NodeConfig(name="target1", active_services=[], passive_services=[ssh_service],
+                     identities=[IdentityConfig("root", privileges=Privileges(AccessLevel.ELEVATED),
+                                                credentials=[CredentialConfig(["openssh_local_auth"], content="toor")])],
                      traffic_processors=[],
                      shell="bash", interfaces=[InterfaceConfig(IPAddress("192.168.0.3"), IPNetwork("192.168.0.1/24"))])
 
@@ -119,8 +113,6 @@ class TestMETAIntegration(unittest.TestCase):
         cls._attacker: ScriptedActorControl = cls._env.configuration.service.get_service_interface(
             attacker_service.active_service, ScriptedActorControl)
 
-        # The token the access scheme of openssh created for root
-        cls._ssh_token = cls._env.configuration.general.get_object_by_id("openssh_local_auth_id.root", AuthenticationToken)
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -140,26 +132,13 @@ class TestMETAIntegration(unittest.TestCase):
         self.assertTrue(message.content and isinstance(message.content, Node), "Received a node description back")
 
         # Remote inspection
-        # Connect the attacker to the target
-        action = self._actions["meta:authenticate"]
-        action.parameters["auth_token"].value = self._ssh_token
-        target = self._target.interfaces[0].ip
-
-        self._attacker.execute_action(str(target), "openssh", action, auth=self._ssh_token)
-
-        result, state, _ = self._env.control.run()
-        message = self._attacker.get_last_response()
-
-        self.assertEqual((result, state), (True, EnvironmentState.PAUSED), "Task ran and was successfully paused.")
-        self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS), "Action was successful")
-        self.assertTrue(message.auth and isinstance(message.auth, Authorization), "Received a session back")
-
-        auth = message.auth
-
+        # Connect the attacker to the target: an SSH login, whose session carries root's context
         action = self._actions["cyst:network:create_session"]
+        action.parameters["identity"].value = "root"
+        action.parameters["proofs"].value = ["toor"]
         target = self._target.interfaces[0].ip
 
-        self._attacker.execute_action(str(target), "openssh", action, auth=auth)
+        self._attacker.execute_action(str(target), "openssh", action)
 
         result, state, _ = self._env.control.run()
         message = self._attacker.get_last_response()

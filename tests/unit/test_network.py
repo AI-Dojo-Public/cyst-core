@@ -5,7 +5,7 @@ from netaddr import IPAddress, IPNetwork
 from typing import List
 
 from cyst.api.configuration import AuthenticationProviderConfig, PassiveServiceConfig, AccessSchemeConfig, \
-    AuthorizationDomainConfig, AuthorizationDomainType, AuthorizationConfig, NodeConfig, InterfaceConfig, \
+    NodeConfig, InterfaceConfig, \
     ActiveServiceConfig, RouterConfig, ConnectionConfig, FirewallConfig, FirewallChainConfig, FirewallChainType, \
     SessionConfig
 from cyst.api.configuration.network.elements import RouteConfig
@@ -15,8 +15,8 @@ from cyst.api.environment.message import StatusOrigin, StatusValue, Status, Mess
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import Service, ActiveService
-from cyst.api.logic.access import AccessLevel, AuthenticationProviderType, AuthenticationTokenType, \
-    AuthenticationTokenSecurity
+from cyst.api.logic.access import AccessLevel, AuthenticationProviderType, CredentialType, \
+    CredentialSecurity
 from cyst.api.network.elements import Route
 from cyst.api.network.firewall import FirewallRule, FirewallPolicy
 from cyst.api.network.node import Node
@@ -281,8 +281,8 @@ class TestSessions(unittest.TestCase):
         local_password_auth = AuthenticationProviderConfig \
                 (
                 provider_type=AuthenticationProviderType.LOCAL,
-                token_type=AuthenticationTokenType.PASSWORD,
-                token_security=AuthenticationTokenSecurity.SEALED,
+                credential_type=CredentialType.PASSWORD,
+                credential_security=CredentialSecurity.SEALED,
                 timeout=secs(30)
             )
 
@@ -295,17 +295,10 @@ class TestSessions(unittest.TestCase):
                 access_level=AccessLevel.LIMITED,
                 authentication_providers=["ssh_pwd_auth"],
                 parameters=[
-                    (ServiceParameter.ENABLE_SESSION, True),
-                    (ServiceParameter.SESSION_ACCESS_LEVEL, AccessLevel.LIMITED)
+                    (ServiceParameter.ENABLE_SESSION, True)
                 ],
                 access_schemes=[AccessSchemeConfig(
-                    authentication_providers=["ssh_pwd_auth"],
-                    authorization_domain=AuthorizationDomainConfig(
-                        type=AuthorizationDomainType.LOCAL,
-                        authorizations=[
-                            AuthorizationConfig("root", AccessLevel.ELEVATED)
-                        ]
-                    )
+                    authentication_providers=["ssh_pwd_auth"]
                 )]
             )
 
@@ -317,13 +310,7 @@ class TestSessions(unittest.TestCase):
             access_level=AccessLevel.LIMITED,
             authentication_providers=["bash_login"],
             access_schemes=[AccessSchemeConfig(
-                authentication_providers=["bash_login"],
-                authorization_domain=AuthorizationDomainConfig(
-                    type=AuthorizationDomainType.LOCAL,
-                    authorizations=[
-                        AuthorizationConfig("root", AccessLevel.ELEVATED)
-                    ]
-                )
+                authentication_providers=["bash_login"]
             )]
         )
 
@@ -340,17 +327,10 @@ class TestSessions(unittest.TestCase):
                         access_level=AccessLevel.LIMITED,
                         authentication_providers=[local_password_auth("t1_ssh_pwd_auth")],
                         parameters=[
-                            (ServiceParameter.ENABLE_SESSION, True),
-                            (ServiceParameter.SESSION_ACCESS_LEVEL, AccessLevel.LIMITED)
+                            (ServiceParameter.ENABLE_SESSION, True)
                         ],
                         access_schemes=[AccessSchemeConfig(
-                            authentication_providers=["t1_ssh_pwd_auth"],
-                            authorization_domain=AuthorizationDomainConfig(
-                                type=AuthorizationDomainType.LOCAL,
-                                authorizations=[
-                                    AuthorizationConfig("root", AccessLevel.ELEVATED)
-                                ]
-                            )
+                            authentication_providers=["t1_ssh_pwd_auth"]
                         )]
                     ),
 
@@ -362,13 +342,7 @@ class TestSessions(unittest.TestCase):
                     access_level=AccessLevel.LIMITED,
                     authentication_providers=[local_password_auth("t1_bash_login")],
                     access_schemes=[AccessSchemeConfig(
-                        authentication_providers=["t1_bash_login"],
-                        authorization_domain=AuthorizationDomainConfig(
-                            type=AuthorizationDomainType.LOCAL,
-                            authorizations=[
-                                AuthorizationConfig("root", AccessLevel.ELEVATED)
-                            ]
-                        )
+                        authentication_providers=["t1_bash_login"]
                     )]
                 )
 
@@ -392,17 +366,10 @@ class TestSessions(unittest.TestCase):
                         access_level=AccessLevel.LIMITED,
                         authentication_providers=[local_password_auth("t2_ssh_pwd_auth")],
                         parameters=[
-                            (ServiceParameter.ENABLE_SESSION, True),
-                            (ServiceParameter.SESSION_ACCESS_LEVEL, AccessLevel.LIMITED)
+                            (ServiceParameter.ENABLE_SESSION, True)
                         ],
                         access_schemes=[AccessSchemeConfig(
-                            authentication_providers=["t2_ssh_pwd_auth"],
-                            authorization_domain=AuthorizationDomainConfig(
-                                type=AuthorizationDomainType.LOCAL,
-                                authorizations=[
-                                    AuthorizationConfig("root", AccessLevel.ELEVATED)
-                                ]
-                            )
+                            authentication_providers=["t2_ssh_pwd_auth"]
                         )]
                     ),
 
@@ -414,13 +381,7 @@ class TestSessions(unittest.TestCase):
                     access_level=AccessLevel.LIMITED,
                     authentication_providers=[local_password_auth("t2_bash_login")],
                     access_schemes=[AccessSchemeConfig(
-                        authentication_providers=["t2_bash_login"],
-                        authorization_domain=AuthorizationDomainConfig(
-                            type=AuthorizationDomainType.LOCAL,
-                            authorizations=[
-                                AuthorizationConfig("root", AccessLevel.ELEVATED)
-                            ]
-                        )
+                        authentication_providers=["t2_bash_login"]
                     )]
                 )
             ],
@@ -443,17 +404,10 @@ class TestSessions(unittest.TestCase):
                         access_level=AccessLevel.LIMITED,
                         authentication_providers=[local_password_auth("t3_ssh_pwd_auth")],
                         parameters=[
-                            (ServiceParameter.ENABLE_SESSION, True),
-                            (ServiceParameter.SESSION_ACCESS_LEVEL, AccessLevel.LIMITED)
+                            (ServiceParameter.ENABLE_SESSION, True)
                         ],
                         access_schemes=[AccessSchemeConfig(
-                            authentication_providers=["t3_ssh_pwd_auth"],
-                            authorization_domain=AuthorizationDomainConfig(
-                                type=AuthorizationDomainType.LOCAL,
-                                authorizations=[
-                                    AuthorizationConfig("root", AccessLevel.ELEVATED)
-                                ]
-                            )
+                            authentication_providers=["t3_ssh_pwd_auth"]
                         )]
                     ),
 
@@ -465,13 +419,7 @@ class TestSessions(unittest.TestCase):
                     access_level=AccessLevel.LIMITED,
                     authentication_providers=[local_password_auth("t3_bash_login")],
                     access_schemes=[AccessSchemeConfig(
-                        authentication_providers=["t3_bash_login"],
-                        authorization_domain=AuthorizationDomainConfig(
-                            type=AuthorizationDomainType.LOCAL,
-                            authorizations=[
-                                AuthorizationConfig("root", AccessLevel.ELEVATED)
-                            ]
-                        )
+                        authentication_providers=["t3_bash_login"]
                     )]
                 )
             ],
@@ -579,10 +527,6 @@ class TestSessions(unittest.TestCase):
         env = Environment.create().configure(target1, target2, target3, attacker_node, router1, router2, *connections)
         env.control.add_pause_on_response("attacker_node.scripted_actor")
 
-        # This is ugly but serves its purpose, until the authentication/authorization framework is more fleshed out
-        ssh_token_t1 = env.configuration.access.create_authentication_token(AuthenticationTokenType.PASSWORD, AuthenticationTokenSecurity.OPEN, "root", True)._set_content(uuid.uuid4())
-        ssh_token_t2 = env.configuration.access.create_authentication_token(AuthenticationTokenType.PASSWORD, AuthenticationTokenSecurity.OPEN, "root", True)._set_content(uuid.uuid4())
-        ssh_token_t3 = env.configuration.access.create_authentication_token(AuthenticationTokenType.PASSWORD, AuthenticationTokenSecurity.OPEN, "root", True)._set_content(uuid.uuid4())
 
         create_session = env.configuration.network.create_session
 
@@ -614,7 +558,7 @@ class TestSessions(unittest.TestCase):
         action = actions["cyst:network:create_session"]
 
         # Test direct connection to an inaccessible node
-        attacker.execute_action("192.168.2.2", "ssh", action, session=None, auth=ssh_token_t1)
+        attacker.execute_action("192.168.2.2", "ssh", action, session=None)
 
         env.control.run()
 
@@ -626,7 +570,7 @@ class TestSessions(unittest.TestCase):
 
         # Correct via multiple sessions
 
-        attacker.execute_action("192.168.1.2", "ssh", action, session=None, auth=ssh_token_t1)
+        attacker.execute_action("192.168.1.2", "ssh", action, session=None)
 
         env.control.run()
 
@@ -636,11 +580,12 @@ class TestSessions(unittest.TestCase):
         self.assertTrue(response.session, "Received a session back")
 
         # session1 = SessionImpl("root", None, path=[Hop(Endpoint(id='attacker_node', port=0), Endpoint(id='router1', port=1)), Hop(Endpoint(id='router1', port=0), Endpoint(id='router2', port=0)), Hop(Endpoint(id='router2', port=1), Endpoint(id='target1', port=0))])
-        session1 = create_session("root", ["attacker_node", "router1", "router2", "target1"],
+        # Without an authorization, the session's owner is the service it ends in
+        session1 = create_session("ssh", ["attacker_node", "router1", "router2", "target1"],
                                   src_service="scripted_actor", dst_service="ssh")
         self.assertEqual(s, session1)
 
-        attacker.execute_action("192.168.2.3", "ssh", action, session=s, auth=ssh_token_t2)
+        attacker.execute_action("192.168.2.3", "ssh", action, session=s)
 
         env.control.run()
 
@@ -656,7 +601,7 @@ class TestSessions(unittest.TestCase):
 
         # Now to just try running an action over two sessions
         action = actions["cyst:host:get_services"]
-        attacker.execute_action("192.168.3.4", "ssh", action, session=s, auth=ssh_token_t3)
+        attacker.execute_action("192.168.3.4", "ssh", action, session=s)
 
         env.control.run()
 

@@ -6,9 +6,10 @@ from uuid import uuid4
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration.host.service import ActiveServiceConfig, PassiveServiceConfig
-from cyst.api.configuration.logic.access import AccessSchemeConfig, AuthorizationDomainConfig, AuthorizationConfig, \
-    FederatedAuthorizationConfig, AuthenticationProviderConfig
-from cyst.api.configuration.logic.data import DataConfig, VolumeConfig
+from cyst.api.configuration.logic.access import AccessSchemeConfig, AuthenticationProviderConfig, CredentialConfig
+from cyst.api.configuration.logic.data import AccessConfig, DataConfig, VolumeConfig
+from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig, IdentityGrantConfig, InboxConfig, \
+    ScopeConfig
 from cyst.api.logic.access import AuthenticationProviderType
 from cyst.api.utils.counter import Counter
 from cyst.api.environment.errors import ConfigurationError
@@ -17,12 +18,11 @@ from cyst.core.environment.configuration.references import children
 
 
 def per_service(item: ConfigItem) -> bool:
-    """Whether an item is created for each passive service that uses it: an access scheme, with its authorization
-    domain, its authorizations and its authentication providers, except remote and proxy ones, which are shared."""
+    """Whether an item is created for each passive service that uses it: an access scheme and its authentication
+    providers, except remote and proxy ones, which are shared."""
     if isinstance(item, AuthenticationProviderConfig):
         return item.provider_type not in (AuthenticationProviderType.REMOTE, AuthenticationProviderType.PROXY)
-    return isinstance(item, (AccessSchemeConfig, AuthorizationDomainConfig, AuthorizationConfig,
-                             FederatedAuthorizationConfig))
+    return isinstance(item, AccessSchemeConfig)
 
 
 def name_items(items: List[ConfigItem], refs: Dict[str, Any]) -> None:
@@ -36,12 +36,15 @@ def name_items(items: List[ConfigItem], refs: Dict[str, Any]) -> None:
     # Without an explicit ID, which can't be shared, such a configuration has no ID: each service derives its own
     # from its node when it is created. The same goes for volumes, created for each node (unless shared), and for
     # data, created for each service and volume: their IDs are always derived when they are created. So are the
-    # access schemes, created for each service with their local providers and authorizations.
+    # access schemes, created for each service with their local providers and authorizations. Identities, created in
+    # each scope they are configured in, have no IDs: an identity is its scope and its identifier. Nor do groups, or the
+    # entries of access lists.
     placements: Dict[str, Set[str]] = {}
 
     def per_instance(item: ConfigItem) -> bool:
-        return isinstance(item, (DataConfig, VolumeConfig)) or per_service(item) or \
-            len(placements.get(item.ref, ())) > 1
+        return isinstance(item, (DataConfig, VolumeConfig, IdentityConfig, GroupConfig, AccessConfig,
+                                 CredentialConfig, InboxConfig, IdentityGrantConfig)) or \
+            per_service(item) or len(placements.get(item.ref, ())) > 1
 
     # The IDs of per-service access items are derived from the service alone, e.g., "<service ID>.authorization_3",
     # however deep they are nested. Their numbers are unique in the run, so that two of them can't clash in a service.
@@ -114,10 +117,17 @@ def name_items(items: List[ConfigItem], refs: Dict[str, Any]) -> None:
             processed_ref_set.add(item.ref)
 
         # The items nested in a service placed on several nodes are named after its first placement. A wrapper is
-        # on the node of its service, and it is named after the node.
+        # on the node of its service, and it is named after the node. A shared scope, e.g., one trusted by another, is
+        # on its own, not in what refers to it.
         for child in children(item):
             wrapper = isinstance(item, ActiveServiceConfig) and child is item.wrapper
-            name_config_item(parent_id if wrapper else item.id or own_id, child)
+            if isinstance(child, ScopeConfig):
+                name_config_item("", child)
+            elif isinstance(item, CredentialConfig):
+                # A credential's providers are named where they are used: in a service, or as a scope's authorities
+                continue
+            else:
+                name_config_item(parent_id if wrapper else item.id or own_id, child)
 
     seen_refs: Set[str] = set()
     for item in items:

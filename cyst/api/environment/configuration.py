@@ -3,18 +3,21 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
 from deprecated.sphinx import versionadded, versionchanged
-from typing import Any, List, Optional, Union, Dict, TypeVar, Type, Tuple
+from typing import Any, Iterable, List, Mapping, Optional, Union, Dict, TypeVar, Type, Tuple
 from netaddr import IPAddress, IPNetwork
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration import ServiceParameter
-from cyst.api.environment.message import Message
+from cyst.api.environment.message import Message, Request
 from cyst.api.environment.physical import PhysicalAccess, PhysicalLocation, PhysicalConnection
 from cyst.api.host.service import Service, PassiveService, ActiveService
 from cyst.api.logic.action import ActionParameterDomain
-from cyst.api.logic.access import Authorization, AccessLevel, AuthenticationTokenType, AuthenticationTokenSecurity,\
-    AuthenticationToken, AuthenticationProviderType, AuthenticationProvider, AccessScheme, AuthenticationTarget
+from cyst.api.logic.context import Context, ContextKind
+from cyst.api.logic.access import AccessLevel, CredentialType, CredentialSecurity, Credential, \
+    AuthenticationProviderType, AuthenticationProvider, AccessScheme, AuthenticationTarget, Verification, Inbox
 from cyst.api.logic.data import Data, DataAccess, Mount, Volume
+from cyst.api.logic.identity import Group, Identity, IdentityGrant, IdentityState, Scope, ScopeType
+from cyst.api.logic.privilege import Privileges
 from cyst.api.logic.exploit import VulnerableService, ExploitCategory, ExploitLocality, ExploitParameter, ExploitParameterType, Exploit
 from cyst.api.network.elements import Connection, Interface, Route
 from cyst.api.network.firewall import FirewallChainType, FirewallRule, FirewallPolicy
@@ -118,6 +121,27 @@ class EnvironmentConfiguration(ABC):
         Data configuration enables manipulation with volumes, their mounts, and the data in them.
 
         :return: The data configuration.
+        """
+
+    @versionadded(version="0.7.0")
+    @property
+    @abstractmethod
+    def identity(self) -> 'IdentityConfiguration':
+        """
+        Identity configuration enables manipulation with scopes, the trust between them, and the identities in them.
+
+        :return: The identity configuration.
+        """
+
+    @versionadded(version="0.7.0")
+    @property
+    @abstractmethod
+    def context(self) -> 'ContextConfiguration':
+        """
+        Context configuration enables finding the context a request is performed under, and changing contexts by
+        their fixed operations.
+
+        :return: The context configuration.
         """
 
 
@@ -535,8 +559,9 @@ class ServiceConfiguration(ABC):
     Service configuration enables management of passive and active services.
     """
     @versionchanged(version="0.7.0", reason="IDs are unique in a run; an empty one is derived from the node and the name.")
+    @versionchanged(version="0.7.0", reason="The owner can be an Identity.")
     @abstractmethod
-    def create_active_service(self, type: str, owner: str, name: str, node: Node,
+    def create_active_service(self, type: str, owner: Union[Identity, str], name: str, node: Node,
                               service_access_level: AccessLevel = AccessLevel.LIMITED,
                               configuration: Optional[Dict[str, Any]] = None, id: str = "") -> Optional[Service]:
         """
@@ -546,10 +571,9 @@ class ServiceConfiguration(ABC):
             registered under. It selects the class that is instantiated.
         :type type: str
 
-        :param owner: An identity that will own the service at the node. While it should be an identity that is present
-            at the node, this is currently not controlled in any way, because the whole identity business is not yet
-            sorted out.
-        :type owner: str
+        :param owner: The owner of the service, i.e., the identity it runs as: an identity, which must be valid in the
+            node's scope, or a name in the node's scope, where it is created if it doesn't exist.
+        :type owner: Union[Identity, str]
 
         :param name: The name of the service on the node, unique there. Messages are addressed to it, together with the
             node's IP address. A name starting with "__" is numbered, e.g., "__agent" becomes "agent_0".
@@ -559,8 +583,9 @@ class ServiceConfiguration(ABC):
             that lies behind this requirement. If it weren't there, everything would be done in the add_service() call.
         :type node: Node
 
-        :param service_access_level: An access level for the service. This mostly concerns the resources of the Node it
-            can access.
+        :param service_access_level: The cap of the privileges of the context the service runs as: its own context
+            has the owner's privileges in the node's scope, at most this level. An owner created from a name holds
+            this level, the highest of the services that name it.
         :type service_access_level: AccessLevel
 
         :param configuration: A dictionary of configuration parameters. There are no limitations to the param/value
@@ -657,19 +682,20 @@ class ServiceConfiguration(ABC):
             or a "PassiveService" string if it is a passive service.
         """
 
+    @versionchanged(version="0.7.0", reason="The owner can be an Identity.")
     @abstractmethod
-    def create_passive_service(self, type: str, owner: str, version: str = "0.0.0", local: bool = False,
-                               service_access_level: AccessLevel = AccessLevel.LIMITED, id: str = "") -> Service:
+    def create_passive_service(self, type: str, owner: Union[Identity, str], version: str = "0.0.0",
+                               local: bool = False, service_access_level: AccessLevel = AccessLevel.LIMITED,
+                               id: str = "") -> Service:
         """
         Create a passive service.
 
         :param type: A type of the service, such as lighttpd or bash. The type is relevant for mapping exploits.
         :type type: str
 
-        :param owner: An identity that will own the service at the node. While it should be an identity that is present
-            at the node, this is currently not controlled in any way, because the whole identity business is not yet
-            sorted out.
-        :type owner: str
+        :param owner: The owner of the service, i.e., the identity it runs as: an identity, or a name in the scope of
+            the node the service is added to, where it is created if it doesn't exist.
+        :type owner: Union[Identity, str]
 
         :param version: The version of the service. The format of the version should be compatible with semantic
             versioning scheme. TODO: Extend the signature to Union[str, VersionInfo]
@@ -678,8 +704,9 @@ class ServiceConfiguration(ABC):
         :param local: An indication, whether the service is accessible from outside the node.
         :type local: bool
 
-        :param service_access_level: An access level of the service. This mostly concerns the resources than can be
-            accessed in case of service compromise.
+        :param service_access_level: The cap of the privileges of the context the service runs as: its own context
+            has the owner's privileges in the node's scope, at most this level. An owner created from a name holds
+            this level, the highest of the services that name it.
         :type service_access_level: AccessLevel
 
         :param id: A unique ID within the simulation. An ID is generated if not provided.
@@ -722,8 +749,9 @@ class ServiceConfiguration(ABC):
         :return: None
         """
 
+    @versionchanged(version="0.7.0", reason="The owner is an Identity.")
     @abstractmethod
-    def create_data(self, id: Optional[str], owner: str, path: str, description: str) -> Data:
+    def create_data(self, id: Optional[str], owner: Identity, path: str, description: str) -> Data:
         """
         Creates a data. Currently, this is a very rudimentary approach and future updates are expected to provide more
         sophisticated mechanisms for data description and manipulation.
@@ -731,11 +759,8 @@ class ServiceConfiguration(ABC):
         :param id: An optional identification of the data.
         :type id: Optional[str]
 
-        :param owner: An identity of the owner of the data. This should be an identity existing within the simulation
-            (not necessarily on the node and service where the data will reside), as the access to the data should be
-            checked against the name in the authentication token, which has to be the same as the owner. [That "should"
-            here means that it is dependent on the implementation of behavioral models.]
-        :type owner: str
+        :param owner: The owner of the data.
+        :type owner: Identity
 
         :param path: A path to the data, which should be unique among all data within one service.
         :type path: str
@@ -784,36 +809,6 @@ class ServiceConfiguration(ABC):
         """
 
     @abstractmethod
-    def public_authorizations(self, service: PassiveService) -> List[Authorization]:
-        """
-        Gets access to public authorizations present at the service.
-
-        Warning:
-            This function is deprecated and will be removed soon, as it does not conform to the current
-            authentication/authorization framework.
-
-        :param service: An instance of the passive service.
-        :type service: PassiveService
-
-        :return: A list of publicly available authorization instances.
-        """
-
-    @abstractmethod
-    def private_authorizations(self, service: PassiveService) -> List[Authorization]:
-        """
-        Gets access to private authorizations present at the service.
-
-        Warning:
-            This function is deprecated and will be removed soon, as it does not conform to the current
-            authentication/authorization framework.
-
-        :param service: An instance of the passive service.
-        :type service: PassiveService
-
-        :return: A list of privately available authorization instances.
-        """
-
-    @abstractmethod
     def sessions(self, service: PassiveService) -> List[Session]:
         """
         Gets access to sessions that are connected to the service. These sessions can either be the ones created as
@@ -828,7 +823,8 @@ class ServiceConfiguration(ABC):
     @abstractmethod
     def provides_auth(self, service: Service, auth_provider: AuthenticationProvider) -> None:
         """
-        Adds an authentication provider to a service.
+        Adds an authentication provider to a service. A local provider then verifies the identities of the service's
+        own scope, or of its node's scope if the service keeps no users of its own.
 
         TODO
             This function, if it is really intended to stay, must be renamed to something better, such as add_auth_provider.
@@ -1170,17 +1166,27 @@ class ActionConfiguration(ABC):
         """
 
 
+@versionchanged(version="0.7.0", reason="Credentials replace authentication tokens, and who can authenticate is given "
+                                        "by the credentials registered with the factors of a scheme, not by "
+                                        "authorization domains.")
 class AccessConfiguration(ABC):
     """
-    Access configuration enables manipulation of authentication and authorization primitives, creation of access schemes
-    and evaluation of authentication tokens.
+    Access configuration enables manipulation of the authentication framework: authentication providers, the
+    credentials registered with them, access schemes, and authentication against a service.
+
+    A provider verifies the identities of one scope (see :class:`cyst.api.logic.access.AuthenticationProvider`). A
+    credential of an identity of that scope can be registered with it. An identity can authenticate through an access
+    scheme of a service if it has a credential registered with each of its factors and presents a proof equal to each;
+    authenticating is establishing a context (see :func:`ContextConfiguration.establish`).
     """
-    @versionchanged(version="0.7.0", reason="The timeout is a Duration.")
+    @versionchanged(version="0.7.0", reason="The timeout is a Duration. Tokens became credentials. A remote or proxy "
+                                            "provider is given the scope it is the authority of. Added verification.")
     @abstractmethod
     def create_authentication_provider(self, provider_type: AuthenticationProviderType,
-                                       token_type: AuthenticationTokenType, security: AuthenticationTokenSecurity,
-                                       ip: Optional[IPAddress], timeout: Duration,
-                                       id: str = "") -> AuthenticationProvider:
+                                       credential_type: CredentialType, security: CredentialSecurity,
+                                       ip: Optional[IPAddress], timeout: Duration, scope: Optional[Scope] = None,
+                                       id: str = "", verification: Verification = Verification.KNOWN
+                                       ) -> AuthenticationProvider:
         """
         Authentication provider represents an authentication mechanism that can be employed in services via the access
         scheme mechanism.
@@ -1188,147 +1194,231 @@ class AccessConfiguration(ABC):
         :param provider_type: The type of authentication provider.
         :type provider_type: AuthenticationProviderType
 
-        :param token_type: The type of tokens that are employed by this authentication provider.
-        :type token_type: AuthenticationTokenType
+        :param credential_type: The kind of credentials the provider accepts proofs of.
+        :type credential_type: CredentialType
 
-        :param token_security: Security mechanism applied to stored tokens.
-        :type token_security: AuthenticationTokenSecurity
+        :param security: How the provider stores credentials.
+        :type security: CredentialSecurity
 
         :param ip: An optional IP address, which is intended for remote or federated providers. It represents an IP
             address where this provider can be accessed.
         :type ip: Optional[IPAddress]
 
-        :param timeout: How long, in the platform's time, an authentication exchange can take from its initiation
-            before the attempt is discarded as unsuccessful.
+        :param timeout: How long, in the platform's time, a pending login waits for the proof of this provider's factor
+            after it is challenged, before the attempt is discarded as unsuccessful.
         :type timeout: Duration
+
+        :param scope: The scope whose identities the provider verifies. Required for a remote or proxy provider, e.g.,
+            a domain's; a local provider gets the scope of the service it is provided by (see
+            :func:`ServiceConfiguration.provides_auth`).
+        :type scope: Optional[Scope]
 
         :param id: A unique identification of the provider within the simulation. If no value is provided, the system
                    will generate a unique one.
         :type id: str
 
-        :return: An authentication provider instance.
+        :param verification: Where the proof comes from: KNOWN, the credential's content, or DELIVERED, generated for
+            each challenge and delivered to the identity's inbox the credential's address selects.
+        :type verification: Verification
+
+        :return: An authentication provider instance. Raises ValueError for a remote or proxy provider without a scope.
         """
 
+    @versionadded(version="0.7.0")
     @abstractmethod
-    def create_authentication_token(self, type: AuthenticationTokenType, security: AuthenticationTokenSecurity,
-                                    identity: str, is_local: bool, id: str = "") -> AuthenticationToken:
+    def create_credential(self, identity: Identity, type: CredentialType, security: CredentialSecurity,
+                          content: str = "", address: str = "") -> Credential:
         """
-        Creates an authentication token for a given identity. This token is given a unique identifier, which
-        distinguishes it from other tokens.
+        Creates a credential of an identity. It isn't accepted anywhere until it is registered with providers.
 
-        Warning:
-            The documentation is missing the description of the is_local parameter and it implications
+        :param identity: The identity the credential proves.
+        :type identity: Identity
 
-        :param type: A type of the authentication token.
-        :type type: AuthenticationTokenType
+        :param type: The kind of the credential.
+        :type type: CredentialType
 
-        :param security: A level of security for the authentication token.
-        :type security: AuthenticationTokenSecurity
+        :param security: How the credential is stored.
+        :type security: CredentialSecurity
 
-        :param identity: A identity this token is bound to. In theory, no identity needs to be provided (such as
-            access code to doors). However, not using it here may have unintended consequences.
+        :param content: The content, a string standing for the actual bytes, e.g., a password. A proof equal to it is
+            accepted. Generated if not provided. The same content in several credentials, e.g., of different
+            identities, is a reused password.
+        :type content: str
 
-        :param is_local: No idea...
-        :type is_local: bool
+        :param address: For providers that deliver their proofs: the address of the identity's inbox they go to.
+        :type address: str
 
-        :param id: An ID of the token. If not provided, it is generated.
-        :type id: str
-
-        :return: An instance of authentication token.
+        :return: The credential.
         """
 
+    @versionadded(version="0.7.0")
     @abstractmethod
-    def register_authentication_token(self, provider: AuthenticationProvider, token: AuthenticationToken) -> bool:
+    def register_credential(self, provider: AuthenticationProvider, credential: Credential) -> None:
         """
-        Registers an authentication token with the authentication provider. After that, anyone possessing the token
-        can authenticate against the provider.
+        Registers a credential with a provider, which then accepts proofs equal to its content.
 
-        :param provider: An instance of the authentication provider.
+        :param provider: The provider.
         :type provider: AuthenticationProvider
 
-        :param token: An instance of the authentication token.
-        :type token: AuthenticationToken
+        :param credential: The credential.
+        :type credential: Credential
 
-        :return: Indication, whether registration was successful.
+        :return: None. Raises ValueError if the credential is of another kind than the provider accepts, or if its
+            identity isn't of the scope the provider verifies.
         """
 
+    @versionadded(version="0.7.0")
     @abstractmethod
-    def unregister_authentication_token(self, token_identity: str, provider: AuthenticationProvider) -> None:
+    def unregister_credential(self, provider: AuthenticationProvider, credential: Credential) -> None:
         """
-        Unregisters authentication token from given provider based on given token identity.
+        Unregisters a credential from a provider.
 
-        :param token_identity: An identity for token to be unregistered from provider.
-        :type token_identity: str
-
-        :param provider: An authentication provider to unregister token from.
+        :param provider: The provider.
         :type provider: AuthenticationProvider
+
+        :param credential: The credential.
+        :type credential: Credential
 
         :return: None
         """
 
+    @versionadded(version="0.7.0")
     @abstractmethod
-    def create_and_register_authentication_token(self, provider: AuthenticationProvider, identity: str) -> Optional[AuthenticationToken]:
+    def credentials(self, identity: Identity) -> List[Credential]:
         """
-        A convenience function that combines the effects of create_authentication_token() and
-        register_authentication_token().
+        Gets the credentials of an identity.
 
-        :param provider: An instance of the authentication provider.
+        :param identity: The identity.
+        :type identity: Identity
+
+        :return: The credentials.
+        """
+
+    @versionadded(version="0.7.0")
+    @abstractmethod
+    def credential_content(self, credential: Credential) -> str:
+        """
+        Gets the content of a credential, e.g., to reveal it when a model's action dumps it. For a sealed credential,
+        it is the proof the stored hash stands for.
+
+        :param credential: The credential.
+        :type credential: Credential
+
+        :return: The content.
+        """
+
+    @versionadded(version="0.7.0")
+    @abstractmethod
+    def set_credential_content(self, credential: Credential, content: str) -> None:
+        """
+        Changes the content of a credential, e.g., a password change.
+
+        :param credential: The credential.
+        :type credential: Credential
+
+        :param content: The new content.
+        :type content: str
+
+        :return: None
+        """
+
+    @versionadded(version="0.7.0")
+    @abstractmethod
+    def create_inbox(self, identity: Identity, node: Node, address: str, path: str, name: str = "") -> Inbox:
+        """
+        Gives an identity an inbox: a place on a node where data arrives for it, e.g., the one-time proofs of
+        providers whose verification is DELIVERED, known to the identity by an opaque address, e.g., a phone number or
+        an email address. A delivered proof is created as data under the path, owned by the identity whose login it is,
+        and readable by every identity holding the inbox.
+
+        An inbox is identified by its name within its node: given the name of an existing inbox there, the identity
+        becomes another of its holders, e.g., of a shared helpdesk mailbox.
+
+        :param identity: The identity.
+        :type identity: Identity
+
+        :param node: The node holding the inbox, e.g., a phone or a mail server.
+        :type node: Node
+
+        :param address: The address the identity knows the inbox by.
+        :type address: str
+
+        :param path: The path of the inbox, as the node sees it. A volume must be mounted there.
+        :type path: str
+
+        :param name: The name of the inbox within its node. Generated, and so unique, if not provided.
+        :type name: str
+
+        :return: The inbox. Raises ValueError if an inbox of the name exists on the node with another path.
+        """
+
+    @versionadded(version="0.7.0")
+    @abstractmethod
+    def inboxes(self, identity: Identity) -> List[Tuple[str, Inbox]]:
+        """
+        Gets the inboxes an identity holds, with the addresses it knows them by.
+
+        :param identity: The identity.
+        :type identity: Identity
+
+        :return: The addresses and the inboxes.
+        """
+
+    @versionadded(version="0.7.0", reason="Replaces disable_authentication_token.")
+    @abstractmethod
+    def disable_credential(self, provider: AuthenticationProvider, credential: Credential, time: float) -> None:
+        """
+        Makes a provider refuse a credential until a time of the platform, e.g., a lockout after failed attempts.
+
+        :param provider: The provider.
         :type provider: AuthenticationProvider
 
-        :param identity: A identity the created token is bound to. In theory, no identity needs to be provided (such as
-            access code to doors). However, not using it here may have unintended consequences.
-        :type identity: str
+        :param credential: The credential.
+        :type credential: Credential
 
-        :return: An instance of authentication token that is already registered.
+        :param time: The time of the platform until which the credential is refused.
+        :type time: float
+
+        :return: None
         """
 
+    @versionadded(version="0.7.0", reason="Replaces enable_authentication_token.")
     @abstractmethod
-    def create_authorization(self, identity: str, access_level: AccessLevel, id: str, nodes: Optional[List[str]] = None,
-                             services: Optional[List[str]] = None) -> Authorization:
+    def enable_credential(self, provider: AuthenticationProvider, credential: Credential) -> None:
         """
-        Creates and authorization for a given identity. The authorization gives the identity access to selected nodes
-        and services with a given access level.
+        Makes a provider accept a disabled credential again.
 
-        :param identity: An identity for whom the authorization is created.
-        :type identity: str
+        :param provider: The provider.
+        :type provider: AuthenticationProvider
 
-        :param access_level: An access level this authorization provides.
-        :type access_level: AccessLevel
+        :param credential: The credential.
+        :type credential: Credential
 
-        :param id: A unique identifier of this authorization. TODO: I have no idea, what is the purpose.
-        :type id: str
-
-        :param nodes: A list of node ids this authorization works on. This is intended for federated identities, which
-            can are shared among different nodes and services. For local authentication providers, this parameters
-            is of no use.
-        :type nodes: Optional[List[str]]
-
-        :param services: A list of service ids this authorization works on. This is intended for federated identities,
-            which can are shared among different nodes and services. For local authentication providers, this parameters
-            is of no use.
-        :type services: Optional[List[str]]
-
-        :return: An authorization token.
+        :return: None
         """
 
+    @versionchanged(version="0.7.0", reason="Added the kind of context the scheme issues.")
     @abstractmethod
-    def create_access_scheme(self, id: str = "") -> AccessScheme:
+    def create_access_scheme(self, id: str = "", issues: ContextKind = ContextKind.CHANNEL) -> AccessScheme:
         """
-        Creates an empty access scheme. The access scheme is a combination of authentication providers, which use a
-        supplied authorizations. The access scheme provides means to describe multiple authentication schemes
-        within one service or multi-factor authentication.
+        Creates an empty access scheme. The access scheme is a sequence of authentication providers, which provides
+        means to describe multiple authentication schemes within one service or multi-factor authentication.
 
         :param id: A unique identification of the scheme within the simulation. If no value is provided, the system
                    will generate a unique one.
         :type id: str
 
-        :return: An empty access scheme.
+        :param issues: The kind of context a login through the scheme establishes: CHANNEL, bound at the end of a
+            session, e.g., SSH, or TOKEN, referenced by an issued token, e.g., a web login or Kerberos.
+        :type issues: ContextKind
+
+        :return: An empty access scheme. Raises ValueError for the kind OWN.
         """
 
     @abstractmethod
     def add_provider_to_scheme(self, provider : AuthenticationProvider, scheme: AccessScheme) -> None:
         """
-        Adds an authentication provider to the access scheme.
+        Adds an authentication provider to the access scheme, as its next factor.
 
         :param provider: An authentication provider.
         :type provider: AuthenticationProvider
@@ -1339,137 +1429,27 @@ class AccessConfiguration(ABC):
         :return: None
         """
 
+    @versionchanged(version="0.7.0", reason="Creates credentials of an identity, not tokens of a name, and no longer "
+                                            "sets an access level, which privileges give.")
     @abstractmethod
-    def add_authorization_to_scheme(self, auth: Authorization, scheme: AccessScheme) -> None:
+    def create_service_access(self, service: Service, identity: Identity,
+                              contents: Optional[List[str]] = None) -> List[Credential]:
         """
-        Adds an authorization to the access scheme.
+        A shorthand to let an identity authenticate through the first access scheme of a passive service: creates a
+        credential for each of its factors and registers it there.
 
-        :param auth: An instance of authorization.
-        :type auth: Authorization
-
-        :param scheme: An access scheme to add authorization to.
-        :type scheme: AccessScheme
-
-        :return: None
-        """
-
-    @abstractmethod
-    def remove_authorization_from_scheme(self, auth: Authorization, scheme: AccessScheme) -> None:
-        """
-        Removes given authorization from given scheme by setting its access level to AccessLevel.NONE
-
-        :param auth: An authorization to be removed from scheme.
-        :type auth: Authorization
-
-        :param scheme: A scheme.
-        :type scheme: AccessScheme
-
-        :return: None
-        """
-
-    @abstractmethod
-    def evaluate_token_for_service(self, service: Service, token: AuthenticationToken, node: Node,
-                                   fallback_ip: Optional[IPAddress])\
-            -> Optional[Union[Authorization, AuthenticationTarget]]:
-        """
-        Evaluates if a token authenticates against a service. For single-factor authentications, this function returns
-        either a working authorization token or none, depending on success. For multi-factor authentications, if it is
-        the last factor, then it behaves as a single-factor authentication. If it is not, then it will either return a
-        next authentication target in given scheme or none, depending on success.
-
-        TODO
-            Add the description of fallback_ip.
-
-        :param service: An instance of the service the evaluation is against.
+        :param service: The passive service.
         :type service: Service
 
-        :param token: An instance of the authentication token.
-        :type token: AuthenticationToken
+        :param identity: The identity, of the scopes the factors verify.
+        :type identity: Identity
 
-        :param node: An instance of the node where the service resides on.
-        :type node: Node
+        :param contents: The contents of the credentials, one for each factor. Generated if not provided.
+        :type contents: Optional[List[str]]
 
-        :param fallback_ip: No idea
-        :type fallback_ip: Optional[IPAddress]
-
-        :return: Either a working authorization, a next target, or just none if the authentication was not successful.
+        :return: The credentials, one for each factor. Raises ValueError if the service has no access scheme.
         """
 
-    @abstractmethod
-    def disable_authentication_token(self, provider: AuthenticationProvider, token: AuthenticationToken, time: int) -> None:
-        """
-        Disables given token until given time of the platform.
-
-        :param provider: An authentication provider that contains token to be disabled.
-        :type provider: AuthenticationProvider
-
-        :param token: An authentication token to be disabled.
-        :type token: AuthenticationToken
-
-        :param time: A time of the platform.
-        :type time: int
-
-        :return: None
-        """
-
-    @abstractmethod
-    def enable_authentication_token(self, provider: AuthenticationProvider, token: AuthenticationToken) -> None:
-        """
-        Enables given token.
-
-        :param provider: An authentication provider that contains token to be enabled.
-        :type provider: AuthenticationProvider
-
-        :param token: An authentication token to be enabled.
-        :type token: AuthenticationToken
-
-        :return: None
-        """
-
-    @abstractmethod
-    def create_service_access(self, service: Service, identity: str, access_level: AccessLevel,
-                              tokens: List[AuthenticationToken] = None) -> Optional[List[AuthenticationToken]]:
-        """
-        Create a means to access the given passive service by registering authentication tokens
-        under the given identity.
-
-        TODO: Currently works only for local providers.
-
-        :param service: A passive service to grant access to.
-        :type service: PassiveService
-
-        :param identity: An identity of the user which will gain the access.
-                         It must not be already present in one of the access schemes.
-        :type identity: str
-
-        :param access_level: The level of access which will be created.
-        :type access_level: AccessLevel
-
-        :param tokens: Tokens to be optionally used instead of creating new ones.
-        :type tokens: List[AuthenticationToken]
-
-        :return: List of authentication tokens if successful, None otherwise.
-        """
-
-    @abstractmethod
-    def modify_existing_access(self, service: Service, identity: str, access_level: AccessLevel) -> bool:
-        """
-        Modify the access level of the given passive service. No new tokens are created.
-
-        TODO: Currently works only for local providers.
-
-        :param service: A passive service to grant access to.
-        :type service: PassiveService
-
-        :param identity: An identity of the user which access will be modified.
-                         It must be already present at one of the access scheme.
-        :type identity: str
-
-        :param access_level: The level of access which will be modified.
-        :type access_level: AccessLevel
-
-        :return: True if successful, False otherwise.
-        """
 
 class PhysicalConfiguration(ABC):
     """
@@ -1868,9 +1848,11 @@ class DataConfiguration(ABC):
         :return: The full paths and the data.
         """
 
+    @versionchanged(version="0.7.0", reason="The owner can be an Identity.")
     @abstractmethod
-    def create(self, node: Node, path: str, owner: str, content: str, size: int, service: Optional[Service] = None,
-               description: str = "", access: Optional[Dict[str, List[DataAccess]]] = None,
+    def create(self, node: Node, path: str, owner: Union[Identity, str], content: str, size: int,
+               service: Optional[Service] = None, description: str = "",
+               access: Optional[Mapping[Union[Identity, Group], Iterable[DataAccess]]] = None,
                properties: Optional[Dict[str, Any]] = None) -> Data:
         """
         Creates data at a full path. All its timestamps are set to the current time.
@@ -1881,8 +1863,8 @@ class DataConfiguration(ABC):
         :param path: The full path.
         :type path: str
 
-        :param owner: The identity of the owner.
-        :type owner: str
+        :param owner: The owner: an identity, or a name in the node's scope, where it is created if it doesn't exist.
+        :type owner: Union[Identity, str]
 
         :param content: The content, a string standing for the actual bytes, e.g., a hash. Obtainable later only by
             :func:`read`.
@@ -1897,8 +1879,8 @@ class DataConfiguration(ABC):
         :param description: What the data is.
         :type description: str
 
-        :param access: The access list.
-        :type access: Optional[Dict[str, List[DataAccess]]]
+        :param access: The access list: identities and groups, e.g., Everyone, and their rights.
+        :type access: Optional[Mapping[Union[Identity, Group], Iterable[DataAccess]]]
 
         :param properties: Free properties of the data.
         :type properties: Optional[Dict[str, Any]]
@@ -1971,26 +1953,34 @@ class DataConfiguration(ABC):
         :return: None
         """
 
+    @versionchanged(version="0.7.0", reason="Takes the context the data is accessed under, not a name and an access "
+                                            "level.")
     @abstractmethod
-    def check_access(self, data: Data, identity: str, access: DataAccess,
-                     access_level: AccessLevel = AccessLevel.LIMITED) -> bool:
+    def check_access(self, data: Data, context: Optional[Context], access: DataAccess,
+                     scope: Optional[Scope] = None) -> bool:
         """
-        Checks whether an identity has a right to data. The owner can always read and write, ELEVATED access level
-        bypasses the access list.
+        Checks whether data can be accessed under a context, e.g., the context a request is performed under (see
+        :func:`ContextConfiguration.get_contexts`). The owner can always read and write. The privileges DATA_READ_ANY
+        and DATA_WRITE_ANY of :mod:`cyst.api.logic.privilege`, implied by ELEVATED, give the rights to any data; the
+        privileges are the context's. Otherwise, the access list decides: an entry for the context's identity, or for a
+        group it is a member of, Everyone included. An anonymous caller is a member of Everyone only if the scope it
+        accesses the data in allows anonymous access.
 
         :param data: The data.
         :type data: Data
 
-        :param identity: The identity.
-        :type identity: str
+        :param context: The context, or None for an anonymous caller. A context that isn't ACTIVE, e.g., a pending
+            one, gives no access at all.
+        :type context: Optional[Context]
 
         :param access: The right.
         :type access: DataAccess
 
-        :param access_level: The access level of the accessing process.
-        :type access_level: AccessLevel
+        :param scope: The scope an anonymous caller accesses the data in, i.e., the scope of the node it is accessed
+            on, for its policy on anonymous access. Not used with a context, which has its scope.
+        :type scope: Optional[Scope]
 
-        :return: Whether the identity has the right.
+        :return: Whether the access is allowed.
         """
 
     @abstractmethod
@@ -2006,6 +1996,700 @@ class DataConfiguration(ABC):
         :return: The properties of the data.
         """
 
+
+@versionadded(version="0.7.0")
+class IdentityConfiguration(ABC):
+    """
+    Identity configuration enables behavioral models to work with scopes, identities and groups: to create scopes and
+    set the trust between them, to create, find, rename, disable and delete identities, to manage groups and their
+    members, and to set and evaluate privileges.
+
+    Every node has its own scope, the scope of its local accounts. A passive service has its own scope only if it keeps
+    its own users. Shared scopes, domains and sites, are created explicitly. An identity can be used in its own scope
+    and in the scopes that trust it; trust is not transitive.
+
+    The identities of a scope are those the environment knows of: the configured ones and the ones created since. A
+    platform backed by real systems may know of fewer than exist there.
+    """
+
+    @abstractmethod
+    def create_scope(self, type: ScopeType, name: str, id: str = "") -> Scope:
+        """
+        Creates a shared scope, a domain or a site. The scopes of nodes and services are created with them.
+
+        :param type: The kind of the scope, DOMAIN or SITE.
+        :type type: ScopeType
+
+        :param name: The name of the scope, as it is visible, e.g., a domain's name.
+        :type name: str
+
+        :param id: The ID of the scope. Generated if not provided.
+        :type id: str
+
+        :return: The scope. Raises ValueError for a NODE, SERVICE or WORLD type.
+        """
+
+    @abstractmethod
+    def get_scope(self, node: Node, service: Optional[Service] = None) -> Optional[Scope]:
+        """
+        Gets the own scope of a node, or of a passive service on it.
+
+        :param node: The node.
+        :type node: Node
+
+        :param service: A passive service on the node. If provided, its own scope is returned instead of the node's.
+        :type service: Optional[Service]
+
+        :return: The scope, or None if the service keeps no users of its own.
+        """
+
+    @abstractmethod
+    def add_trust(self, scope: Scope, trusted: Scope) -> None:
+        """
+        Makes a scope accept the identities of another scope, e.g., a node joining a domain.
+
+        :param scope: The scope that trusts.
+        :type scope: Scope
+
+        :param trusted: The scope whose identities are accepted.
+        :type trusted: Scope
+
+        :return: None
+        """
+
+    @abstractmethod
+    def remove_trust(self, scope: Scope, trusted: Scope) -> None:
+        """
+        Makes a scope stop accepting the identities of another scope.
+
+        :param scope: The scope that trusts.
+        :type scope: Scope
+
+        :param trusted: The scope whose identities are no longer accepted.
+        :type trusted: Scope
+
+        :return: None
+        """
+
+    @abstractmethod
+    def trusts(self, scope: Scope) -> List[Scope]:
+        """
+        Gets the scopes whose identities a scope accepts.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :return: The trusted scopes, not including the scope itself.
+        """
+
+    @abstractmethod
+    def create_identity(self, scope: Scope, name: str, identifier: str = "", enabled: bool = True) -> Identity:
+        """
+        Creates an identity in a scope.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :param name: The name of the identity, unique among the scope's identities.
+        :type name: str
+
+        :param identifier: The identifier of the identity, unique among the scope's identities. If not provided, the
+            scope assigns one it has never assigned before. An identifier of a deleted identity can be given, e.g., to
+            model the reuse of a UID: what refers to the deleted identity then refers to the new one.
+        :type identifier: str
+
+        :param enabled: Whether the identity can be used.
+        :type enabled: bool
+
+        :return: The identity. Raises ValueError if the scope already has an identity of the name or the identifier.
+        """
+
+    @abstractmethod
+    def get_identity(self, scope: Scope, name: str) -> Optional[Identity]:
+        """
+        Finds an identity of a scope by its name.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :param name: The name of the identity.
+        :type name: str
+
+        :return: The identity, or None if the scope has none of the name.
+        """
+
+    @abstractmethod
+    def get_identity_by_identifier(self, scope: Scope, identifier: str) -> Optional[Identity]:
+        """
+        Finds an identity of a scope by its identifier.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :param identifier: The identifier of the identity.
+        :type identifier: str
+
+        :return: The identity, or None if the scope has none of the identifier.
+        """
+
+    @abstractmethod
+    def identities(self, scope: Scope) -> List[Identity]:
+        """
+        Gets the identities of a scope that the environment knows of. Deleted identities are not among them.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :return: The identities.
+        """
+
+    @abstractmethod
+    def rename_identity(self, identity: Identity, name: str) -> None:
+        """
+        Renames an identity. It stays the same identity, with the same identifier, so what refers to it is unaffected.
+
+        :param identity: The identity.
+        :type identity: Identity
+
+        :param name: The new name, unique among the scope's identities.
+        :type name: str
+
+        :return: None. Raises ValueError if the scope already has an identity of the name, or if the identity is
+            deleted.
+        """
+
+    @abstractmethod
+    def delete_identity(self, identity: Identity) -> None:
+        """
+        Deletes an identity from its scope. What refers to it, e.g., data it owns, keeps referring to it, as files keep
+        the UID of a deleted user; the identity no longer has a name.
+
+        :param identity: The identity.
+        :type identity: Identity
+
+        :return: None
+        """
+
+    @abstractmethod
+    def set_enabled(self, identity: Identity, enabled: bool) -> None:
+        """
+        Enables or disables an identity. A disabled identity exists, but no one can start acting as it.
+
+        :param identity: The identity.
+        :type identity: Identity
+
+        :param enabled: Whether the identity can be used.
+        :type enabled: bool
+
+        :return: None. Raises ValueError if the identity is deleted.
+        """
+
+    @abstractmethod
+    def state(self, identity: Identity) -> IdentityState:
+        """
+        Gets the state of an identity: enabled, disabled, or deleted.
+
+        :param identity: The identity.
+        :type identity: Identity
+
+        :return: The state.
+        """
+
+    @abstractmethod
+    def is_valid_in(self, identity: Identity, scope: Scope) -> bool:
+        """
+        Checks whether an identity can be used in a scope: whether it is the identity's own scope, or a scope that
+        trusts it. Whether the identity is enabled is not considered.
+
+        :param identity: The identity.
+        :type identity: Identity
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :return: Whether the identity can be used in the scope.
+        """
+
+
+    @abstractmethod
+    def set_anonymous_access(self, scope: Scope, allowed: bool) -> None:
+        """
+        Sets whether anonymous callers, i.e., those who presented no identity, count as members of Everyone in a scope,
+        e.g., Windows' "Everyone includes Anonymous" or null sessions. It is not allowed unless set.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :param allowed: Whether anonymous callers are members of Everyone.
+        :type allowed: bool
+
+        :return: None
+        """
+
+    @abstractmethod
+    def anonymous_access(self, scope: Scope) -> bool:
+        """
+        Checks whether anonymous callers count as members of Everyone in a scope.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :return: Whether anonymous access is allowed.
+        """
+
+    @abstractmethod
+    def add_identity_grant(self, scope: Scope, grant: IdentityGrant) -> None:
+        """
+        Adds an identity grant to a scope: who may assume which identity there, and with whose proof, e.g., a line of
+        sudoers. A node's scope starts with a default grant, unless configured otherwise: anyone may assume any of its
+        identities with that identity's proof, as su allows. It can be removed like any other.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :param grant: The grant. Its subject must be of the scope or of a scope it trusts, and its target of the scope.
+        :type grant: IdentityGrant
+
+        :return: None. Raises ValueError if the subject or the target can't be used in the scope.
+        """
+
+    @abstractmethod
+    def remove_identity_grant(self, scope: Scope, grant: IdentityGrant) -> None:
+        """
+        Removes an identity grant from a scope.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :param grant: The grant.
+        :type grant: IdentityGrant
+
+        :return: None
+        """
+
+    @abstractmethod
+    def identity_grants(self, scope: Scope) -> List[IdentityGrant]:
+        """
+        Gets the identity grants of a scope.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :return: The grants.
+        """
+
+    # ------------------------------------------------------------------------------------------------------------------
+    # Groups
+    @property
+    @abstractmethod
+    def everyone(self) -> Group:
+        """
+        The well-known group Everyone: any established identity, including a guest. Anonymous callers are its members
+        only in a scope that allows anonymous access. It is the same group in every scope.
+
+        :return: The group.
+        """
+
+    @abstractmethod
+    def create_group(self, scope: Scope, name: str, identifier: str = "") -> Group:
+        """
+        Creates a group in a scope.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :param name: The name of the group, unique among the scope's groups.
+        :type name: str
+
+        :param identifier: The identifier of the group, unique among the scope's groups. If not provided, the scope
+            assigns one it has never assigned to a group before.
+        :type identifier: str
+
+        :return: The group. Raises ValueError if the scope already has a group of the name or the identifier.
+        """
+
+    @abstractmethod
+    def get_group(self, scope: Scope, name: str) -> Optional[Group]:
+        """
+        Finds a group of a scope by its name.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :param name: The name of the group.
+        :type name: str
+
+        :return: The group, or None if the scope has none of the name.
+        """
+
+    @abstractmethod
+    def get_group_by_identifier(self, scope: Scope, identifier: str) -> Optional[Group]:
+        """
+        Finds a group of a scope by its identifier.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :param identifier: The identifier of the group.
+        :type identifier: str
+
+        :return: The group, or None if the scope has none of the identifier.
+        """
+
+    @abstractmethod
+    def groups(self, scope: Scope) -> List[Group]:
+        """
+        Gets the groups of a scope. Deleted groups are not among them.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :return: The groups.
+        """
+
+    @abstractmethod
+    def rename_group(self, group: Group, name: str) -> None:
+        """
+        Renames a group. It stays the same group, with the same identifier and members.
+
+        :param group: The group.
+        :type group: Group
+
+        :param name: The new name, unique among the scope's groups.
+        :type name: str
+
+        :return: None. Raises ValueError if the scope already has a group of the name, if the group is deleted, or if
+            it is a well-known group.
+        """
+
+    @abstractmethod
+    def delete_group(self, group: Group) -> None:
+        """
+        Deletes a group. What refers to it, e.g., an access list, keeps its identifier, which no longer has a name, and
+        it has no members.
+
+        :param group: The group.
+        :type group: Group
+
+        :return: None. Raises ValueError for a well-known group.
+        """
+
+    @abstractmethod
+    def add_member(self, group: Group, member: Union[Identity, Group]) -> None:
+        """
+        Adds a member to a group: an identity or a group of the group's scope, or of a scope the group's scope trusts.
+
+        :param group: The group.
+        :type group: Group
+
+        :param member: The identity or group to add.
+        :type member: Union[Identity, Group]
+
+        :return: None. Raises ValueError if the member's scope isn't trusted by the group's, if the group or the member
+            is deleted, or if the group is a well-known group, whose membership is computed.
+        """
+
+    @abstractmethod
+    def remove_member(self, group: Group, member: Union[Identity, Group]) -> None:
+        """
+        Removes a member from a group.
+
+        :param group: The group.
+        :type group: Group
+
+        :param member: The identity or group to remove.
+        :type member: Union[Identity, Group]
+
+        :return: None. Raises ValueError for a well-known group.
+        """
+
+    @abstractmethod
+    def members(self, group: Group) -> List[Union[Identity, Group]]:
+        """
+        Gets the direct members of a group.
+
+        :param group: The group.
+        :type group: Group
+
+        :return: The identities and groups that are its members; none for a well-known group, whose membership is
+            computed.
+        """
+
+    @abstractmethod
+    def is_member(self, member: Union[Identity, Group], group: Group) -> bool:
+        """
+        Checks whether an identity or a group is a member of a group, directly or through other groups.
+
+        :param member: The identity or group.
+        :type member: Union[Identity, Group]
+
+        :param group: The group.
+        :type group: Group
+
+        :return: Whether it is a member.
+        """
+
+    # ------------------------------------------------------------------------------------------------------------------
+    # Privileges
+    @abstractmethod
+    def set_privileges(self, holder: Union[Identity, Group], privileges: Privileges) -> None:
+        """
+        Sets the privileges an identity or a group holds in its scope. An identity holds LIMITED unless set otherwise,
+        a group NONE.
+
+        :param holder: The identity or group.
+        :type holder: Union[Identity, Group]
+
+        :param privileges: The privileges.
+        :type privileges: Privileges
+
+        :return: None. Raises ValueError if the privileges grant names with another level than LIMITED, or exclude
+            names with another level than ELEVATED.
+        """
+
+    @abstractmethod
+    def held_privileges(self, holder: Union[Identity, Group]) -> Privileges:
+        """
+        Gets the privileges an identity or a group holds itself in its scope, without those of the groups it is in.
+
+        :param holder: The identity or group.
+        :type holder: Union[Identity, Group]
+
+        :return: The privileges.
+        """
+
+    @abstractmethod
+    def privileges(self, identity: Identity, scope: Scope) -> Privileges:
+        """
+        Gets the privileges an identity has in a scope: those of the groups of the scope it is a member of, and, in
+        its own scope, those it holds itself. In a scope that trusts its scope, it has at most LIMITED of its own, as an
+        ordinary user, unless groups give it more. In a scope where it can't be used, it has NONE.
+
+        :param identity: The identity.
+        :type identity: Identity
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :return: The privileges, combined into one value.
+        """
+
+    @abstractmethod
+    def has_privilege(self, identity: Identity, scope: Scope, privilege: Union[AccessLevel, str]) -> bool:
+        """
+        Checks whether an identity has a privilege in a scope: a level, or a finer privilege by its name. A check asks
+        for the most specific privilege it cares about; ELEVATED is had only as the whole top.
+
+        :param identity: The identity.
+        :type identity: Identity
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :param privilege: The privilege.
+        :type privilege: Union[AccessLevel, str]
+
+        :return: Whether the identity has the privilege.
+        """
+
+@versionadded(version="0.7.0")
+class ContextConfiguration(ABC):
+    """
+    Context configuration enables behavioral models to work with contexts: to find the contexts something acts under,
+    and to change contexts by a fixed set of operations, which have counterparts on real systems. Contexts are
+    read-only otherwise (see :class:`cyst.api.logic.context.Context`).
+
+    Every service has its own context, the identity it is owned by, with the owner's privileges in the node's scope,
+    capped by the service's access level. A context can be bound at the end of a session: inherited from a service that
+    was taken over, or established by a login whose access scheme issues channels. A login whose scheme issues tokens
+    establishes a context referenced by a token instead, which requests carry. Closing a session ends the context bound
+    at its end.
+    """
+
+    @abstractmethod
+    def get_contexts(self, holder: Union[Request, Service, Session]) -> List[Context]:
+        """
+        Finds the contexts of a request, a service, or a session.
+
+        - A service: its own context, the context it runs as.
+        - A session: the context bound at its end, if any.
+        - A request, as it arrived at its destination: first the context it is performed under, then the contexts of
+          the tokens it carries that are valid where it arrived. A request that came through a session ending on the
+          node is performed under the context bound at the session's end, if any. Otherwise, a request from a service
+          on the same node is performed under that service's own context. Otherwise, nothing in its addressing
+          carries an identity. A behavioral model picks what its action concerns by the kind of the context, e.g., a
+          file system the context it is performed under, a web application the context of its session cookie.
+
+        Contexts that have ended are left out. Pending contexts are included, so that a model can advance them (see
+        :func:`advance`); nothing can be acted under them, and the operations on behalf of actors, e.g.,
+        :func:`DataConfiguration.check_access`, refuse them.
+
+        :param holder: The request, the service, or the session.
+        :type holder: Union[Request, Service, Session]
+
+        :return: The contexts; empty for an anonymous request that carries no valid token.
+        """
+
+    @abstractmethod
+    def inherit(self, session: Session, service: Service) -> Context:
+        """
+        Binds the own context of a service at the end of a session, e.g., when an exploit takes the service over and
+        gives a shell. The service must be the one at the session's end.
+
+        :param session: The session.
+        :type session: Session
+
+        :param service: The service taken over.
+        :type service: Service
+
+        :return: The bound context. Raises ValueError if the session doesn't end at the service, or if a context is
+            already bound at its end.
+        """
+
+    @abstractmethod
+    def establish(self, at: Union[Session, Service], identity: str, proofs: List[str]) -> Optional[Context]:
+        """
+        Authenticates against a service through those of its access schemes that issue the kind of context asked
+        for, and establishes the context of the authenticated identity, with its privileges in the scope of the
+        service's node. The proofs are given one for each factor of a scheme, in order, as in a login form with a
+        password and a one-time code; each must equal the content of a credential of the identity registered with its
+        factor. A disabled or deleted identity, or a disabled credential, can't authenticate.
+
+        - At a session: through schemes issuing channels, at the service at the session's end, e.g., an SSH login.
+          The context is bound at the session's end.
+        - At a service: through schemes issuing tokens, e.g., a web login. The context is referenced by a new token
+          (see :func:`get_token`), valid at every service whose scheme's last factor is the provider that verified it.
+
+        With fewer proofs than a scheme has factors, the login is the start of an exchange: if the proofs pass the
+        scheme's first factors, the context is PENDING, bound at the session's end or referenced by a token issued for
+        the next step, and waits for the proofs of the next factor (see :func:`advance` and :func:`get_challenge`).
+
+        :param at: The session, or the service.
+        :type at: Union[Session, Service]
+
+        :param identity: The name of the identity, as an actor gives it.
+        :type identity: str
+
+        :param proofs: The proofs, one for each factor of an access scheme of the service.
+        :type proofs: List[str]
+
+        :return: The established context, ACTIVE, or PENDING if a scheme's first factors accept the proofs and more
+            factors follow; None if no scheme accepts them. Raises ValueError if a context is already bound at the
+            session's end.
+        """
+
+    @abstractmethod
+    def advance(self, context: Context, proofs: List[str]) -> Context:
+        """
+        Continues the establishment of a pending context with the proofs of its next factors, in order. The context
+        becomes ACTIVE when the last factor of a scheme accepts its proof, stays PENDING if more factors follow, and
+        ENDS on a wrong proof. A proof of a DELIVERED factor is the one-time proof generated for this context, which
+        the authority delivered as data when the factor was challenged.
+
+        :param context: The pending context.
+        :type context: Context
+
+        :param proofs: The proofs, one for each of the next factors.
+        :type proofs: List[str]
+
+        :return: The context, in its new state. Raises ValueError if it isn't PENDING.
+        """
+
+    @abstractmethod
+    def get_challenge(self, context: Context) -> Optional[AuthenticationTarget]:
+        """
+        Gets what a pending context waits for: the next factor, as an authentication target, to answer a login with
+        (SERVICE|FAILURE|AUTHENTICATION_NEXT).
+
+        :param context: The context.
+        :type context: Context
+
+        :return: The next factor, or None for a context that isn't pending.
+        """
+
+    @abstractmethod
+    def get_token(self, context: Context) -> Optional[str]:
+        """
+        Gets the token referencing a context, to issue it in a response: of an active context, or of a pending one,
+        which the next step of its login carries.
+
+        :param context: The context.
+        :type context: Context
+
+        :return: The token's content, a string, or None for a context that isn't referenced by a token.
+        """
+
+    @abstractmethod
+    def assume(self, context: Context, identity: str, proofs: List[str]) -> Optional[Context]:
+        """
+        Assumes another identity of the context's scope at the end of its session, e.g., su or sudo in a shell. It is
+        allowed by an identity grant of the scope whose subject is the context's identity or one of its groups, whose
+        target is the identity assumed or any, and whose proof is given: of the identity assumed (TARGET, as su asks
+        for), of the context's identity (SUBJECT, as sudo asks for), or none. A node's scope has a default grant, unless
+        configured otherwise: anyone with the assumed identity's proof. The new context has the assumed identity's
+        privileges in the scope, and replaces the context at the session's end; ending it returns to the one it
+        replaced.
+
+        :param context: The active context, bound at the end of a session.
+        :type context: Context
+
+        :param identity: The name of the identity to assume, in the context's scope.
+        :type identity: str
+
+        :param proofs: The proofs a grant requires: of the identity assumed, of the context's identity, or none.
+        :type proofs: List[str]
+
+        :return: The new context, or None if assuming the identity isn't allowed. Raises ValueError for a context that
+            isn't an active one bound at a session's end.
+        """
+
+    @abstractmethod
+    def change_privileges(self, context: Context, privileges: Privileges) -> Context:
+        """
+        Changes the privileges of a context, e.g., elevating an administrator's restricted context, as UAC does, or
+        dropping capabilities. They can't exceed what the context's identity has in its scope; restricting is always
+        possible. When elevating is allowed, e.g., after consent, is up to the behavioral model.
+
+        :param context: The active context.
+        :type context: Context
+
+        :param privileges: The new privileges.
+        :type privileges: Privileges
+
+        :return: The context, with the new privileges. Raises ValueError if they exceed the identity's, or for a context
+            that isn't active.
+        """
+
+    @abstractmethod
+    def derive(self, context: Context, session: Session) -> Context:
+        """
+        Binds a child of a context at the end of a session that ends where the context lives, e.g., a shell spawning
+        another shell that the actor reaches through a new session, or a process passing its credentials on to one it
+        starts. The child has the context's identity and privileges, and lives on its own: ending one doesn't end the
+        other.
+
+        :param context: The active context.
+        :type context: Context
+
+        :param session: The session, ending on the context's node.
+        :type session: Session
+
+        :return: The child. Raises ValueError if the session doesn't end on the context's node, if a context is
+            already bound at its end, or for a context that isn't active.
+        """
+
+    @abstractmethod
+    def end(self, context: Context) -> None:
+        """
+        Ends a context, e.g., a logout, a killed process, or a revoked token. A session's context ends with the session,
+        too. Ending a context that assuming an identity put at a session's end returns to the context it replaced, as
+        exiting su does. The own context of a service can't be ended this way.
+
+        :param context: The context.
+        :type context: Context
+
+        :return: None. Raises ValueError for the own context of a service.
+        """
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Runtime configuration of the environment. Can be filled from different sources

@@ -4,10 +4,9 @@ from deprecated.sphinx import versionadded, versionchanged
 from enum import Enum, auto
 from flags import Flags
 from netaddr import IPAddress
-from typing import Any, Optional, Union, TypeVar, Type, Dict
+from typing import Any, Optional, Union, TypeVar, Type, Dict, List
 
 from cyst.api.network.session import Session
-from cyst.api.logic.access import Authorization, AuthenticationToken, AuthenticationTarget
 from cyst.api.logic.action import Action
 from cyst.api.logic.metadata import Metadata
 from cyst.api.utils.duration import Duration
@@ -267,17 +266,16 @@ class Message(ABC):
         :rtype: Session
         """
 
+    @versionadded(version="0.7.0", reason="Replaces auth.")
     @property
     @abstractmethod
-    def auth(self) -> Optional[Union[Authorization, AuthenticationToken, AuthenticationTarget]]:
+    def tokens(self) -> List[str]:
         """
-        An authentication/authorization associated with the message. In case of requests, it can either contain
-        Authorizations or Authentication tokens provided by the origin. In case of responses, it can be the original
-        Authorization provided by the origin, Authorization provided by the destination service as a result of an
-        actions, or Authentication target if the request was a part of multi-factor authentication scheme message
-        exchange.
+        The authentication tokens the message carries, by their content: a request those it presents, e.g., a session
+        cookie or a ticket, whether issued to its sender or stolen; a response those its destination issued, e.g., on a
+        login. A response doesn't send back the tokens its request presented.
 
-        :rtype: Optional[Union[Authorization, AuthenticationToken, AuthenticationTarget]]
+        :return: The tokens.
         """
 
     @property

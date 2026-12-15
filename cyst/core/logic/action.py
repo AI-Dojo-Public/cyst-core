@@ -1,3 +1,4 @@
+from copy import copy
 from typing import List, Optional, Tuple, Any, Dict
 
 from cyst.api.logic.action import Action, ActionDescription, ActionParameter,ActionParameterDomain, ActionParameterDomainType, ActionType
@@ -174,4 +175,6 @@ class ActionImpl(Action):
             raise ValueError("Malformed underlying object passed with the Action interface")
 
     def copy(self):
-        return ActionImpl(ActionDescription(self.id, self.type, self._description, list(self._parameters.values())))
+        # The parameters are copied too: setting a value on the copy must not change the original
+        return ActionImpl(ActionDescription(self.id, self.type, self._description,
+                                            [copy(p) for p in self._parameters.values()]))

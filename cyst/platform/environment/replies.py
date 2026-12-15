@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Optional, Union
 
 from cyst.api.environment.message import MessageType, Status, StatusOrigin, StatusValue, StatusDetail
-from cyst.api.logic.access import Authorization, AuthenticationTarget
 from cyst.api.utils.duration import Duration, secs
 
 from cyst.platform.environment.message import MessageImpl, ResponseImpl
@@ -23,11 +22,9 @@ DROP_TIMEOUT = secs(1)
 #   only to match the request.
 
 
-def reply(platform: CYSTPlatform, request: MessageImpl, status: Status, content: str, delay: Duration,
-          auth: Optional[Union[Authorization, AuthenticationTarget]] = None) -> None:
+def reply(platform: CYSTPlatform, request: MessageImpl, status: Status, content: str, delay: Duration) -> None:
     """A response to a request, from where the request is, back the way it came."""
-    response = platform._environment_messaging.create_response(request, status, content, session=request.session,
-                                                               auth=auth)
+    response = platform._environment_messaging.create_response(request, status, content, session=request.session)
     platform._environment_messaging.send_message(response, delay)
 
 

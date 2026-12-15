@@ -7,6 +7,7 @@ from typing import Set, Callable, Dict, Any, Optional, FrozenSet
 
 from cyst.api.environment.message import Message
 from cyst.api.logic.access import AccessLevel
+from cyst.api.logic.identity import Identity
 from cyst.api.utils.tag import Tag
 from cyst.api.environment.plugins import Plugin, PluginDescription
 
@@ -28,22 +29,25 @@ class Service(ABC):
         :rtype: str
         """
 
+    @versionchanged(version="0.7.0", reason="The owner is an Identity, not its name.")
     @property
     @abstractmethod
-    def owner(self) -> str:
+    def owner(self) -> Identity:
         """
-        The identity of the owner of the service.
+        The owner of the service, i.e., the identity it runs as.
 
-        :rtype: str
+        :return: The owner.
         """
 
+    @versionchanged(version="0.7.0", reason="It caps the privileges of the service's own context.")
     @property
     @abstractmethod
     def service_access_level(self) -> AccessLevel:
         """
-        The access level with which the service can access resources of the node.
+        The cap of the privileges of the context the service runs as: its own context has the owner's privileges in
+        the node's scope, at most this level.
 
-        :rtype: AccessLevel
+        :return: The access level.
         """
 
     @property
@@ -238,16 +242,6 @@ class PassiveService(Service, ABC):
         Returns, whether the service enables creation of sessions.
 
         :rtype: bool
-        """
-
-    @property
-    @abstractmethod
-    def session_access_level(self) -> AccessLevel:
-        """
-        Returns an access level of eventual sessions. This can be different from the access level of the service itself.
-        For example ssh has elevated access level, but its sessions only have user level access.
-
-        :rtype: AccessLevel
         """
 
     @property
