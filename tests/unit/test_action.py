@@ -47,3 +47,19 @@ class ActionTests(unittest.TestCase):
 
         env.control.cleanup(force=True)
         env.control.commit()
+
+    def test_0001_a_copy_has_its_own_parameters(self) -> None:
+        # Setting a parameter of a copy, e.g., an agent filling in a login, must not change the action it was copied
+        # from, nor later copies.
+        env = Environment.create()
+        env.control.init()
+        action = env.resources.action_store.get("meta:authenticate")
+
+        first = action.copy()
+        first.parameters["identity"].value = "alice"
+        second = action.copy()
+
+        self.assertIsNone(action.parameters["identity"].value)
+        self.assertIsNone(second.parameters["identity"].value)
+        env.control.cleanup(force=True)
+        env.control.commit()

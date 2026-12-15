@@ -1,5 +1,7 @@
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from enum import Enum, auto
+from typing import Optional, Union
 
 from deprecated.sphinx import versionadded
 
@@ -154,3 +156,39 @@ class Group(ABC):
         :return: The scope.
         """
 
+
+@versionadded(version="0.7.0")
+class GrantProof(Enum):
+    """
+    What an identity grant requires to assume its identity: whose proof, if any.
+
+    Possible values:
+        :TARGET: A proof of the identity assumed, e.g., su or runas asking for its password.
+        :SUBJECT: A proof of the identity assuming it, e.g., sudo asking for the user's own password.
+        :NONE: Nothing, e.g., NOPASSWD in sudoers.
+    """
+    TARGET = auto()
+    SUBJECT = auto()
+    NONE = auto()
+
+
+@versionadded(version="0.7.0")
+@dataclass(frozen=True)
+class IdentityGrant:
+    """
+    A grant of a scope to assume an identity: who may assume which identity, and with whose proof, e.g., su for
+    anyone with the target's password, a line of sudoers, or su restricted to a group, as pam_wheel does. Every
+    assumption of an identity goes through a grant.
+
+    :param subject: Who may assume it: an identity, or the members of a group, e.g., Everyone.
+    :type subject: Union[Identity, Group]
+
+    :param target: Which identity: one of the scope, or None for any.
+    :type target: Optional[Identity]
+
+    :param proof: What it requires.
+    :type proof: GrantProof
+    """
+    subject: Union[Identity, Group]
+    target: Optional[Identity] = None
+    proof: GrantProof = GrantProof.TARGET

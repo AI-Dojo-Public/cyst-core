@@ -8,7 +8,8 @@ from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration.host.service import ActiveServiceConfig, PassiveServiceConfig
 from cyst.api.configuration.logic.access import AccessSchemeConfig, AuthenticationProviderConfig, CredentialConfig
 from cyst.api.configuration.logic.data import AccessConfig, DataConfig, VolumeConfig
-from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig, InboxConfig, ScopeConfig
+from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig, IdentityGrantConfig, InboxConfig, \
+    ScopeConfig
 from cyst.api.logic.access import AuthenticationProviderType
 from cyst.api.utils.counter import Counter
 from cyst.api.environment.errors import ConfigurationError
@@ -42,7 +43,7 @@ def name_items(items: List[ConfigItem], refs: Dict[str, Any]) -> None:
 
     def per_instance(item: ConfigItem) -> bool:
         return isinstance(item, (DataConfig, VolumeConfig, IdentityConfig, GroupConfig, AccessConfig,
-                                 CredentialConfig, InboxConfig)) or \
+                                 CredentialConfig, InboxConfig, IdentityGrantConfig)) or \
             per_service(item) or len(placements.get(item.ref, ())) > 1
 
     # The IDs of per-service access items are derived from the service alone, e.g., "<service ID>.authorization_3",

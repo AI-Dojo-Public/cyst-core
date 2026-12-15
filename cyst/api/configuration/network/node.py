@@ -7,12 +7,14 @@ from uuid import uuid4
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration.host.service import ActiveServiceConfig, PassiveServiceConfig
 from cyst.api.configuration.logic.data import MountConfig
-from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig, InboxConfig, ScopeConfig
+from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig, IdentityGrantConfig, InboxConfig, \
+    ScopeConfig
 from cyst.api.configuration.network.elements import InterfaceConfig
 from cyst.api.configuration.network.firewall import FirewallConfig
 
 
-@versionchanged(version="0.7.0", reason="Added identities, groups, trusts, anonymous_access, and inboxes.")
+@versionchanged(version="0.7.0", reason="Added identities, groups, trusts, anonymous_access, inboxes, grants, and "
+                                        "default_grants.")
 @dataclass
 class NodeConfig(ConfigItem):
     """ Configuration for a network node
@@ -57,6 +59,14 @@ class NodeConfig(ConfigItem):
     :param inboxes: The inboxes of identities the node holds, e.g., the mailboxes of a mail server, or the messages
         and the authenticator of a phone.
     :type inboxes: List[Union[InboxConfig, str]]
+
+    :param grants: The identity grants of the node's scope, e.g., its sudoers, added to the default one.
+    :type grants: List[Union[IdentityGrantConfig, str]]
+
+    :param default_grants: Whether the node's scope has the default grant: anyone may assume any of its identities with
+        that identity's proof, as su allows. Without it, only the configured grants apply, e.g., su restricted to a
+        group, as pam_wheel does.
+    :type default_grants: bool
     """
     active_services: List[Union[ActiveServiceConfig, str]]
     passive_services: List[Union[PassiveServiceConfig, str]]
@@ -69,6 +79,8 @@ class NodeConfig(ConfigItem):
     trusts: List[Union[ScopeConfig, str]] = field(default_factory=list)
     anonymous_access: bool = False
     inboxes: List[Union[InboxConfig, str]] = field(default_factory=list)
+    grants: List[Union[IdentityGrantConfig, str]] = field(default_factory=list)
+    default_grants: bool = True
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__node"
     id: str = ""

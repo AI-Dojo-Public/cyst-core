@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Set, Union
 from cyst.api.environment.configuration import IdentityConfiguration
 from cyst.api.host.service import Service
 from cyst.api.logic.access import AccessLevel
-from cyst.api.logic.identity import Group, Identity, IdentityState, Scope, ScopeType
+from cyst.api.logic.identity import Group, GrantProof, Identity, IdentityGrant, IdentityState, Scope, ScopeType
 from cyst.api.logic.privilege import Privileges
 from cyst.api.network.node import Node
 
@@ -46,10 +46,13 @@ class IdentityConfigurationImpl(IdentityConfiguration):
         return self.node_scope(node)
 
     def node_scope(self, node: Node) -> ScopeImpl:
-        """The own scope of a node, created when it is first needed."""
+        """The own scope of a node, created when it is first needed, with the default grant: anyone may assume any of
+        its identities with that identity's proof, as su allows."""
         node_id = NodeImpl.cast_from(node).id
         if node_id not in self._node_scopes:
-            self._node_scopes[node_id] = self._new_scope(f"{node_id}.scope", "", ScopeType.NODE)
+            scope = self._new_scope(f"{node_id}.scope", "", ScopeType.NODE)
+            scope.grants.append(IdentityGrant(self._everyone, None, GrantProof.TARGET))
+            self._node_scopes[node_id] = scope
         return self._node_scopes[node_id]
 
     def service_scope(self, service: Service) -> ScopeImpl:
@@ -121,6 +124,38 @@ class IdentityConfigurationImpl(IdentityConfiguration):
         own = IdentityImpl.cast_from(identity).scope
         scope = ScopeImpl.cast_from(scope)
         return own is scope or own in scope.trusts
+
+    def add_identity_grant(self, scope: Scope, grant: IdentityGrant) -> None:
+        scope = ScopeImpl.cast_from(scope)
+        subject = _principal(grant.subject)
+        if not scope.accepts(subject.scope):
+            raise ValueError(f"The subject {subject!r} of a grant can't be used in the scope {scope.id}.")
+        if grant.target is not None and IdentityImpl.cast_from(grant.target).scope is not scope:
+            raise ValueError(f"The target {grant.target!r} of a grant isn't of the scope {scope.id}.")
+        if grant not in scope.grants:
+            scope.grants.append(grant)
+
+    def remove_identity_grant(self, scope: Scope, grant: IdentityGrant) -> None:
+        scope = ScopeImpl.cast_from(scope)
+        if grant in scope.grants:
+            scope.grants.remove(grant)
+
+    def identity_grants(self, scope: Scope) -> List[IdentityGrant]:
+        return list(ScopeImpl.cast_from(scope).grants)
+
+    def grants_assuming(self, identity: Identity, target: Identity, scope: Scope) -> List[GrantProof]:
+        """The proofs under which an identity may assume another in a scope: of the grants whose subject is the
+        identity or a group it is a member of, and whose target is the other or any."""
+        identity = IdentityImpl.cast_from(identity)
+        result = []
+        for grant in ScopeImpl.cast_from(scope).grants:
+            subject = _principal(grant.subject)
+            if grant.target is not None and not IdentityImpl.cast_from(grant.target).same(target):
+                continue
+            if (isinstance(subject, IdentityImpl) and subject.same(identity)) or \
+                    (isinstance(subject, GroupImpl) and self._is_member(identity, subject, set())):
+                result.append(grant.proof)
+        return result
 
     # ------------------------------------------------------------------------------------------------------------------
     # Groups

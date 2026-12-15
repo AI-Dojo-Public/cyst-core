@@ -24,7 +24,8 @@ from netaddr import IPNetwork, IPAddress
 from cyst.api.configuration import NodeConfig, PassiveServiceConfig, AccessLevel, ExploitConfig, \
     VulnerableServiceConfig, ActiveServiceConfig, RouterConfig, InterfaceConfig, ConnectionConfig, FirewallConfig, \
     FirewallChainConfig, IdentityConfig, CredentialConfig, AccessSchemeConfig, AuthenticationProviderConfig, \
-    AuthenticationProviderType, CredentialType, CredentialSecurity, ServiceParameter
+    AuthenticationProviderType, CredentialType, CredentialSecurity, ServiceParameter, IdentityGrantConfig, GroupConfig
+from cyst.api.logic.identity import GrantProof, IdentityGrant
 from cyst.api.environment.configuration import EnvironmentConfiguration
 from cyst.api.environment.control import EnvironmentState
 from cyst.api.environment.environment import Environment
@@ -99,12 +100,18 @@ shop_password = AuthenticationProviderConfig(provider_type=AuthenticationProvide
                                              credential_type=CredentialType.PASSWORD,
                                              credential_security=CredentialSecurity.SEALED)
 
+root = IdentityConfig("root", privileges=Privileges(Level.ELEVATED),
+                      credentials=[CredentialConfig([ssh_password], content="toor")])
+user1 = IdentityConfig("user1", credentials=[CredentialConfig([ssh_password], content="pw1"),
+                                             CredentialConfig([otp], content="424242"),
+                                             CredentialConfig([web_password, shop_password], content="web1")])
+svc = IdentityConfig("svc")
+
 target = NodeConfig(
-    identities=[IdentityConfig("root", privileges=Privileges(Level.ELEVATED),
-                               credentials=[CredentialConfig([ssh_password], content="toor")]),
-                IdentityConfig("user1", credentials=[CredentialConfig([ssh_password], content="pw1"),
-                                                     CredentialConfig([otp], content="424242"),
-                                                     CredentialConfig([web_password, shop_password], content="web1")])],
+    identities=[root, user1, IdentityConfig("user2", credentials=[CredentialConfig([ssh_password], content="pw2")]),
+                svc],
+    # sudoers: user1 may become root with its own password, and the service account with nothing
+    grants=[IdentityGrantConfig(user1, root, GrantProof.SUBJECT), IdentityGrantConfig(user1, svc, GrantProof.NONE)],
     active_services=[],
     passive_services=[
         PassiveServiceConfig(name="ssh", owner="root", version="8.9.0", access_level=Level.ELEVATED, local=False,
@@ -404,6 +411,157 @@ class TokenTest(ContextTestCase):
 
         self.assertEqual(response.status.value, StatusValue.FAILURE)
         self.assertIsNone(response.session)
+
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Assuming identities, privileges, and children
+# ----------------------------------------------------------------------------------------------------------------------
+class AssumeTest(ContextTestCase):
+
+    def login(self, identity: str, proof: str):
+        session = self.send("192.168.0.2", "ssh", "cyst:network:create_session", identity=identity,
+                            proofs=[proof]).session
+        return session, self.first(session)
+
+    def test_0000_with_the_target_proof(self):
+        # The default grant: anyone who knows root's password, as su
+        session, user2 = self.login("user2", "pw2")
+
+        assumed = self.context.assume(user2, "root", ["toor"])
+
+        self.assertEqual(self.whoami(session), ("root", Level.ELEVATED))
+        self.assertIs(self.first(session), assumed)
+
+    def test_0001_refused_without_a_grant(self):
+        session, user2 = self.login("user2", "pw2")
+
+        # user2's own password is no use: no grant lets user2 become root with it
+        self.assertIsNone(self.context.assume(user2, "root", ["pw2"]))
+        self.assertIsNone(self.context.assume(user2, "root", ["wrong"]))
+        self.assertEqual(self.whoami(session), ("user2", Level.LIMITED))
+
+    def test_0002_with_the_subject_proof(self):
+        # As sudo: user1's own password
+        session, user1_context = self.login("user1", "pw1")
+
+        self.assertIsNotNone(self.context.assume(user1_context, "root", ["pw1"]))
+        self.assertEqual(self.whoami(session), ("root", Level.ELEVATED))
+
+    def test_0003_with_no_proof(self):
+        session, user1_context = self.login("user1", "pw1")
+
+        self.assertIsNotNone(self.context.assume(user1_context, "svc", []))
+        self.assertEqual(self.whoami(session)[0], "svc")
+
+    def test_0004_ending_returns(self):
+        session, user1_context = self.login("user1", "pw1")
+        root_context = self.context.assume(user1_context, "root", ["pw1"])
+
+        self.context.end(root_context)
+
+        self.assertEqual(self.whoami(session), ("user1", Level.LIMITED))
+
+    def test_0005_only_the_current_context(self):
+        session, user1_context = self.login("user1", "pw1")
+        self.context.assume(user1_context, "root", ["pw1"])
+
+        with self.assertRaises(ValueError):
+            self.context.assume(user1_context, "svc", [])
+        with self.assertRaises(ValueError):
+            self.context.assume(self.first(self.service("ssh")), "root", ["toor"])
+
+    def test_0006_grants_at_runtime(self):
+        identity = self._env.configuration.identity
+        scope = identity.get_scope(self.target)
+        session, user2 = self.login("user2", "pw2")
+        grant = IdentityGrant(identity.get_identity(scope, "user2"), identity.get_identity(scope, "svc"),
+                              GrantProof.NONE)
+
+        identity.add_identity_grant(scope, grant)
+        self.assertIsNotNone(self.context.assume(user2, "svc", []))
+        identity.remove_identity_grant(scope, grant)
+        self.assertNotIn(grant, identity.identity_grants(scope))
+
+
+class WheelTest(ContextTestCase):
+    """su restricted to a group, as pam_wheel does: the default grant removed, one for wheel to root."""
+
+    def test_0000_only_the_group(self):
+        identity = self._env.configuration.identity
+        scope = identity.get_scope(self.target)
+        for grant in identity.identity_grants(scope):
+            if grant.subject is identity.everyone:
+                identity.remove_identity_grant(scope, grant)
+        wheel = identity.create_group(scope, "wheel")
+        identity.add_member(wheel, identity.get_identity(scope, "user2"))
+        identity.add_identity_grant(scope, IdentityGrant(wheel, identity.get_identity(scope, "root"),
+                                                         GrantProof.TARGET))
+        user1_session = self.send("192.168.0.2", "ssh", "cyst:network:create_session", identity="user1",
+                                  proofs=["pw1"]).session
+
+        # user1 knows root's password, but isn't in wheel; its sudoers grant still works
+        self.assertIsNone(self.context.assume(self.first(user1_session), "root", ["toor"]))
+        self.assertIsNotNone(self.context.assume(self.first(user1_session), "root", ["pw1"]))
+
+        # user2 is in wheel
+        user2_session = self.send("192.168.0.2", "ssh", "cyst:network:create_session", identity="user2",
+                                  proofs=["pw2"]).session
+        self.assertIsNotNone(self.context.assume(self.first(user2_session), "root", ["toor"]))
+
+    def test_0001_configured_without_the_default(self):
+        operator = IdentityConfig("operator")
+        node = NodeConfig(identities=[IdentityConfig("admin"), operator], default_grants=False,
+                          grants=[IdentityGrantConfig(operator, None, GrantProof.SUBJECT)],
+                          active_services=[], passive_services=[], interfaces=[], shell="", traffic_processors=[],
+                          id="host")
+        env = Environment.create()
+        env.configure(node)
+        env.control.init()
+        identity = env.configuration.identity
+        [grant] = identity.identity_grants(identity.get_scope(env.configuration.general.get_object_by_id("host", Node)))
+
+        self.assertEqual((grant.subject.name, grant.target, grant.proof), ("operator", None, GrantProof.SUBJECT))
+        env.control.cleanup(force=True)
+        env.control.commit()
+
+
+class PrivilegeChangeTest(ContextTestCase):
+
+    def test_0000_restrict_and_elevate_back(self):
+        session = self.send("192.168.0.2", "ssh", "cyst:network:create_session", identity="root",
+                            proofs=["toor"]).session
+        root_context = self.first(session)
+
+        self.context.change_privileges(root_context, Privileges(Level.LIMITED))
+        self.assertEqual(self.whoami(session), ("root", Level.LIMITED))
+
+        self.context.change_privileges(root_context, Privileges(Level.ELEVATED))
+        self.assertEqual(self.whoami(session), ("root", Level.ELEVATED))
+
+    def test_0001_not_beyond_the_identity(self):
+        session = self.send("192.168.0.2", "ssh", "cyst:network:create_session", identity="user1",
+                            proofs=["pw1"]).session
+
+        with self.assertRaises(ValueError):
+            self.context.change_privileges(self.first(session), Privileges(Level.ELEVATED))
+
+
+class DeriveTest(ContextTestCase):
+
+    def test_0000_a_child_in_another_session(self):
+        first = self.send("192.168.0.2", "ssh", "cyst:network:create_session", identity="user1",
+                          proofs=["pw1"]).session
+        # Another session to the node, e.g., to a shell the child listens with
+        second = self.send("192.168.0.2", "bastion", "cyst:network:create_session").session
+
+        child = self.context.derive(self.first(first), second)
+
+        self.assertEqual(self.whoami(second), ("user1", Level.LIMITED))
+        self._env.configuration.network.close_session(first)
+        self.assertEqual(child.state, ContextState.ACTIVE)
+        with self.assertRaises(ValueError):
+            self.context.derive(self.first(second), second)
 
 
 if __name__ == '__main__':

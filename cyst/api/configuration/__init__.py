@@ -4,7 +4,8 @@ from cyst.api.configuration.host.deployment import DeploymentHookConfiguration, 
 from cyst.api.configuration.logic.access import AccessLevel, AccessSchemeConfig, AuthenticationProviderConfig, \
     CredentialConfig, AuthenticationProviderType, CredentialType, CredentialSecurity, Verification
 from cyst.api.configuration.logic.data import AccessConfig, DataConfig, VolumeConfig, MountConfig
-from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig, ScopeConfig, InboxConfig, EVERYONE
+from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig, ScopeConfig, InboxConfig, \
+    IdentityGrantConfig, EVERYONE
 from cyst.api.configuration.logic.metadata import MetadataConfig, MetadataExtensionConfig
 from cyst.api.configuration.logic.exploit import ExploitLocality, ExploitCategory, ExploitParameterType, \
      VulnerableServiceConfig, ExploitParameterConfig, ExploitConfig
@@ -25,4 +26,4 @@ __all__ = ["ActiveServiceConfig", "PassiveServiceConfig", "AccessLevel", "DataCo
            "CredentialConfig", "AuthenticationProviderType", "CredentialType", "CredentialSecurity",
            "MetadataConfig", "MetadataExtensionConfig", "VolumeConfig", "MountConfig", "SwitchConfig",
            "DeploymentHookConfiguration", "DeploymentHookRunConfig", "IdentityConfig", "ScopeConfig", "GroupConfig",
-           "AccessConfig", "EVERYONE", "InboxConfig", "Verification"]
+           "AccessConfig", "EVERYONE", "InboxConfig", "Verification", "IdentityGrantConfig"]

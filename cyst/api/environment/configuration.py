@@ -16,7 +16,7 @@ from cyst.api.logic.context import Context, ContextKind
 from cyst.api.logic.access import AccessLevel, CredentialType, CredentialSecurity, Credential, \
     AuthenticationProviderType, AuthenticationProvider, AccessScheme, AuthenticationTarget, Verification, Inbox
 from cyst.api.logic.data import Data, DataAccess, Mount, Volume
-from cyst.api.logic.identity import Group, Identity, IdentityState, Scope, ScopeType
+from cyst.api.logic.identity import Group, Identity, IdentityGrant, IdentityState, Scope, ScopeType
 from cyst.api.logic.privilege import Privileges
 from cyst.api.logic.exploit import VulnerableService, ExploitCategory, ExploitLocality, ExploitParameter, ExploitParameterType, Exploit
 from cyst.api.network.elements import Connection, Interface, Route
@@ -2237,6 +2237,47 @@ class IdentityConfiguration(ABC):
         :return: Whether anonymous access is allowed.
         """
 
+    @abstractmethod
+    def add_identity_grant(self, scope: Scope, grant: IdentityGrant) -> None:
+        """
+        Adds an identity grant to a scope: who may assume which identity there, and with whose proof, e.g., a line of
+        sudoers. A node's scope starts with a default grant, unless configured otherwise: anyone may assume any of its
+        identities with that identity's proof, as su allows. It can be removed like any other.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :param grant: The grant. Its subject must be of the scope or of a scope it trusts, and its target of the scope.
+        :type grant: IdentityGrant
+
+        :return: None. Raises ValueError if the subject or the target can't be used in the scope.
+        """
+
+    @abstractmethod
+    def remove_identity_grant(self, scope: Scope, grant: IdentityGrant) -> None:
+        """
+        Removes an identity grant from a scope.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :param grant: The grant.
+        :type grant: IdentityGrant
+
+        :return: None
+        """
+
+    @abstractmethod
+    def identity_grants(self, scope: Scope) -> List[IdentityGrant]:
+        """
+        Gets the identity grants of a scope.
+
+        :param scope: The scope.
+        :type scope: Scope
+
+        :return: The grants.
+        """
+
     # ------------------------------------------------------------------------------------------------------------------
     # Groups
     @property
@@ -2579,10 +2620,70 @@ class ContextConfiguration(ABC):
         """
 
     @abstractmethod
+    def assume(self, context: Context, identity: str, proofs: List[str]) -> Optional[Context]:
+        """
+        Assumes another identity of the context's scope at the end of its session, e.g., su or sudo in a shell. It is
+        allowed by an identity grant of the scope whose subject is the context's identity or one of its groups, whose
+        target is the identity assumed or any, and whose proof is given: of the identity assumed (TARGET, as su asks
+        for), of the context's identity (SUBJECT, as sudo asks for), or none. A node's scope has a default grant, unless
+        configured otherwise: anyone with the assumed identity's proof. The new context has the assumed identity's
+        privileges in the scope, and replaces the context at the session's end; ending it returns to the one it
+        replaced.
+
+        :param context: The active context, bound at the end of a session.
+        :type context: Context
+
+        :param identity: The name of the identity to assume, in the context's scope.
+        :type identity: str
+
+        :param proofs: The proofs a grant requires: of the identity assumed, of the context's identity, or none.
+        :type proofs: List[str]
+
+        :return: The new context, or None if assuming the identity isn't allowed. Raises ValueError for a context that
+            isn't an active one bound at a session's end.
+        """
+
+    @abstractmethod
+    def change_privileges(self, context: Context, privileges: Privileges) -> Context:
+        """
+        Changes the privileges of a context, e.g., elevating an administrator's restricted context, as UAC does, or
+        dropping capabilities. They can't exceed what the context's identity has in its scope; restricting is always
+        possible. When elevating is allowed, e.g., after consent, is up to the behavioral model.
+
+        :param context: The active context.
+        :type context: Context
+
+        :param privileges: The new privileges.
+        :type privileges: Privileges
+
+        :return: The context, with the new privileges. Raises ValueError if they exceed the identity's, or for a context
+            that isn't active.
+        """
+
+    @abstractmethod
+    def derive(self, context: Context, session: Session) -> Context:
+        """
+        Binds a child of a context at the end of a session that ends where the context lives, e.g., a shell spawning
+        another shell that the actor reaches through a new session, or a process passing its credentials on to one it
+        starts. The child has the context's identity and privileges, and lives on its own: ending one doesn't end the
+        other.
+
+        :param context: The active context.
+        :type context: Context
+
+        :param session: The session, ending on the context's node.
+        :type session: Session
+
+        :return: The child. Raises ValueError if the session doesn't end on the context's node, if a context is
+            already bound at its end, or for a context that isn't active.
+        """
+
+    @abstractmethod
     def end(self, context: Context) -> None:
         """
         Ends a context, e.g., a logout, a killed process, or a revoked token. A session's context ends with the session,
-        too. The own context of a service can't be ended this way.
+        too. Ending a context that assuming an identity put at a session's end returns to the context it replaced, as
+        exiting su does. The own context of a service can't be ended this way.
 
         :param context: The context.
         :type context: Context

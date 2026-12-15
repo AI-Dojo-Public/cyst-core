@@ -41,6 +41,8 @@ class ContextImpl(Context):
         # A login waiting for the proofs of its next factors, and the time, to expire it
         self._pending = pending
         self._clock = clock
+        # The context an assumed identity replaced at the end of the same session, which ending this one returns to
+        self._previous: Optional['ContextImpl'] = None
         self._ended = False
 
     @property
@@ -82,6 +84,16 @@ class ContextImpl(Context):
                 return ContextState.ENDED
             return ContextState.PENDING
         return ContextState.ACTIVE
+
+    @property
+    def previous(self) -> Optional['ContextImpl']:
+        return self._previous
+
+    def set_previous(self, previous: 'ContextImpl') -> None:
+        self._previous = previous
+
+    def set_privileges(self, privileges: Privileges) -> None:
+        self._privileges = privileges
 
     @property
     def pending(self) -> Optional[PendingLogin]:

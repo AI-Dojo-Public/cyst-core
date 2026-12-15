@@ -58,6 +58,8 @@ class ScopeImpl(Scope):
         self._trusts: List['ScopeImpl'] = []
         # Whether anonymous callers count as members of Everyone
         self._anonymous_access = False
+        # Who may assume which of the scope's identities, and with whose proof
+        self._grants: List = []
 
     @property
     def id(self) -> str:
@@ -82,6 +84,10 @@ class ScopeImpl(Scope):
     @property
     def groups(self) -> '_Registry[GroupImpl]':
         return self._groups
+
+    @property
+    def grants(self) -> List:
+        return self._grants
 
     @property
     def anonymous_access(self) -> bool:
@@ -269,3 +275,15 @@ def cap(privileges: Privileges, level: AccessLevel) -> Privileges:
     if level == AccessLevel.LIMITED:
         return Privileges(AccessLevel.LIMITED)
     return Privileges(AccessLevel.NONE)
+
+
+def covers(held: Privileges, privileges: Privileges) -> bool:
+    """Whether privileges are within those held: nothing that the held ones don't give."""
+    if privileges.level == AccessLevel.NONE:
+        return True
+    if privileges.level == AccessLevel.LIMITED:
+        return has(held, AccessLevel.LIMITED) and all(has(held, name) for name in privileges.granted)
+    # ELEVATED, minus its exclusions: the held ones must be ELEVATED and exclude no more
+    return held.level == AccessLevel.ELEVATED and \
+        all(any(implies(excluded, held_excluded) for excluded in privileges.excluded)
+            for held_excluded in held.excluded)

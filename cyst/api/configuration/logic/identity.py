@@ -1,12 +1,12 @@
 from dataclasses import dataclass, field
 from deprecated.sphinx import versionadded
-from typing import List, Union
+from typing import List, Optional, Union
 from uuid import uuid4
 
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.configuration.logic.access import AuthenticationProviderConfig, CredentialConfig
 from cyst.api.logic.access import AccessLevel
-from cyst.api.logic.identity import IdentityState, ScopeType
+from cyst.api.logic.identity import GrantProof, IdentityState, ScopeType
 from cyst.api.logic.privilege import Privileges
 
 
@@ -122,6 +122,34 @@ class InboxConfig(ConfigItem):
     id: str = ""
 
 
+@versionadded(version="0.7.0")
+@dataclass
+class IdentityGrantConfig(ConfigItem):
+    """ Configuration of an identity grant of a scope: who may assume which identity, and with whose proof, e.g., a
+    line of sudoers. Every assumption of an identity goes through a grant. A node's scope has a default grant, unless
+    configured otherwise: anyone may assume any of its identities with that identity's proof, as su allows. It is
+    configured with the scope: a node's in :class:`cyst.api.configuration.network.node.NodeConfig`, a shared one's in
+    :class:`ScopeConfig`, which has no default.
+
+    :param subject: Who may assume it: an identity or a group, inline or by its ref, e.g., :data:`EVERYONE`. One
+        configured in several scopes is the one in this scope; otherwise it must be in exactly one scope.
+    :type subject: Union[IdentityConfig, GroupConfig, str]
+
+    :param target: Which identity: one of the scope, inline or by its ref, or None for any.
+    :type target: Optional[Union[IdentityConfig, str]]
+
+    :param proof: Whose proof it requires: TARGET, of the identity assumed, SUBJECT, of the identity assuming it, or
+        NONE.
+    :type proof: GrantProof
+    """
+    subject: Union[IdentityConfig, GroupConfig, str]
+    target: Optional[Union[IdentityConfig, str]] = None
+    proof: GrantProof = GrantProof.TARGET
+    ref: str = field(default_factory=lambda: str(uuid4()))
+    name: str = "__grant"
+    id: str = ""
+
+
 #: The well-known group Everyone, for access lists, e.g., ``AccessConfig(subject=EVERYONE, rights=[DataAccess.READ])``,
 #: and as a member of groups. It is in no scope's configuration: it is the same in every scope, and its membership is
 #: computed.
@@ -152,6 +180,9 @@ class ScopeConfig(ConfigItem):
         domain's controller.
     :type authorities: List[Union[AuthenticationProviderConfig, str]]
 
+    :param grants: The scope's identity grants, e.g., who may assume a domain's service accounts.
+    :type grants: List[Union[IdentityGrantConfig, str]]
+
     :param trusts: The scopes whose identities this scope accepts. Trust is not transitive.
     :type trusts: List[Union[ScopeConfig, str]]
 
@@ -164,6 +195,7 @@ class ScopeConfig(ConfigItem):
     trusts: List[Union['ScopeConfig', str]] = field(default_factory=list)
     anonymous_access: bool = False
     authorities: List[Union[AuthenticationProviderConfig, str]] = field(default_factory=list)
+    grants: List[Union[IdentityGrantConfig, str]] = field(default_factory=list)
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__scope"
     id: str = ""

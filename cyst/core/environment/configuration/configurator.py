@@ -14,7 +14,8 @@ from cyst.api.configuration.infrastructure.physical import PhysicalLocationConfi
     PhysicalAccessConfig
 from cyst.api.configuration.logic.access import AuthenticationProviderConfig, AccessSchemeConfig, CredentialConfig
 from cyst.api.configuration.logic.data import AccessConfig, DataConfig, VolumeConfig, MountConfig
-from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig, InboxConfig, ScopeConfig
+from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig, IdentityGrantConfig, InboxConfig, \
+    ScopeConfig
 from cyst.api.configuration.logic.exploit import ExploitConfig
 from cyst.api.configuration.logic.metadata import MetadataConfig
 from cyst.api.configuration.network.elements import PortConfig, InterfaceConfig, ConnectionConfig, RouteConfig, \
@@ -171,6 +172,7 @@ class Configurator:
         cfg.groups = self._process_cfg_items(cfg.groups)
         cfg.trusts = self._process_cfg_items(cfg.trusts)
         cfg.inboxes = self._process_cfg_items(cfg.inboxes)
+        cfg.grants = self._process_cfg_items(cfg.grants)
 
         self._nodes.append(cfg)
         self._refs[cfg.ref] = cfg
@@ -302,6 +304,14 @@ class Configurator:
         cfg.credentials = self._process_cfg_items(cfg.credentials)
         return cfg.ref
 
+    def _process_IdentityGrantConfig(self, cfg: IdentityGrantConfig) -> str:
+        self._refs[cfg.ref] = cfg
+        if not isinstance(cfg.subject, str):
+            cfg.subject = self._process_cfg_item(cfg.subject)
+        if cfg.target is not None and not isinstance(cfg.target, str):
+            cfg.target = self._process_cfg_item(cfg.target)
+        return cfg.ref
+
     def _process_InboxConfig(self, cfg: InboxConfig) -> str:
         self._refs[cfg.ref] = cfg
         if not isinstance(cfg.identity, str):
@@ -320,6 +330,7 @@ class Configurator:
         cfg.groups = self._process_cfg_items(cfg.groups)
         cfg.trusts = self._process_cfg_items(cfg.trusts)
         cfg.authorities = self._process_cfg_items(cfg.authorities)
+        cfg.grants = self._process_cfg_items(cfg.grants)
         return cfg.ref
 
     def _process_ExploitConfig(self, cfg: ExploitConfig) -> str:

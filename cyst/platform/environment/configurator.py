@@ -10,7 +10,8 @@ from cyst.api.configuration.host.service import ActiveServiceConfig, PassiveServ
 from cyst.api.configuration.logic.access import AuthenticationProviderConfig, AccessSchemeConfig, CredentialConfig
 from cyst.api.configuration.logic.data import AccessConfig, DataConfig, VolumeConfig, MountConfig
 from cyst.api.configuration.logic.exploit import ExploitConfig
-from cyst.api.configuration.logic.identity import IdentityConfig, ScopeConfig, GroupConfig, InboxConfig, EVERYONE
+from cyst.api.configuration.logic.identity import IdentityConfig, ScopeConfig, GroupConfig, InboxConfig, \
+    IdentityGrantConfig, EVERYONE
 from cyst.api.configuration.network.elements import PortConfig, InterfaceConfig, ConnectionConfig, SessionConfig
 from cyst.api.configuration.network.firewall import FirewallConfig
 from cyst.api.configuration.network.network import NetworkConfig
@@ -20,7 +21,7 @@ from cyst.api.configuration.network.node import NodeConfig
 from cyst.api.host.service import AccessLevel
 from cyst.api.logic.access import AuthenticationProviderType, AuthenticationProvider, AccessScheme
 from cyst.api.logic.data import Data, Volume
-from cyst.api.logic.identity import Group, Identity, IdentityState, Scope, ScopeType
+from cyst.api.logic.identity import Group, Identity, IdentityGrant, IdentityState, Scope, ScopeType
 from cyst.api.network.node import Node
 from cyst.api.environment.errors import ConfigurationError
 
@@ -81,6 +82,7 @@ class Configurator:
         # credential configuration, the same wherever its identity is configured
         self._credentials: List[CredentialConfig] = []
         self._inboxes: List[InboxConfig] = []
+        self._grants: List[IdentityGrantConfig] = []
         self._pending_credentials: List[Any] = []
         self._credential_contents: Dict[str, str] = {}
 
@@ -294,6 +296,18 @@ class Configurator:
                 except ValueError as e:
                     raise ConfigurationError(f"Group '{group_cfg.name}': {e}")
 
+    def _create_grants(self, scope: Scope, grants: List[Union[str, IdentityGrantConfig]]) -> None:
+        """Creates the configured identity grants of a scope."""
+        for grant_cfg in grants:
+            grant_cfg = self._config(grant_cfg)
+            subject = self._principal_of(grant_cfg.subject, scope, grant_cfg.name)
+            target = self._principal_of(grant_cfg.target, scope, grant_cfg.name) if grant_cfg.target else None
+            try:
+                self._platform.configuration.identity.add_identity_grant(
+                    scope, IdentityGrant(subject, target, grant_cfg.proof))
+            except ValueError as e:
+                raise ConfigurationError(f"Grant '{grant_cfg.name}': {e}")
+
     def _create_principals(self, scope: Scope, identities: List[Union[str, IdentityConfig]],
                            groups: List[Union[str, GroupConfig]], anonymous_access: bool) -> None:
         """The identities and groups of a scope, and its policy on anonymous access."""
@@ -334,6 +348,7 @@ class Configurator:
             scope = self._scope_of(scope_cfg)
             self._create_groups(scope, scope_cfg.groups)
             self._platform.configuration.identity.set_anonymous_access(scope, scope_cfg.anonymous_access)
+            self._create_grants(scope, scope_cfg.grants)
 
     def _create_node_identities(self, node_cfg: NodeConfig, node: Node) -> None:
         """The node's local accounts and the scopes it trusts, before anything on the node refers to them."""
@@ -341,6 +356,11 @@ class Configurator:
         for trusted in node_cfg.trusts:
             self._platform.configuration.identity.add_trust(scope, self._scope_of(trusted))
         self._create_principals(scope, node_cfg.identities, node_cfg.groups, node_cfg.anonymous_access)
+        identities = self._platform.configuration.identity
+        if not node_cfg.default_grants:
+            for grant in identities.identity_grants(scope):
+                identities.remove_identity_grant(scope, grant)
+        self._create_grants(scope, node_cfg.grants)
 
     def _create_active_service(self, service_cfg: ActiveServiceConfig, node: Node) -> Service:
         """Creates an active service of a node and adds it there."""
@@ -438,6 +458,7 @@ class Configurator:
             AccessSchemeConfig: self._access_schemes,
             CredentialConfig: self._credentials,
             InboxConfig: self._inboxes,
+            IdentityGrantConfig: self._grants,
             ScopeConfig: self._scopes,
             IdentityConfig: self._identities,
             GroupConfig: self._groups,

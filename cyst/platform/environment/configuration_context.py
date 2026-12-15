@@ -9,6 +9,7 @@ from cyst.api.environment.message import Request
 from cyst.api.host.service import Service
 from cyst.api.logic.access import AccessLevel, AuthenticationTarget, Verification
 from cyst.api.logic.context import Context, ContextKind, ContextState
+from cyst.api.logic.identity import GrantProof, IdentityState
 from cyst.api.logic.privilege import Privileges
 from cyst.api.network.node import Node
 from cyst.api.network.session import Session
@@ -17,7 +18,8 @@ from cyst.platform.environment.message import MessageImpl
 from cyst.platform.host.service import ServiceImpl
 from cyst.platform.logic.access import AccessSchemeImpl, AuthenticationProviderImpl
 from cyst.platform.logic.context import ContextImpl, PendingLogin
-from cyst.platform.logic.identity import IdentityImpl, cap
+from cyst.platform.logic.identity import IdentityImpl, cap, covers, validate
+from cyst.platform.network.node import NodeImpl
 from cyst.platform.network.session import SessionImpl
 
 if TYPE_CHECKING:
@@ -219,11 +221,74 @@ class ContextConfigurationImpl(ContextConfiguration):
     def get_token(self, context: Context) -> Optional[str]:
         return ContextImpl.cast_from(context).token
 
+    def assume(self, context: Context, identity: str, proofs: List[str]) -> Optional[Context]:
+        context = self._current_at_session_end(context)
+        identities = self._platform._identity_configuration
+        access = self._platform._access_configuration
+        scope = context.scope
+        target = scope.identities.by_name(identity)
+        if target is None or target.state != IdentityState.ENABLED:
+            return None
+        subject = IdentityImpl.cast_from(context.identity)
+
+        def proves(whose: IdentityImpl) -> bool:
+            return bool(proofs) and any(access.credential_content(c) == proofs[0] for c in access.credentials(whose))
+
+        allowed = any(proof == GrantProof.NONE or
+                      (proof == GrantProof.TARGET and proves(target)) or
+                      (proof == GrantProof.SUBJECT and proves(subject))
+                      for proof in identities.grants_assuming(subject, target, scope))
+        if not allowed:
+            return None
+        assumed = ContextImpl(ContextKind.CHANNEL, target, identities.privileges(target, scope), scope, context.node,
+                              context.service, context.session)
+        assumed.set_previous(context)
+        self._bound[SessionImpl.cast_from(context.session).id] = assumed
+        return assumed
+
+    def _current_at_session_end(self, context: Context) -> ContextImpl:
+        context = ContextImpl.cast_from(context)
+        if context.kind != ContextKind.CHANNEL or context.state != ContextState.ACTIVE or \
+                self._bound.get(SessionImpl.cast_from(context.session).id) is not context:
+            raise ValueError(f"{context!r} isn't the active context at the end of a session.")
+        return context
+
+    def change_privileges(self, context: Context, privileges: Privileges) -> Context:
+        context = ContextImpl.cast_from(context)
+        if context.state != ContextState.ACTIVE:
+            raise ValueError(f"{context!r} isn't active.")
+        validate(privileges)
+        held = self._platform._identity_configuration.privileges(context.identity, context.scope)
+        if not covers(held, privileges):
+            raise ValueError(f"The privileges {privileges} exceed what {context.identity!r} has in its scope.")
+        context.set_privileges(privileges)
+        return context
+
+    def derive(self, context: Context, session: Session) -> Context:
+        context = ContextImpl.cast_from(context)
+        session = SessionImpl.cast_from(session)
+        if context.state != ContextState.ACTIVE:
+            raise ValueError(f"{context!r} isn't active.")
+        if session.endpoint.id != NodeImpl.cast_from(context.node).id:
+            raise ValueError(f"The session {session.id} doesn't end on the node of {context!r}.")
+        self._check_unbound(session)
+        service = context.node.services.get(session.end[1])
+        child = ContextImpl(ContextKind.CHANNEL, IdentityImpl.cast_from(context.identity), context.privileges,
+                            context.scope, context.node, service, session)
+        self._bound[session.id] = child
+        return child
+
     def end(self, context: Context) -> None:
         context = ContextImpl.cast_from(context)
         if context.kind == ContextKind.OWN:
             raise ValueError("The own context of a service ends only with the service.")
         context.set_ended()
+        # Ending an assumed identity returns to the context it replaced, as exiting su does
+        previous = context.previous
+        if previous is not None and context.session is not None:
+            session_id = SessionImpl.cast_from(context.session).id
+            if self._bound.get(session_id) is context:
+                self._bound[session_id] = previous
 
     def _check_unbound(self, session: SessionImpl) -> None:
         if self._live(self._bound.get(session.id)) is not None:
