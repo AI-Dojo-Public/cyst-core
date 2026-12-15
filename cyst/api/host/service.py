@@ -244,6 +244,17 @@ class PassiveService(Service, ABC):
         :rtype: bool
         """
 
+    @versionadded(version="0.7.0")
+    @property
+    @abstractmethod
+    def enable_data(self) -> bool:
+        """
+        Returns whether the service serves data actions to requests that don't come through a session ending on its
+        node (see :class:`cyst.api.configuration.host.service.ServiceParameter`).
+
+        :return: Whether it serves data actions.
+        """
+
     @property
     @abstractmethod
     def local(self) -> bool:

@@ -49,6 +49,10 @@ def name_items(items: List[ConfigItem], refs: Dict[str, Any]) -> None:
     # The IDs of per-service access items are derived from the service alone, e.g., "<service ID>.authorization_3",
     # however deep they are nested. Their numbers are unique in the run, so that two of them can't clash in a service.
     access_names: Set[str] = set()
+    # The same holds for the names of items created per instance, e.g., volumes, whose IDs are derived from the node
+    # and the name when they are created: two of them on one node must not get the same number, wherever they are
+    # nested, e.g., in two mounts.
+    instance_names: Set[str] = set()
 
     # A wrapper is placed on the nodes of the services it wraps
     wrapped: List[Tuple[str, str]] = []
@@ -99,6 +103,10 @@ def name_items(items: List[ConfigItem], refs: Dict[str, Any]) -> None:
 
                 if use_counter and per_service(item):
                     item.name = item.name + "_" + str(Counter().get_free(item.name, access_names.__contains__))
+                    own_id = parent_id + "." + item.name if parent_id else item.name
+                elif use_counter and per_instance(item):
+                    item.name = item.name + "_" + str(Counter().get_free(item.name, instance_names.__contains__))
+                    instance_names.add(item.name)
                     own_id = parent_id + "." + item.name if parent_id else item.name
                 elif use_counter:
                     item_number = str(Counter().get_free(partial_id, taken.__contains__))
