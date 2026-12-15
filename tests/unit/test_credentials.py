@@ -220,9 +220,9 @@ class MultiFactorTest(CredentialTestCase):
         data = self._env.configuration.data
         volume = data.create_volume("files")
         data.mount(volume, "/files", node=self.server)
-        file = data.create(self.server, "/files/notes", "operator", "notes", 5)
+        file = data.create(self.server, "/files/notes", "operator", "notes", 5, context=None)
 
-        self.assertFalse(data.check_access(file, context, DataAccess.READ))
+        self.assertFalse(data.check_access(file, DataAccess.READ, context=context))
 
 
 class StateTest(CredentialTestCase):
@@ -364,13 +364,13 @@ class DeliveryTest(CredentialTestCase):
         [(path, sms)] = self.messages()
         self.assertEqual(sms.owner, self.account("operator"))
 
-        self._env.configuration.context.advance(context, [self.data.read(self.phone, path)])
+        self._env.configuration.context.advance(context, [self.data.read(self.phone, path, context=None)])
         self.assertEqual(context.state, ContextState.ACTIVE)
 
     def test_0001_the_proof_is_for_one_login(self):
         self.authenticate("portal", "operator", "s3cr3t")
         [(path, _)] = self.messages()
-        first_proof = self.data.read(self.phone, path)
+        first_proof = self.data.read(self.phone, path, context=None)
 
         second = self.authenticate("portal", "operator", "s3cr3t")
         self._env.configuration.context.advance(second, [first_proof])

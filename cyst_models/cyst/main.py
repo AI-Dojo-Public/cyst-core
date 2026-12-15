@@ -11,7 +11,6 @@ from cyst.api.logic.behavioral_model import BehavioralModel, BehavioralModelDesc
 from cyst.api.logic.composite_action import CompositeActionManager
 from cyst.api.host.service import Service
 from cyst.api.logic.context import Context, ContextState
-from cyst.api.logic.data import Data, DataAccess
 from cyst.api.network.node import Node
 from cyst.api.utils.duration import Duration, msecs
 
@@ -80,8 +79,8 @@ class CYSTModel(BehavioralModel):
 
         # Data, as the destination service sees it: the node's mounts and its own. Through a session ending on the node,
         # e.g., in a shell, with any service; otherwise only with services that serve data
-        # (ServiceParameter.ENABLE_DATA). Access is checked under the context the request is performed under, or
-        # anonymously.
+        # (ServiceParameter.ENABLE_DATA). Access is checked under the request's first context: the one it is performed
+        # under, or else of a token it carries, or else anonymous.
         data_actions = [
             ("list", "List data under a path prefix, like ls -l: the paths and the data's metadata, never its content.",
              [ActionParameter(ActionParameterType.IDENTIFIER, "path", any_value)]),
@@ -242,13 +241,8 @@ class CYSTModel(BehavioralModel):
         if not path:
             return None, None, None, self._respond(message, StatusOrigin.SERVICE, StatusValue.FAILURE,
                                                    StatusDetail.ACTION_PARAMETER_NOT_PROVIDED, "No path")
-        # The context the request is performed under, or else of a token it carries; none for an anonymous request
-        contexts = self._configuration.context.get_contexts(message)
-        return service, contexts[0] if contexts else None, path, None
-
-    def _allowed(self, data: Data, context: Optional[Context], access: DataAccess, node: Node) -> bool:
-        return self._configuration.data.check_access(data, context, access,
-                                                     None if context else self._configuration.identity.get_scope(node))
+        # The context the request is performed under, or else of a token it carries, or else anonymous
+        return service, self._configuration.context.get_contexts(message)[0], path, None
 
     def _not_existing(self, message: Request, path: str) -> Tuple[Duration, Response]:
         return self._respond(message, StatusOrigin.SERVICE, StatusValue.FAILURE, StatusDetail.DATA_NOT_EXISTING,
@@ -269,13 +263,13 @@ class CYSTModel(BehavioralModel):
         service, context, path, refused = self._data_request(message, node)
         if refused:
             return refused
-        data = self._configuration.data.resolve(node, path, service)
-        if data is None:
+        try:
+            content = self._configuration.data.read(node, path, service, context=context)
+        except FileNotFoundError:
             return self._not_existing(message, path)
-        if not self._allowed(data, context, DataAccess.READ, node):
+        except PermissionError:
             return self._denied(message, path)
-        return self._respond(message, StatusOrigin.SERVICE, StatusValue.SUCCESS,
-                             content=self._configuration.data.read(node, path, service))
+        return self._respond(message, StatusOrigin.SERVICE, StatusValue.SUCCESS, content=content)
 
     def process_data_write(self, message: Request, node: Node) -> Tuple[Duration, Response]:
         service, context, path, refused = self._data_request(message, node)
@@ -286,17 +280,12 @@ class CYSTModel(BehavioralModel):
             return self._respond(message, StatusOrigin.SERVICE, StatusValue.FAILURE,
                                  StatusDetail.ACTION_PARAMETER_NOT_PROVIDED, "No content or size")
         data_interface = self._configuration.data
-        data = data_interface.resolve(node, path, service)
         try:
-            if data is not None:
-                if not self._allowed(data, context, DataAccess.WRITE, node):
-                    return self._denied(message, path)
-                data_interface.write(node, path, content, size, service)
-            elif context is None or context.state != ContextState.ACTIVE:
-                # New data needs an owner: an anonymous request can't create any.
-                return self._denied(message, path)
+            if data_interface.resolve(node, path, service) is not None:
+                data_interface.write(node, path, content, size, service, context=context)
             else:
-                data_interface.create(node, path, context.identity, content, size, service)
+                # Owned by the context's identity; an anonymous request can't create any
+                data_interface.create(node, path, context.identity, content, size, service, context=context)
         except PermissionError:
             return self._denied(message, path)
         except FileNotFoundError:
@@ -307,14 +296,10 @@ class CYSTModel(BehavioralModel):
         service, context, path, refused = self._data_request(message, node)
         if refused:
             return refused
-        data_interface = self._configuration.data
-        data = data_interface.resolve(node, path, service)
-        if data is None:
-            return self._not_existing(message, path)
-        if not self._allowed(data, context, DataAccess.WRITE, node):
-            return self._denied(message, path)
         try:
-            data_interface.delete(node, path, service)
+            self._configuration.data.delete(node, path, service, context=context)
+        except FileNotFoundError:
+            return self._not_existing(message, path)
         except PermissionError:
             return self._denied(message, path)
         return self._respond(message, StatusOrigin.SERVICE, StatusValue.SUCCESS)

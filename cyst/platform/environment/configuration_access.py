@@ -224,7 +224,7 @@ class AccessConfigurationImpl(AccessConfiguration):
         self._platform._data_configuration.create(
             node, f"{inbox.path.rstrip('/')}/{uuid.uuid4()}", identity, proof, len(proof),
             description=f"A one-time proof for a login to {ServiceImpl.cast_from(service).name}",
-            access={holder: [DataAccess.READ] for holder, _ in inbox.holders})
+            access={holder: [DataAccess.READ] for holder, _ in inbox.holders}, context=None)
         return proof
 
     def create_service_access(self, service: Service, identity: Identity, contents: Optional[List[str]] = None, *,

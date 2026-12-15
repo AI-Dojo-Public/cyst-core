@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Dict, Iterable, List, Optional, Set, Union
 from cyst.api.environment.configuration import IdentityConfiguration
 from cyst.api.host.service import Service
 from cyst.api.logic.access import AccessLevel
-from cyst.api.logic.context import Context, ContextState
+from cyst.api.logic.context import Context, ContextKind, ContextState
 from cyst.api.logic.identity import Group, GrantProof, Identity, IdentityGrant, IdentityState, Scope, ScopeType
 from cyst.api.logic.privilege import IDENTITY_MANAGE, Privileges
 from cyst.api.network.node import Node
@@ -31,6 +31,9 @@ class IdentityConfigurationImpl(IdentityConfiguration):
         self._world = ScopeImpl("", "World", ScopeType.WORLD)
         self._everyone = GroupImpl("0", "Everyone", self._world)
         self._world.groups.add(self._everyone)
+        self._anonymous = IdentityImpl("0", "Anonymous", self._world)
+        self._anonymous.set_privileges(Privileges(AccessLevel.NONE))
+        self._world.identities.add(self._anonymous)
         # The identities created from a name, and the highest access level of the services naming them, if any
         self._shorthand: Dict[int, Optional[AccessLevel]] = {}
 
@@ -95,6 +98,8 @@ class IdentityConfigurationImpl(IdentityConfiguration):
         # A new identity holds LIMITED
         self.authorize(context, scope, reach=[Privileges()])
         scope = ScopeImpl.cast_from(scope)
+        if scope.type == ScopeType.WORLD:
+            raise ValueError("The well-known identities can't be added to.")
         self._check_new(scope, name, identifier, scope.identities, "an identity")
         identity = IdentityImpl(identifier or scope.identities.free_identifier(), name, scope, enabled)
         scope.identities.add(identity)
@@ -174,6 +179,10 @@ class IdentityConfigurationImpl(IdentityConfiguration):
     @property
     def everyone(self) -> Group:
         return self._everyone
+
+    @property
+    def anonymous(self) -> Identity:
+        return self._anonymous
 
     def create_group(self, scope: Scope, name: str, identifier: str = "", *, context: Optional[Context]) -> Group:
         self.authorize(context, scope)
@@ -274,7 +283,9 @@ class IdentityConfigurationImpl(IdentityConfiguration):
             return
         if context.state != ContextState.ACTIVE:
             raise PermissionError(f"The context of {context.identity!r} isn't active.")
-        if own is not None and IdentityImpl.cast_from(own).same(IdentityImpl.cast_from(context.identity)):
+        # Anonymous has nothing of its own to manage
+        if own is not None and context.kind != ContextKind.ANONYMOUS and \
+                IdentityImpl.cast_from(own).same(IdentityImpl.cast_from(context.identity)):
             return
         held = self.acting_privileges(context, scope)
         if not has(held, privilege) or not all(covers(held, p) for p in reach):
@@ -284,10 +295,12 @@ class IdentityConfigurationImpl(IdentityConfiguration):
     def authorize_on(self, context: Optional[Context], principal: Union[Identity, Group],
                      *given: Privileges, own: bool = False) -> None:
         """Raises PermissionError unless a context may change an identity or a group, and give it privileges. With
-        `own`, an identity may change itself."""
+        `own`, an identity may change itself. Raises ValueError for Anonymous, which can't be changed."""
+        principal = _principal(principal)
+        if isinstance(principal, IdentityImpl) and principal.well_known:
+            raise ValueError(f"The well-known identity {principal.name} can't be changed.")
         if context is None:
             return
-        principal = _principal(principal)
         held = principal.privileges if isinstance(principal, GroupImpl) else \
             self.privileges(principal, principal.scope)
         self.authorize(context, principal.scope, reach=[held, *given],
@@ -332,11 +345,11 @@ class IdentityConfigurationImpl(IdentityConfiguration):
                              f"scope isn't trusted there.")
         return IdentityImpl.cast_from(owner)
 
-    def is_member_or_anonymous(self, identity: Optional[Identity], group: Group, scope: Scope) -> bool:
-        """Whether an identity, or an anonymous caller (None), is a member of a group, as evaluated in a scope: an
-        anonymous caller is a member of Everyone only if the scope allows anonymous access."""
+    def is_member_in(self, identity: Identity, group: Group, scope: Scope) -> bool:
+        """Whether an identity is a member of a group, as evaluated in a scope: Anonymous is a member of Everyone only
+        if the scope allows anonymous access."""
         group = GroupImpl.cast_from(group)
-        if identity is None:
+        if IdentityImpl.cast_from(identity) is self._anonymous:
             return group is self._everyone and ScopeImpl.cast_from(scope).anonymous_access
         return self.is_member(identity, group)
 
@@ -346,7 +359,8 @@ class IdentityConfigurationImpl(IdentityConfiguration):
         if group.deleted or member.deleted:
             return False
         if group is self._everyone:
-            return isinstance(member, IdentityImpl)
+            # Anonymous only where anonymous access is allowed, which needs a scope (see is_member_in)
+            return isinstance(member, IdentityImpl) and member is not self._anonymous
         if id(group) in seen:
             return False
         seen.add(id(group))

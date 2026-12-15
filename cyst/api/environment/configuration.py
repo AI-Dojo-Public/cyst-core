@@ -1735,17 +1735,19 @@ class DataConfiguration(ABC):
     path as a node or a service sees it, to read, create, change and delete it, and to check access to it.
 
     A service sees the mounts of its node and its own mounts. A path is resolved through the visible mounts, the longest
-    matching mount point first. The interface enforces read-only mounts; access lists are checked by
-    :func:`check_access`, which behavioral models call as their semantics require. Operations during the run set the
-    timestamps of data as a filesystem does.
+    matching mount point first. Reading, creating, changing, and deleting data, and setting its times, take the context
+    they are made under, and refuse what the context has no right to (see :func:`check_access`); with no context, the
+    environment itself acts, e.g., when a scenario is set up, and only read-only mounts are enforced. Finding and
+    listing data are lookups of metadata, which need no rights. Operations during the run set the timestamps of data
+    as a filesystem does.
 
     The content of data, a string standing for the actual bytes, e.g., a hash, is obtained only by :func:`read`, which
     sets the access time. :class:`cyst.api.logic.data.Data` objects returned by the other functions are metadata only,
     so they can be handed to agents. A model that reveals content to an agent, or acts on it, reads it. The free
     properties of data, which behavioral models keep with it, are obtained by :func:`properties`.
 
-    Errors follow Python's OS exceptions: PermissionError for a write through a read-only mount, FileExistsError, and
-    FileNotFoundError.
+    Errors follow Python's OS exceptions: PermissionError for a write through a read-only mount, or for what the
+    context has no right to, FileExistsError, and FileNotFoundError.
     """
 
     @abstractmethod
@@ -1853,7 +1855,7 @@ class DataConfiguration(ABC):
         """
 
     @abstractmethod
-    def read(self, node: Node, path: str, service: Optional[Service] = None) -> str:
+    def read(self, node: Node, path: str, service: Optional[Service] = None, *, context: Optional[Context]) -> str:
         """
         Reads data: finds it as :func:`resolve` does, sets its access time, and returns its content. This is the only
         way to get the content of data.
@@ -1867,8 +1869,13 @@ class DataConfiguration(ABC):
         :param service: A service on the node.
         :type service: Optional[Service]
 
+        :param context: The context the data is accessed under, e.g., the first context of an actor's request (see
+            :func:`ContextConfiguration.get_contexts`), which must have the right to it (see :func:`check_access`).
+            None for the environment itself, which may access anything.
+        :type context: Optional[Context]
+
         :return: The content, a string standing for the actual bytes. Raises FileNotFoundError if there is no data at
-            the path.
+            the path, and PermissionError if the context may not read it.
         """
 
     @abstractmethod
@@ -1894,9 +1901,11 @@ class DataConfiguration(ABC):
     def create(self, node: Node, path: str, owner: Union[Identity, str], content: str, size: int,
                service: Optional[Service] = None, description: str = "",
                access: Optional[Mapping[Union[Identity, Group], Iterable[DataAccess]]] = None,
-               properties: Optional[Dict[str, Any]] = None) -> Data:
+               properties: Optional[Dict[str, Any]] = None, *, context: Optional[Context]) -> Data:
         """
-        Creates data at a full path. All its timestamps are set to the current time.
+        Creates data at a full path. All its timestamps are set to the current time. Under a context, the owner is the
+        context's identity, unless the context holds DATA_WRITE_ANY, as only root gives files to others; an anonymous
+        context can't create data.
 
         :param node: The node.
         :type node: Node
@@ -1926,12 +1935,17 @@ class DataConfiguration(ABC):
         :param properties: Free properties of the data.
         :type properties: Optional[Dict[str, Any]]
 
+        :param context: The context the data is created under, e.g., the first context of an actor's request (see
+            :func:`ContextConfiguration.get_contexts`). None for the environment itself, which may create anything.
+        :type context: Optional[Context]
+
         :return: The data. Raises FileExistsError if there is data at the path, FileNotFoundError if no mount covers
-            the path, and PermissionError if the mount is read-only.
+            the path, and PermissionError if the mount is read-only or the context may not create the data.
         """
 
     @abstractmethod
-    def write(self, node: Node, path: str, content: str, size: int, service: Optional[Service] = None) -> Data:
+    def write(self, node: Node, path: str, content: str, size: int, service: Optional[Service] = None, *,
+              context: Optional[Context]) -> Data:
         """
         Changes the content of data. Its modification and change times are set to the current time.
 
@@ -1950,12 +1964,17 @@ class DataConfiguration(ABC):
         :param service: A service on the node.
         :type service: Optional[Service]
 
+        :param context: The context the data is accessed under, e.g., the first context of an actor's request (see
+            :func:`ContextConfiguration.get_contexts`), which must have the right to it (see :func:`check_access`).
+            None for the environment itself, which may access anything.
+        :type context: Optional[Context]
+
         :return: The data. Raises FileNotFoundError if there is none at the path, and PermissionError if the mount is
-            read-only.
+            read-only or the context may not write it.
         """
 
     @abstractmethod
-    def delete(self, node: Node, path: str, service: Optional[Service] = None) -> None:
+    def delete(self, node: Node, path: str, service: Optional[Service] = None, *, context: Optional[Context]) -> None:
         """
         Deletes data.
 
@@ -1968,13 +1987,18 @@ class DataConfiguration(ABC):
         :param service: A service on the node.
         :type service: Optional[Service]
 
+        :param context: The context the data is accessed under, e.g., the first context of an actor's request (see
+            :func:`ContextConfiguration.get_contexts`), which must have the right to it (see :func:`check_access`).
+            None for the environment itself, which may access anything.
+        :type context: Optional[Context]
+
         :return: None. Raises FileNotFoundError if there is no data at the path, and PermissionError if the mount is
-            read-only.
+            read-only or the context may not write the data.
         """
 
     @abstractmethod
     def set_times(self, data: Data, created: Optional[float] = None, modified: Optional[float] = None,
-                  accessed: Optional[float] = None) -> None:
+                  accessed: Optional[float] = None, *, context: Optional[Context]) -> None:
         """
         Sets timestamps of data, e.g., to model timestomping. The change time is always set to the current time, and it
         can't be set otherwise.
@@ -1991,35 +2015,36 @@ class DataConfiguration(ABC):
         :param accessed: The access time. Unchanged if not provided.
         :type accessed: Optional[float]
 
-        :return: None
+        :param context: The context the data is accessed under, e.g., the first context of an actor's request (see
+            :func:`ContextConfiguration.get_contexts`), which must have the right to write the data (see
+            :func:`check_access`). None for the environment itself, which may access anything.
+        :type context: Optional[Context]
+
+        :return: None. Raises PermissionError if the context may not write the data.
         """
 
     @versionchanged(version="0.7.0", reason="Takes the context the data is accessed under, not a name and an access "
                                             "level.")
     @abstractmethod
-    def check_access(self, data: Data, context: Optional[Context], access: DataAccess,
-                     scope: Optional[Scope] = None) -> bool:
+    def check_access(self, data: Data, access: DataAccess, *, context: Optional[Context]) -> bool:
         """
-        Checks whether data can be accessed under a context, e.g., the context a request is performed under (see
-        :func:`ContextConfiguration.get_contexts`). The owner can always read and write. The privileges DATA_READ_ANY
-        and DATA_WRITE_ANY of :mod:`cyst.api.logic.privilege`, implied by ELEVATED, give the rights to any data; the
-        privileges are the context's. Otherwise, the access list decides: an entry for the context's identity, or for a
-        group it is a member of, Everyone included. An anonymous caller is a member of Everyone only if the scope it
-        accesses the data in allows anonymous access.
+        Checks whether data can be accessed under a context, e.g., the first context of a request (see
+        :func:`ContextConfiguration.get_contexts`), without accessing it: the rule the operations on data apply. The
+        owner can always read and write. The privileges DATA_READ_ANY and DATA_WRITE_ANY of
+        :mod:`cyst.api.logic.privilege`, implied by ELEVATED, give the rights to any data; the privileges are the
+        context's. Otherwise, the access list decides: an entry for the context's identity, or for a group it is a
+        member of, Everyone included. An anonymous context is a member of Everyone only if its scope allows anonymous
+        access.
 
         :param data: The data.
         :type data: Data
 
-        :param context: The context, or None for an anonymous caller. A context that isn't ACTIVE, e.g., a pending
-            one, gives no access at all.
-        :type context: Optional[Context]
-
         :param access: The right.
         :type access: DataAccess
 
-        :param scope: The scope an anonymous caller accesses the data in, i.e., the scope of the node it is accessed
-            on, for its policy on anonymous access. Not used with a context, which has its scope.
-        :type scope: Optional[Scope]
+        :param context: The context. A context that isn't ACTIVE, e.g., a pending one, gives no access at all. None for
+            the environment itself, which may access anything.
+        :type context: Optional[Context]
 
         :return: Whether the access is allowed.
         """
@@ -2381,10 +2406,21 @@ class IdentityConfiguration(ABC):
     @abstractmethod
     def everyone(self) -> Group:
         """
-        The well-known group Everyone: any established identity, including a guest. Anonymous callers are its members
-        only in a scope that allows anonymous access. It is the same group in every scope.
+        The well-known group Everyone: any established identity, including a guest. The identity Anonymous is its
+        member only in a scope that allows anonymous access. It is the same group in every scope.
 
         :return: The group.
+        """
+
+    @property
+    @abstractmethod
+    def anonymous(self) -> Identity:
+        """
+        The well-known identity Anonymous: the identity of the contexts of requests that carry none (see
+        :class:`cyst.api.logic.context.ContextKind`). It is a member of Everyone only in a scope that allows anonymous
+        access, holds no privileges, and can't be changed. It is the same identity in every scope.
+
+        :return: The identity.
         """
 
     @abstractmethod
@@ -2643,8 +2679,10 @@ class ContextConfiguration(ABC):
           the tokens it carries that are valid where it arrived. A request that came through a session ending on the
           node is performed under the context bound at the session's end, if any. Otherwise, a request from a service
           on the same node is performed under that service's own context. Otherwise, nothing in its addressing
-          carries an identity. A behavioral model picks what its action concerns by the kind of the context, e.g., a
-          file system the context it is performed under, a web application the context of its session cookie.
+          carries an identity, and it is performed under an anonymous context (see
+          :class:`cyst.api.logic.context.ContextKind`), which comes after the tokens' contexts. A behavioral model picks
+          what its action concerns by the kind of the context, e.g., a file system the first context, a web
+          application the context of its session cookie.
 
         Contexts that have ended are left out. Pending contexts are included, so that a model can advance them (see
         :func:`advance`); nothing can be acted under them, and the operations on behalf of actors, e.g.,
@@ -2653,7 +2691,7 @@ class ContextConfiguration(ABC):
         :param holder: The request, the service, or the session.
         :type holder: Union[Request, Service, Session]
 
-        :return: The contexts; empty for an anonymous request that carries no valid token.
+        :return: The contexts. For a request at its destination, there is always at least one.
         """
 
     @abstractmethod
@@ -2801,7 +2839,7 @@ class ContextConfiguration(ABC):
         :type session: Session
 
         :return: The child. Raises ValueError if the session doesn't end on the context's node, if a context is
-            already bound at its end, or for a context that isn't active.
+            already bound at its end, or for a context that isn't active or is anonymous.
         """
 
     @abstractmethod

@@ -24,10 +24,16 @@ class ContextKind(Enum):
         :TOKEN: A context referenced by an authentication token its authority issued, e.g., a web session cookie or a
             Kerberos ticket. Requests carrying the token are performed under it at every service the authority
             authenticates for. Whoever holds the token can use it, including someone who stole it.
+        :ANONYMOUS: What a request that carries no identity is performed under, e.g., a null session or an anonymous
+            FTP login: the well-known identity Anonymous, with no privileges, in the scope of the node the request
+            arrived at. It is a member of Everyone only where the scope allows anonymous access. It exists only for
+            the request: nothing can be derived from it, and it can't create data or manage identities, not even its
+            own.
     """
     OWN = auto()
     CHANNEL = auto()
     TOKEN = auto()
+    ANONYMOUS = auto()
 
 
 @versionadded(version="0.7.0")

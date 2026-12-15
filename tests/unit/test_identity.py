@@ -407,8 +407,8 @@ class RuntimeTest(IdentityTestCase):
         data.mount(volume, "/tmp", node=self.server)
         alice = self.identity.get_identity(self.corp, "alice")
 
-        by_name = data.create(self.server, "/tmp/a", owner="root", content="a", size=1)
-        by_identity = data.create(self.server, "/tmp/b", owner=alice, content="b", size=1)
+        by_name = data.create(self.server, "/tmp/a", owner="root", content="a", size=1, context=None)
+        by_identity = data.create(self.server, "/tmp/b", owner=alice, content="b", size=1, context=None)
 
         self.assertIs(by_name.owner, self.local(self.server, "root"))
         self.assertIs(by_identity.owner, alice)

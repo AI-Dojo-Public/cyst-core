@@ -134,6 +134,11 @@ class _Principal:
         return self._scope
 
     @property
+    def well_known(self) -> bool:
+        """Whether it is one of the well-known principals, the same in every scope: Everyone and Anonymous."""
+        return self._scope.type == ScopeType.WORLD
+
+    @property
     def deleted(self) -> bool:
         return self._deleted
 
@@ -196,10 +201,6 @@ class GroupImpl(_Principal, Group):
         super().__init__(identifier, name, scope, Privileges(AccessLevel.NONE))
         # The direct members, kept as they were added; they are compared by their identifiers
         self._members: List[Union[IdentityImpl, 'GroupImpl']] = []
-
-    @property
-    def well_known(self) -> bool:
-        return self._scope.type == ScopeType.WORLD
 
     @property
     def members(self) -> List[Union[IdentityImpl, 'GroupImpl']]:

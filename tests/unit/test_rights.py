@@ -11,7 +11,11 @@ Rights: groups, privileges, and access lists.
 - an identity holds LIMITED by default, a group NONE; an identity has its own privileges in its own scope, at most
   LIMITED of them in a scope that trusts it, and what the groups of the scope give it,
 - access to data: the owner, then the privileges data:read_any and data:write_any (implied by ELEVATED), then the
-  access list, whose entries are identities and groups.
+  access list, whose entries are identities and groups; the operations on data refuse what their context has no right
+  to; data created under a context is owned by its identity, unless the context has data:write_any; an anonymous
+  context creates nothing,
+- Anonymous is a well-known identity, the same in every scope: it can't be changed, holds no privileges, and is a
+  member of Everyone only where the scope allows anonymous access.
 """
 import unittest
 
@@ -25,6 +29,17 @@ from cyst.api.logic.data import DataAccess
 from cyst.api.logic.identity import Group, Identity, Scope, ScopeType
 from cyst.api.logic.privilege import Privileges, DATA_READ_ANY, DATA_WRITE_ANY
 from cyst.api.network.node import Node
+from cyst.api.logic.context import Context, ContextKind
+
+from cyst.platform.logic.context import ContextImpl
+from cyst.platform.logic.identity import IdentityImpl, ScopeImpl
+
+
+def anonymous(env: Environment, node: Node) -> Context:
+    """The context of a request that carries no identity, as it arrives at the node."""
+    identity = env.configuration.identity
+    return ContextImpl(ContextKind.ANONYMOUS, IdentityImpl.cast_from(identity.anonymous), Privileges(AccessLevel.NONE),
+                       ScopeImpl.cast_from(identity.get_scope(node)), node, None)
 
 
 def node(id: str, ip: str, identities=None, groups=None, trusts=None, mounts=None) -> NodeConfig:
@@ -109,6 +124,15 @@ class RightsTestCase(unittest.TestCase):
 
     def has(self, identity: Identity, privilege, scope=None) -> bool:
         return self.identity.has_privilege(identity, scope or self.local, privilege)
+
+    def process(self, identity):
+        """The context of a process on the server running as the identity, with all its privileges."""
+        service = self._env.configuration.service.create_passive_service(
+            "process", owner=identity, version="1.0.0", service_access_level=AccessLevel.ELEVATED)
+        self._env.configuration.node.add_service(self.server, service)
+        [context] = self._env.configuration.context.get_contexts(service)
+        self._env.configuration.node.remove_service(self.server, service)
+        return context
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -281,20 +305,11 @@ class PrivilegeTest(RightsTestCase):
 # ----------------------------------------------------------------------------------------------------------------------
 class AccessTest(RightsTestCase):
 
-    def process(self, identity):
-        """The context of a process on the server running as the identity, with all its privileges."""
-        service = self._env.configuration.service.create_passive_service(
-            "process", owner=identity, version="1.0.0", service_access_level=AccessLevel.ELEVATED)
-        self._env.configuration.node.add_service(self.server, service)
-        [context] = self._env.configuration.context.get_contexts(service)
-        self._env.configuration.node.remove_service(self.server, service)
-        return context
-
     def check(self, path: str, identity, access: DataAccess, context=None) -> bool:
         data = self._env.configuration.data.resolve(self.server, "/srv/" + path)
-        if context is None and identity is not None:
-            context = self.process(identity)
-        return self._env.configuration.data.check_access(data, context, access, self.local)
+        if context is None:
+            context = self.process(identity) if identity is not None else anonymous(self._env, self.server)
+        return self._env.configuration.data.check_access(data, access, context=context)
 
     def test_0000_owner(self):
         self.assertTrue(self.check("secret", self.account("root"), DataAccess.WRITE))
@@ -342,6 +357,77 @@ class AccessTest(RightsTestCase):
 # ----------------------------------------------------------------------------------------------------------------------
 # Configuration errors
 # ----------------------------------------------------------------------------------------------------------------------
+class DataOperationTest(RightsTestCase):
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.data = self._env.configuration.data
+
+    def test_0000_reading(self):
+        bob = self.process(self.domain("bob"))
+
+        self.data.read(self.server, "/srv/plans", context=bob)
+        with self.assertRaises(PermissionError):
+            self.data.read(self.server, "/srv/secret", context=bob)
+        # The environment reads anything
+        self.data.read(self.server, "/srv/secret", context=None)
+
+    def test_0001_writing_and_deleting(self):
+        bob = self.process(self.domain("bob"))
+        plans = self.data.resolve(self.server, "/srv/plans")
+        for operation in (lambda: self.data.write(self.server, "/srv/plans", "sha256:x", 1, context=bob),
+                          lambda: self.data.set_times(plans, modified=0.0, context=bob),
+                          lambda: self.data.delete(self.server, "/srv/plans", context=bob)):
+            with self.assertRaises(PermissionError):
+                operation()
+
+        owner = self.process(self.account("root"))
+        self.data.write(self.server, "/srv/plans", "sha256:x", 1, context=owner)
+        self.data.set_times(plans, modified=0.0, context=owner)
+        self.data.delete(self.server, "/srv/plans", context=owner)
+
+    def test_0002_creating_as_oneself(self):
+        bob = self.process(self.domain("bob"))
+
+        self.assertEqual(self.data.create(self.server, "/srv/bob", self.domain("bob"), "sha256:b", 1,
+                                          context=bob).owner.name, "bob")
+        with self.assertRaises(PermissionError):
+            self.data.create(self.server, "/srv/root", "root", "sha256:r", 1, context=bob)
+        # An administrator of the server gives files to others
+        self.data.create(self.server, "/srv/root", "root", "sha256:r", 1, context=self.process(self.domain("alice")))
+
+    def test_0003_anonymous_creates_nothing(self):
+        self.identity.set_anonymous_access(self.local, True, context=None)
+
+        with self.assertRaises(PermissionError):
+            self.data.create(self.server, "/srv/anonymous", self.identity.anonymous, "sha256:a", 1,
+                             context=anonymous(self._env, self.server))
+
+
+class AnonymousTest(RightsTestCase):
+
+    def test_0000_is_well_known(self):
+        anonymous_identity = self.identity.anonymous
+
+        self.assertEqual(anonymous_identity.name, "Anonymous")
+        for change in (lambda: self.identity.rename_identity(anonymous_identity, "Guest", context=None),
+                       lambda: self.identity.set_privileges(anonymous_identity, Privileges(AccessLevel.ELEVATED),
+                                                            context=None),
+                       lambda: self.identity.create_identity(anonymous_identity.scope, "Nobody", context=None)):
+            with self.assertRaises(ValueError):
+                change()
+
+    def test_0001_has_no_privileges(self):
+        self.assertFalse(self.has(self.identity.anonymous, AccessLevel.LIMITED))
+
+    def test_0002_is_a_member_of_everyone_only_where_allowed(self):
+        self.assertFalse(self.identity.is_member(self.identity.anonymous, self.identity.everyone))
+
+    def test_0003_manages_nothing(self):
+        with self.assertRaises(PermissionError):
+            self.identity.create_identity(self.local, "carol", context=anonymous(self._env, self.server))
+
+
 class ConfigurationErrorTest(unittest.TestCase):
 
     def test_0000_everyone_is_not_configured_in_a_scope(self):

@@ -46,7 +46,8 @@ class ContextConfigurationImpl(ContextConfiguration):
             contexts = [self._live(self._bound.get(SessionImpl.cast_from(holder).id))]
         elif isinstance(holder, Request):
             request = MessageImpl.cast_from(holder)
-            contexts = [self._performer(request), *self._presented(request)]
+            performer = self._performer(request)
+            contexts = [performer, *self._presented(request), None if performer else self._anonymous(request)]
         else:
             raise ValueError(f"Contexts are of a request, a service, or a session, not of {type(holder).__name__}.")
         return [c for c in contexts if c is not None]
@@ -84,6 +85,18 @@ class ContextConfigurationImpl(ContextConfiguration):
             sender = node.services.get(requester.service_id)
             return self._own_context(ServiceImpl.cast_from(sender)) if sender else None
         return None
+
+    def _anonymous(self, request: MessageImpl) -> Optional[ContextImpl]:
+        """The context a request that carries no identity is performed under where it is: Anonymous, with no
+        privileges, in the node's scope. A new one for each request, as it exists only for the request."""
+        transit = request.transit
+        if transit is None:
+            return None
+        node = self._platform._general_configuration.get_object_by_id(transit.current.id, Node)
+        identities = self._platform._identity_configuration
+        return ContextImpl(ContextKind.ANONYMOUS, IdentityImpl.cast_from(identities.anonymous),
+                           Privileges(AccessLevel.NONE), identities.node_scope(node), node,
+                           node.services.get(request.dst_service))
 
     def _own_context(self, service: ServiceImpl) -> Optional[ContextImpl]:
         """A service's own context: its owner, with the owner's privileges in the node's scope, capped by the service's
@@ -269,6 +282,8 @@ class ContextConfigurationImpl(ContextConfiguration):
         session = SessionImpl.cast_from(session)
         if context.state != ContextState.ACTIVE:
             raise ValueError(f"{context!r} isn't active.")
+        if context.kind == ContextKind.ANONYMOUS:
+            raise ValueError("Nothing can be derived from an anonymous context.")
         if session.endpoint.id != NodeImpl.cast_from(context.node).id:
             raise ValueError(f"The session {session.id} doesn't end on the node of {context!r}.")
         self._check_unbound(session)
