@@ -640,7 +640,7 @@ class Configurator:
                 else:
                     iface_cfg = InterfaceConfig(ip=src_iface.ip, net=src_iface.net, index=src_port_id)
 
-                src_config.interfaces.append(iface_cfg)
+                src_config.interfaces.append(iface_cfg.ref)
                 self._refs[iface_cfg.ref] = iface_cfg
             conn_config.src_port = src_port_id
 

@@ -1159,6 +1159,56 @@ class TestPortIndexes(unittest.TestCase):
         self.assertIn(routing, self._router.traffic_processors)
 
 
+class TestPortsChosen(unittest.TestCase):
+    """A connection's end without a port gets the first eligible interface, and a new one only if there is none."""
+
+    @staticmethod
+    def node(name: str, *ips: str) -> NodeConfig:
+        return NodeConfig(active_services=[], passive_services=[], shell="", traffic_processors=[],
+                          interfaces=[InterfaceConfig(IPAddress(ip), IPNetwork(ip + "/24")) for ip in ips], id=name)
+
+    def setUp(self) -> None:
+        router = RouterConfig(
+            interfaces=[InterfaceConfig(IPAddress("10.0.0.1"), IPNetwork("10.0.0.0/24"), index=i) for i in range(4)]
+                       + [InterfaceConfig(IPAddress("10.0.9.1"), IPNetwork("10.0.9.0/24"), index=4)],
+            traffic_processors=[], id="router")
+        # Its interface in another net isn't eligible
+        a = self.node("a", "10.0.5.2", "10.0.0.2")
+        # Its first interface is taken explicitly by a later connection
+        b = self.node("b", "10.0.0.3", "10.0.0.4")
+        # No interface at all
+        c = self.node("c")
+
+        self._env = Environment.create()
+        self._env.configure(a, b, c, router,
+                            ConnectionConfig(a, -1, router, 0), ConnectionConfig(b, -1, router, 1),
+                            ConnectionConfig(c, -1, router, 2), ConnectionConfig(b, 0, router, -1))
+        self._env.control.init()
+        self._network: Network = self._env._platform._network
+
+    def tearDown(self) -> None:
+        self._env.control.cleanup(force=True)
+        self._env.control.commit()
+
+    def linked(self, node_id: str):
+        node = self._network.get_node_by_id(node_id)
+        return sorted((port.index, str(port.ip)) for port in node.interfaces if port.connection)
+
+    def test_0000_existing_interfaces_are_chosen(self):
+        self.assertEqual(self.linked("a"), [(1, "10.0.0.2")])
+        self.assertEqual(self.linked("b"), [(0, "10.0.0.3"), (1, "10.0.0.4")])
+
+    def test_0001_a_router_port_is_chosen(self):
+        self.assertEqual([index for index, _ in self.linked("router")], [0, 1, 2, 3])
+
+    def test_0002_an_interface_is_created_only_without_an_eligible_one(self):
+        self.assertEqual(self.linked("c"), [(0, "10.0.0.5")])
+
+    def test_0003_a_chosen_interface_is_reachable(self):
+        [hop], _ = self._network.next_hop(self._network.get_node_by_id("router"), IPAddress("10.0.0.4"))
+        self.assertEqual((hop.src.port, hop.dst.id), (1, "b"))
+
+
 class TestService(unittest.TestCase):
 
     def test_000_service_removal(self):
