@@ -65,6 +65,8 @@ class ServiceConfigurationImpl(ServiceConfiguration):
         service = PassiveServiceImpl.cast_from(service)
         if parameter == ServiceParameter.ENABLE_SESSION:
             service.set_enable_session(value)
+        elif parameter == ServiceParameter.ENABLE_DATA:
+            service.set_enable_data(value)
 
     def create_data(self, id: Optional[str], owner: Identity, path: str, description: str) -> Data:
         return _create_data(self._platform, id, owner, path, description)

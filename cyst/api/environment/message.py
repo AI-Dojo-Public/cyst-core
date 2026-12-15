@@ -68,7 +68,8 @@ class StatusValue(Enum):
     PARTIAL = 3
 
 
-@versionchanged(version="0.7.0", reason="Added SESSION_CLOSED and ACTION_LIMIT_EXCEEDED.")
+@versionchanged(version="0.7.0", reason="Added SESSION_CLOSED, ACTION_LIMIT_EXCEEDED, DATA_NOT_EXISTING, and "
+                                        "DATA_ACCESS_DENIED.")
 class StatusDetail(Flags):
     """ Status detail provides another introspection mechanism to active services into the nature of failures and
     errors. Status detail follows unified naming convention WHAT_WHY, where WHY is one of the following:
@@ -111,14 +112,16 @@ class StatusDetail(Flags):
         :EXPLOIT_LOCALITY_NOT_APPLICABLE: Wrong exploit locality was used (e.g., local exploit for remote action)
         :EXPLOIT_PARAMETER_NOT_PROVIDED: A required exploit parameter was missing.
         :EXPLOIT_PARAMETER_NOT_APPLICABLE: A provided parameter in exploit could not be used to affect the service.
-        :AUTHORIZATION_NOT_PROVIDED: An authorization was missing when trying to access the service.
-        :AUTHORIZATION_NOT_APPLICABLE: A wrong authorization was used to access the service.
-        :AUTHENTICATION_NOT_PROVIDED: An authentication token was missing when trying to authenticate against the
-            service.
-        :AUTHENTICATION_NOT_APPLICABLE: A wrong authentication token was used when trying to authenticate against the
-            service.
+        :AUTHORIZATION_NOT_PROVIDED: The request isn't performed under an identity the service accepts, e.g., there was
+            no login.
+        :AUTHORIZATION_NOT_APPLICABLE: The identity the request is performed under may not access the service.
+        :AUTHENTICATION_NOT_PROVIDED: A login was missing its identity or proofs.
+        :AUTHENTICATION_NOT_APPLICABLE: No access scheme of the service accepted the login's identity and proofs.
         :AUTHENTICATION_NEXT: A previous step in multi-factor authentication step was successful, another step must
             be undertaken.
+        :DATA_NOT_EXISTING: There is no data at the path, or no mount covers it.
+        :DATA_ACCESS_DENIED: The identity the request is performed under has no right to the data, or the mount is
+            read-only.
 
     SYSTEM.FAILURE:
         :ACTION_LIMIT_EXCEEDED: The request was refused, because its sender exceeded its limit on actions.
@@ -166,6 +169,10 @@ class StatusDetail(Flags):
 
     # SYSTEM.FAILURE (added after the others, so that their values don't change)
     ACTION_LIMIT_EXCEEDED = ()
+
+    # SERVICE.FAILURE (added after the others, so that their values don't change)
+    DATA_NOT_EXISTING = ()
+    DATA_ACCESS_DENIED = ()
 
 
 @dataclass

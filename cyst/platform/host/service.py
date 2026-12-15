@@ -115,6 +115,7 @@ class PassiveServiceImpl(ServiceImpl, PassiveService):
         self.mounts: List[Any] = []
         self._tags: Set[str] = set()  # Mypy: I did not find out the type
         self._enable_session = False
+        self._enable_data = False
         self._local = local
         self._provided_auths: List[AuthenticationProvider] = []
         self._access_schemes: List[AccessScheme] = []
@@ -188,6 +189,13 @@ class PassiveServiceImpl(ServiceImpl, PassiveService):
 
     def set_enable_session(self, value: bool) -> None:
         self._enable_session = value
+
+    @property
+    def enable_data(self) -> bool:
+        return self._enable_data
+
+    def set_enable_data(self, value: bool) -> None:
+        self._enable_data = value
 
 
     @staticmethod
