@@ -2,21 +2,25 @@ from __future__ import annotations
 
 import uuid
 
-from typing import TYPE_CHECKING, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 from netaddr import IPAddress
 
 from cyst.api.environment.configuration import AccessConfiguration
 from cyst.api.host.service import Service
 from cyst.api.logic.access import AccessScheme, AuthenticationProvider, AuthenticationProviderType, Credential, \
-    CredentialSecurity, CredentialType
+    CredentialSecurity, CredentialType, Inbox, Verification
+from cyst.api.logic.data import DataAccess
+from cyst.api.utils.counter import Counter
 from cyst.api.logic.context import ContextKind
 from cyst.api.logic.identity import Identity, IdentityState, Scope
 from cyst.api.network.node import Node
 from cyst.api.utils.duration import Duration
 
 from cyst.platform.host.service import PassiveServiceImpl, ServiceImpl
-from cyst.platform.logic.access import AuthenticationProviderImpl, AccessSchemeImpl, CredentialImpl
+from cyst.platform.logic.access import AuthenticationProviderImpl, AccessSchemeImpl, CredentialImpl, InboxImpl
+from cyst.platform.logic.data import normalize_path
+from cyst.platform.network.node import NodeImpl
 from cyst.platform.logic.identity import IdentityImpl, ScopeImpl
 
 if TYPE_CHECKING:
@@ -27,19 +31,22 @@ class AccessConfigurationImpl(AccessConfiguration):
     def __init__(self, platform: CYSTPlatform):
         self._platform = platform
         self._credentials: List[CredentialImpl] = []
+        # The inboxes, by their nodes' IDs and their names
+        self._inboxes: Dict[Tuple[str, str], InboxImpl] = {}
 
     # ------------------------------------------------------------------------------------------------------------------
     # Providers
     def create_authentication_provider(self, provider_type: AuthenticationProviderType,
                                        credential_type: CredentialType, security: CredentialSecurity,
                                        ip: Optional[IPAddress], timeout: Duration, scope: Optional[Scope] = None,
-                                       id: str = "") -> AuthenticationProvider:
+                                       id: str = "", verification: Verification = Verification.KNOWN
+                                       ) -> AuthenticationProvider:
         if provider_type != AuthenticationProviderType.LOCAL and scope is None:
             raise ValueError(f"A {provider_type.name.lower()} authentication provider needs the scope it is the "
                              f"authority of.")
         id = id or str(uuid.uuid4())
         provider = AuthenticationProviderImpl(provider_type, credential_type, security, ip, timeout, id,
-                                              ScopeImpl.cast_from(scope) if scope else None)
+                                              ScopeImpl.cast_from(scope) if scope else None, verification)
         self._platform._general_configuration.add_object(id, provider)
         return provider
 
@@ -64,8 +71,9 @@ class AccessConfigurationImpl(AccessConfiguration):
     # ------------------------------------------------------------------------------------------------------------------
     # Credentials
     def create_credential(self, identity: Identity, type: CredentialType, security: CredentialSecurity,
-                          content: str = "") -> Credential:
-        credential = CredentialImpl(IdentityImpl.cast_from(identity), type, security, content or str(uuid.uuid4()))
+                          content: str = "", address: str = "") -> Credential:
+        credential = CredentialImpl(IdentityImpl.cast_from(identity), type, security, content or str(uuid.uuid4()),
+                                    address)
         self._credentials.append(credential)
         return credential
 
@@ -112,42 +120,92 @@ class AccessConfigurationImpl(AccessConfiguration):
     def add_provider_to_scheme(self, provider: AuthenticationProvider, scheme: AccessScheme) -> None:
         AccessSchemeImpl.cast_from(scheme).add_provider(provider)
 
-    def authenticated(self, service: Service, identity: str, proofs: List[str],
-                      issues: ContextKind) -> Optional[Tuple[IdentityImpl, AccessSchemeImpl]]:
-        """The identity of the name that an access scheme of a service issuing the kind of context accepts the proofs
-        for, with the scheme, or None."""
+    def attempt(self, service: Service, identity: str, proofs: List[str],
+                issues: ContextKind) -> Optional[Tuple[IdentityImpl, List[AccessSchemeImpl], bool]]:
+        """A login against the access schemes of a service issuing the kind of context: the identity of the name whose
+        proofs a scheme's first factors accept, the schemes that accept them, and whether one of them is complete, i.e.,
+        has no more factors. Fewer proofs than a scheme's factors are the start of an exchange."""
         if not isinstance(service, PassiveServiceImpl):
             return None
-        schemes = [AccessSchemeImpl.cast_from(s) for s in service.access_schemes]
-        schemes = [s for s in schemes if s.issues == issues]
-        applicable = [s for s in schemes if len(s.factors) == len(proofs)]
-        if not applicable and any(len(s.factors) > len(proofs) for s in schemes):
-            raise ValueError(f"The service {service.id} has no access scheme issuing {issues.name.lower()} contexts "
-                             f"with {len(proofs)} factor(s), only ones with more, which need an authentication "
-                             f"exchange that isn't modelled yet.")
-
+        schemes = [s for s in map(AccessSchemeImpl.cast_from, service.access_schemes)
+                   if s.issues == issues and len(s.factors) >= len(proofs) and s.factors]
         now = self._platform.clock.current_time()
-        for scheme in applicable:
-            authenticated = self._authenticated(scheme, identity, proofs, now)
-            if authenticated:
-                return authenticated, scheme
+        passed = [(self._passes(s, identity, proofs, now), s) for s in schemes]
+        passed = [(i, s) for i, s in passed if i is not None]
+        complete = [(i, s) for i, s in passed if len(s.factors) == len(proofs)]
+        if complete:
+            return complete[0][0], [complete[0][1]], True
+        if passed:
+            identity = passed[0][0]
+            return identity, [s for i, s in passed if i is identity], False
         return None
 
-    def _authenticated(self, scheme: AccessSchemeImpl, name: str, proofs: List[str],
-                       now: float) -> Optional[IdentityImpl]:
-        """The identity of the name that each factor of a scheme accepts its proof for, the same in all of them."""
+    def _passes(self, scheme: AccessSchemeImpl, name: str, proofs: List[str], now: float) -> Optional[IdentityImpl]:
+        """The identity of the name that each of a scheme's first factors accepts its proof for, the same in all of
+        them; with no proofs, the identity the first factor would verify."""
         authenticated = None
         for (provider, _), proof in zip(scheme.factors, proofs):
-            scope = self.provider_scope(provider)
-            identity = scope.identities.by_name(name) if scope else None
-            if identity is None or identity.state != IdentityState.ENABLED:
-                return None
-            if authenticated is not None and identity is not authenticated:
+            identity = self.identity_at(provider, name)
+            if identity is None or (authenticated is not None and identity is not authenticated):
                 return None
             if not AuthenticationProviderImpl.cast_from(provider).accepts(identity, proof, now):
                 return None
             authenticated = identity
+        if not proofs:
+            authenticated = self.identity_at(scheme.factors[0][0], name)
         return authenticated
+
+    def identity_at(self, provider: AuthenticationProvider, name: str) -> Optional[IdentityImpl]:
+        """The enabled identity of the name in the scope a provider verifies."""
+        scope = self.provider_scope(provider)
+        identity = scope.identities.by_name(name) if scope else None
+        return identity if identity is not None and identity.state == IdentityState.ENABLED else None
+
+    # ------------------------------------------------------------------------------------------------------------------
+    # Inboxes and delivered proofs
+    def create_inbox(self, identity: Identity, node: Node, address: str, path: str, name: str = "") -> Inbox:
+        identity = IdentityImpl.cast_from(identity)
+        node_id = NodeImpl.cast_from(node).id
+        path = normalize_path(path)
+        if not name:
+            name = f"inbox_{Counter().get_free(node_id + '.inbox', lambda n: (node_id, n) in self._inboxes)}"
+        inbox = self._inboxes.get((node_id, name))
+        if inbox is None:
+            if not any(path == m.path or path.startswith(m.path.rstrip("/") + "/")
+                       for m in self._platform._data_configuration.mounts(node)):
+                raise ValueError(f"The inbox '{name}' on the node {node_id} is at {path}, where no volume is mounted.")
+            inbox = InboxImpl(name, node_id, path)
+            self._inboxes[(node_id, name)] = inbox
+        elif inbox.path != path:
+            raise ValueError(f"The inbox '{name}' on the node {node_id} is at {inbox.path}, not at {path}.")
+        if not any(holder.same(identity) for holder, _ in inbox.holders):
+            inbox.holders.append((identity, address))
+        return inbox
+
+    def inboxes(self, identity: Identity) -> List[Tuple[str, Inbox]]:
+        identity = IdentityImpl.cast_from(identity)
+        return [(address, inbox) for inbox in self._inboxes.values()
+                for holder, address in inbox.holders if holder.same(identity)]
+
+    def deliver(self, identity: IdentityImpl, provider: AuthenticationProvider, service: Service) -> Optional[str]:
+        """Generates a one-time proof of a delivering provider for an identity's login, and delivers it as data to the
+        identity's inbox its credential's address selects, readable by the inbox's holders. None if the identity has no
+        credential there, or no inbox of that address."""
+        provider = AuthenticationProviderImpl.cast_from(provider)
+        credential = provider.credential_of(identity, self._platform.clock.current_time())
+        if credential is None:
+            return None
+        inbox = next((i for a, i in self.inboxes(identity) if a == credential.address), None)
+        if inbox is None:
+            return None
+        inbox = InboxImpl.cast_from(inbox)
+        proof = str(uuid.uuid4())[:8]
+        node = self._platform._general_configuration.get_object_by_id(inbox.node_id, Node)
+        self._platform._data_configuration.create(
+            node, f"{inbox.path.rstrip('/')}/{uuid.uuid4()}", identity, proof, len(proof),
+            description=f"A one-time proof for a login to {ServiceImpl.cast_from(service).name}",
+            access={holder: [DataAccess.READ] for holder, _ in inbox.holders})
+        return proof
 
     def create_service_access(self, service: Service, identity: Identity,
                               contents: Optional[List[str]] = None) -> List[Credential]:

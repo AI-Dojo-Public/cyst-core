@@ -9,6 +9,7 @@ from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.logic.action import ActionDescription, ActionParameterType, ActionParameter, Action, ActionType
 from cyst.api.logic.behavioral_model import BehavioralModel, BehavioralModelDescription
 from cyst.api.logic.composite_action import CompositeActionManager
+from cyst.api.logic.context import ContextState
 from cyst.api.network.node import Node
 from cyst.api.utils.duration import Duration, msecs
 
@@ -136,24 +137,25 @@ class CYSTModel(BehavioralModel):
             return msecs(40), self._messaging.create_response(message, status=Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
                                                               session=session)
 
-        # A login: the session gives what the authenticated identity has, or there is no session at all
+        # A login: the session gives what the authenticated identity has, or there is no session at all. With fewer
+        # proofs than the scheme's factors, the session carries the pending login, answered with a challenge, which
+        # meta:authenticate through the session continues.
         if isinstance(proofs, str):
             proofs = [proofs]
         new_session = session is not None and session is not message.session
-        try:
-            context = self._configuration.context.establish(session, identity, list(proofs or [])) \
-                if new_session and identity else None
-        except ValueError as e:
-            if new_session:
-                self._configuration.network.close_session(session)
-            return msecs(40), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.ERROR),
-                                                              str(e), session=message.session)
+        context = self._configuration.context.establish(session, identity, list(proofs or [])) \
+            if new_session and identity else None
         if context is None:
             if new_session:
                 self._configuration.network.close_session(session)
             return msecs(40), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
                                                                               StatusDetail.AUTHENTICATION_NOT_APPLICABLE),
                                                               "Authentication failed", session=message.session)
+        if context.state == ContextState.PENDING:
+            return msecs(40), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
+                                                                              StatusDetail.AUTHENTICATION_NEXT),
+                                                              self._configuration.context.get_challenge(context),
+                                                              session=session)
         return msecs(40), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
                                                           session=session)
 

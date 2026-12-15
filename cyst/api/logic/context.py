@@ -36,9 +36,14 @@ class ContextState(Enum):
     The state of a context.
 
     Possible values:
+        :PENDING: The context is being established: a login passed some factors of a multi-factor scheme, and waits for
+            the proofs of the next ones (see :func:`cyst.api.environment.configuration.ContextConfiguration.advance`).
+            It can't be acted under. It ends if a wrong proof is given, or if the next factor's provider's timeout
+            passes.
         :ACTIVE: The context can be acted under.
         :ENDED: The context ended, e.g., its session was closed, or it was logged out. It stays ended.
     """
+    PENDING = auto()
     ACTIVE = auto()
     ENDED = auto()
 

@@ -9,7 +9,7 @@ from cyst.api.configuration.logic.data import DataConfig
 from cyst.api.environment.configuration import DataConfiguration
 from cyst.api.host.service import Service
 from cyst.api.logic.data import Data, DataAccess, DataTimes, Mount, Volume
-from cyst.api.logic.context import Context
+from cyst.api.logic.context import Context, ContextState
 from cyst.api.logic.identity import Group, Identity, Scope
 from cyst.api.logic.privilege import DATA_READ_ANY, DATA_WRITE_ANY
 from cyst.api.network.node import Node
@@ -158,6 +158,9 @@ class DataConfigurationImpl(DataConfiguration):
                      scope: Optional[Scope] = None) -> bool:
         identities = self._platform._identity_configuration
         identity = None
+        if context is not None and context.state != ContextState.ACTIVE:
+            # Nothing can be done under a pending or ended context, not even what anyone can do
+            return False
         if context is not None:
             # The context's identity, as it was established, and its privileges, fixed then
             identity = IdentityImpl.cast_from(context.identity)

@@ -5,11 +5,9 @@ scheme of a service, and gets a token or a session back, or the reason it didn't
 - without an identity or proofs, nothing is authenticated,
 - a wrong proof is refused; a right one gives what the scheme issues: a token, through meta:authenticate, or a
   session with the identity's context at its end, through cyst:network:create_session,
-- a multi-factor scheme takes all its proofs at once; with fewer, the exchange it would need isn't modelled yet,
+- a multi-factor scheme takes all its proofs at once, or one after another: with fewer, the login is pending, answered
+  with a challenge for the next factor and continued with a pending token,
 - a domain account is verified by the domain's authority.
-
-Skipped until the last step of contexts, so that the behaviour isn't forgotten: the exchange of a multi-factor scheme,
-one factor after another.
 """
 import unittest
 
@@ -18,6 +16,7 @@ from cyst.api.environment.control import EnvironmentState
 from cyst.api.environment.environment import Environment
 from cyst.api.environment.message import Status, StatusOrigin, StatusValue, StatusDetail
 from cyst.api.host.service import Service
+from cyst.api.logic.access import AuthenticationTarget
 from cyst.api.logic.context import ContextKind
 from cyst.api.logic.identity import ScopeType
 from cyst.api.utils.duration import secs
@@ -177,14 +176,14 @@ class TestMetaAuth(unittest.TestCase):
         cls._env.control.cleanup(force=True)
         cls._env.control.commit()
 
-    def authenticate(self, service: str, identity=None, proofs=None):
+    def authenticate(self, service: str, identity=None, proofs=None, tokens=None):
         action = self._actions["meta:authenticate"].copy()
         if identity is not None:
             action.parameters["identity"].value = identity
         if proofs is not None:
             action.parameters["proofs"].value = proofs
 
-        self._attacker.execute_action("192.168.0.4", service, action)
+        self._attacker.execute_action("192.168.0.4", service, action, tokens=tokens)
         result, state, _ = self._env.control.run()
         self.assertEqual((True, EnvironmentState.PAUSED), (result, state), "Task run failed.")
         return self._attacker.get_last_response()
@@ -217,9 +216,13 @@ class TestMetaAuth(unittest.TestCase):
         self.assertEqual(len(message.tokens), 1)
 
     def test_004_fewer_proofs_than_factors(self):
+        # The start of an exchange: a challenge for the next factor, and a pending token to continue with
         message = self.authenticate("my_custom_service", "user1", ["pw1"])
 
-        self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.ERROR))
+        self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
+                                                StatusDetail.AUTHENTICATION_NEXT))
+        self.assertIsInstance(message.content, AuthenticationTarget)
+        self.assertEqual(len(message.tokens), 1)
 
     def test_005_domain_account(self):
         message = self.authenticate("webapp", "alice", ["Winter2017"])
@@ -227,24 +230,27 @@ class TestMetaAuth(unittest.TestCase):
         self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
         self.assertEqual(len(message.tokens), 1)
 
-    @unittest.skip("Needs contexts: the exchange of a multi-factor scheme keeps a pending context between factors.")
     def test_006_multi_factor_exchange(self):
         """
-        Proofs given one factor after another. The first proof creates a pending context, bound to where the attempt
-        happens, which lasts until the provider's timeout; the response is a challenge for the next factor:
-        SERVICE|FAILURE|AUTHENTICATION_NEXT, naming what kind of proof is needed next and where (the next factor's
-        authentication target). The next proof continues the pending context; after the last factor, the context is
-        usable. A proof for a later factor alone, without the earlier ones, gives nothing (it used to give the
-        authorization directly). An attempt not continued within the timeout is discarded.
-
-        The test it replaces asserted, after the first factor of my_custom_service:
-
-            self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
-                                                    StatusDetail.AUTHENTICATION_NEXT))
-            self.assertIsInstance(message.auth, AuthenticationTarget)
-            self.assertEqual(message.auth.address, <the address of the next factor>)
-            self.assertEqual(message.content, "Continue with next factor")
+        Proofs given one factor after another. The first proof creates a pending context, which lasts until the next
+        factor's provider's timeout; the response is a challenge for the next factor (AUTHENTICATION_NEXT, with the
+        next factor's authentication target) and a pending token. The next proof, carried with the pending token,
+        continues it; after the last factor, the login is complete and its token issued. A wrong next proof ends it.
         """
+        started = self.authenticate("my_custom_service", "user1", ["pw1"])
+        completed = self.authenticate("my_custom_service", proofs=["123456"], tokens=started.tokens)
+
+        self.assertEqual(completed.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
+        self.assertEqual(len(completed.tokens), 1)
+
+        started = self.authenticate("my_custom_service", "user1", ["pw1"])
+        failed = self.authenticate("my_custom_service", proofs=["654321"], tokens=started.tokens)
+
+        self.assertEqual(failed.status, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
+                                               StatusDetail.AUTHENTICATION_NOT_APPLICABLE))
+        # An ended login can't be continued
+        again = self.authenticate("my_custom_service", proofs=["123456"], tokens=started.tokens)
+        self.assertNotEqual(again.status.value, StatusValue.SUCCESS)
 
     def test_007_authentication_within_a_request(self):
         """

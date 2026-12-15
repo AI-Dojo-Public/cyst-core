@@ -8,12 +8,13 @@ from uuid import uuid4
 from netaddr import IPAddress
 
 from cyst.api.configuration.configuration import ConfigItem
-from cyst.api.logic.access import AccessLevel, CredentialSecurity, CredentialType, AuthenticationProviderType
+from cyst.api.logic.access import AccessLevel, CredentialSecurity, CredentialType, AuthenticationProviderType, \
+    Verification
 from cyst.api.logic.context import ContextKind
 from cyst.api.utils.duration import Duration, secs
 
 
-@versionchanged(version="0.7.0", reason="The timeout is a Duration. Tokens became credentials.")
+@versionchanged(version="0.7.0", reason="The timeout is a Duration. Tokens became credentials. Added verification.")
 @dataclass
 class AuthenticationProviderConfig(ConfigItem):
     """ Configuration of an authentication provider
@@ -37,15 +38,21 @@ class AuthenticationProviderConfig(ConfigItem):
         where this provider can be accessed.
     :type ip: Optional[IPAddress]
 
-    :param timeout: How long, in the platform's time, an authentication exchange can take from its initiation before
-        the attempt is discarded as unsuccessful.
+    :param timeout: How long, in the platform's time, a pending login waits for the proof of this provider's factor
+        after it is challenged, before the attempt is discarded as unsuccessful.
     :type timeout: Duration
+
+    :param verification: Where the proof comes from: KNOWN, the credential's content, or DELIVERED, generated for each
+        challenge and delivered to an inbox of the identity (see
+        :class:`cyst.api.configuration.logic.identity.InboxConfig`).
+    :type verification: Verification
     """
     provider_type: AuthenticationProviderType
     credential_type: CredentialType
     credential_security: CredentialSecurity
     ip: Optional[IPAddress] = None
     timeout: Duration = field(default_factory=lambda: secs(0))
+    verification: Verification = Verification.KNOWN
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__authentication_provider"
     id: str = ""
@@ -68,9 +75,14 @@ class CredentialConfig(ConfigItem):
     :param content: The content, a string standing for the actual bytes, e.g., a password. A proof equal to it is
         accepted, e.g., the content of a configuration file that contains the password. Generated if empty.
     :type content: str
+
+    :param address: For providers that deliver their proofs: the address of the identity's inbox they go to, e.g., a
+        phone number or an email address. It is opaque; it only selects among the identity's inboxes.
+    :type address: str
     """
     providers: List[Union[AuthenticationProviderConfig, str]]
     content: str = ""
+    address: str = ""
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__credential"
     id: str = ""

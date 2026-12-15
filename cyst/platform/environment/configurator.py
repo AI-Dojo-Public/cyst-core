@@ -10,7 +10,7 @@ from cyst.api.configuration.host.service import ActiveServiceConfig, PassiveServ
 from cyst.api.configuration.logic.access import AuthenticationProviderConfig, AccessSchemeConfig, CredentialConfig
 from cyst.api.configuration.logic.data import AccessConfig, DataConfig, VolumeConfig, MountConfig
 from cyst.api.configuration.logic.exploit import ExploitConfig
-from cyst.api.configuration.logic.identity import IdentityConfig, ScopeConfig, GroupConfig, EVERYONE
+from cyst.api.configuration.logic.identity import IdentityConfig, ScopeConfig, GroupConfig, InboxConfig, EVERYONE
 from cyst.api.configuration.network.elements import PortConfig, InterfaceConfig, ConnectionConfig, SessionConfig
 from cyst.api.configuration.network.firewall import FirewallConfig
 from cyst.api.configuration.network.network import NetworkConfig
@@ -80,6 +80,7 @@ class Configurator:
         # The credentials configured for identities, registered once all providers exist, and the content of each
         # credential configuration, the same wherever its identity is configured
         self._credentials: List[CredentialConfig] = []
+        self._inboxes: List[InboxConfig] = []
         self._pending_credentials: List[Any] = []
         self._credential_contents: Dict[str, str] = {}
 
@@ -161,7 +162,7 @@ class Configurator:
         try:
             provider = self._platform.configuration.access.create_authentication_provider(
                 provider_cfg.provider_type, provider_cfg.credential_type, provider_cfg.credential_security,
-                provider_cfg.ip, provider_cfg.timeout, scope, id)
+                provider_cfg.ip, provider_cfg.timeout, scope, id, provider_cfg.verification)
         except ValueError as e:
             raise ConfigurationError(str(e))
         self._provider_instances.setdefault(provider_cfg.ref, []).append(provider)
@@ -204,7 +205,7 @@ class Configurator:
             content = self._credential_contents.setdefault(credential_cfg.ref,
                                                            credential_cfg.content or str(uuid4()))
             credential = access.create_credential(identity, types.pop(), provider_cfgs[0].credential_security,
-                                                  content)
+                                                  content, credential_cfg.address)
             for provider in providers:
                 access.register_credential(provider, credential)
 
@@ -436,6 +437,7 @@ class Configurator:
             AuthenticationProviderConfig: self._authentication_providers,
             AccessSchemeConfig: self._access_schemes,
             CredentialConfig: self._credentials,
+            InboxConfig: self._inboxes,
             ScopeConfig: self._scopes,
             IdentityConfig: self._identities,
             GroupConfig: self._groups,
@@ -534,6 +536,17 @@ class Configurator:
             for service in node.passive_services:
                 try:
                     self._platform.configuration.node.add_service(n, self._create_passive_service(service, n))
+                except ValueError as e:
+                    raise ConfigurationError(str(e))
+
+            # The inboxes of identities the node holds, where the node's mounts are
+            for inbox_cfg in node.inboxes:
+                inbox_cfg = self._config(inbox_cfg)
+                identity = self._principal_of(inbox_cfg.identity, self._platform.configuration.identity.get_scope(n),
+                                              inbox_cfg.name)
+                try:
+                    self._platform.configuration.access.create_inbox(identity, n, inbox_cfg.address, inbox_cfg.path,
+                                                                     inbox_cfg.name)
                 except ValueError as e:
                     raise ConfigurationError(str(e))
 

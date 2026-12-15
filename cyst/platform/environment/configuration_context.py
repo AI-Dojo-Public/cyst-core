@@ -7,14 +7,16 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Union
 from cyst.api.environment.configuration import ContextConfiguration
 from cyst.api.environment.message import Request
 from cyst.api.host.service import Service
+from cyst.api.logic.access import AccessLevel, AuthenticationTarget, Verification
 from cyst.api.logic.context import Context, ContextKind, ContextState
+from cyst.api.logic.privilege import Privileges
 from cyst.api.network.node import Node
 from cyst.api.network.session import Session
 
 from cyst.platform.environment.message import MessageImpl
 from cyst.platform.host.service import ServiceImpl
-from cyst.platform.logic.access import AccessSchemeImpl
-from cyst.platform.logic.context import ContextImpl
+from cyst.platform.logic.access import AccessSchemeImpl, AuthenticationProviderImpl
+from cyst.platform.logic.context import ContextImpl, PendingLogin
 from cyst.platform.logic.identity import IdentityImpl, cap
 from cyst.platform.network.session import SessionImpl
 
@@ -39,7 +41,7 @@ class ContextConfigurationImpl(ContextConfiguration):
         if isinstance(holder, Service):
             contexts = [self._own_context(ServiceImpl.cast_from(holder))]
         elif isinstance(holder, Session):
-            contexts = [self._active(self._bound.get(SessionImpl.cast_from(holder).id))]
+            contexts = [self._live(self._bound.get(SessionImpl.cast_from(holder).id))]
         elif isinstance(holder, Request):
             request = MessageImpl.cast_from(holder)
             contexts = [self._performer(request), *self._presented(request)]
@@ -59,8 +61,10 @@ class ContextConfigurationImpl(ContextConfiguration):
             return []
         authorities = [AccessSchemeImpl.cast_from(s).factors[-1][0] for s in service.passive_service.access_schemes
                        if s.factors and AccessSchemeImpl.cast_from(s).issues == ContextKind.TOKEN]
+        # A pending token is valid only at the service its login started at
         return [c for token in request.tokens for c in self._tokens.get(token, [])
-                if c.state == ContextState.ACTIVE and any(c.issuer is a for a in authorities)]
+                if (c.state == ContextState.ACTIVE and any(c.issuer is a for a in authorities)) or
+                (c.state == ContextState.PENDING and c.service is service)]
 
     def _performer(self, request: MessageImpl) -> Optional[Context]:
         """The context a request is performed under, where it is: through a session ending here, the context at its
@@ -70,7 +74,7 @@ class ContextConfigurationImpl(ContextConfiguration):
             return None
         here = transit.current.id
         if request.session is not None and SessionImpl.cast_from(request.session).endpoint.id == here:
-            return self._active(self._bound.get(SessionImpl.cast_from(request.session).id))
+            return self._live(self._bound.get(SessionImpl.cast_from(request.session).id))
         requester = transit.requester
         if requester is not None and requester.node_id == here:
             # The requester names the sending service on its node
@@ -94,8 +98,9 @@ class ContextConfigurationImpl(ContextConfiguration):
         return self._own[service.id]
 
     @staticmethod
-    def _active(context: Optional[ContextImpl]) -> Optional[ContextImpl]:
-        return context if context is not None and context.state == ContextState.ACTIVE else None
+    def _live(context: Optional[ContextImpl]) -> Optional[ContextImpl]:
+        """The context, unless it ended: an active one, or a pending one, which a model may advance."""
+        return context if context is not None and context.state != ContextState.ENDED else None
 
     # ------------------------------------------------------------------------------------------------------------------
     # Operations
@@ -114,7 +119,6 @@ class ContextConfigurationImpl(ContextConfiguration):
     def establish(self, at: Union[Session, Service], identity: str, proofs: List[str]) -> Optional[Context]:
         general = self._platform._general_configuration
         access = self._platform._access_configuration
-        identities = self._platform._identity_configuration
 
         if isinstance(at, Session):
             # A login over a channel, e.g., SSH: the context is bound at the session's end
@@ -122,29 +126,95 @@ class ContextConfigurationImpl(ContextConfiguration):
             self._check_unbound(session)
             node = general.get_object_by_id(session.endpoint.id, Node)
             service = node.services.get(session.end[1])
-            authenticated = access.authenticated(service, identity, proofs, ContextKind.CHANNEL) if service else None
-            if authenticated is None:
+            attempt = access.attempt(service, identity, proofs, ContextKind.CHANNEL) if service else None
+            if attempt is None:
                 return None
-            scope = identities.node_scope(node)
-            context = ContextImpl(ContextKind.CHANNEL, authenticated[0],
-                                  identities.privileges(authenticated[0], scope), scope, node, service, session)
+            context = self._login(ContextKind.CHANNEL, attempt, len(proofs), node, service, session=session)
             self._bound[session.id] = context
             return context
 
         # A login issuing a token, e.g., a web login: the context is referenced by the token, valid where the provider
-        # that verified the last factor authenticates
+        # that verified the last factor authenticates; a pending one only where the login started
         service = ServiceImpl.cast_from(at)
         node = general.get_object_by_id(service.node_id, Node)
-        authenticated = access.authenticated(service, identity, proofs, ContextKind.TOKEN)
-        if authenticated is None:
+        attempt = access.attempt(service, identity, proofs, ContextKind.TOKEN)
+        if attempt is None:
             return None
-        identity, scheme = authenticated
-        scope = identities.node_scope(node)
         token = str(uuid.uuid4())
-        context = ContextImpl(ContextKind.TOKEN, identity, identities.privileges(identity, scope), scope, node, service,
-                              token=token, issuer=scheme.factors[-1][0])
+        context = self._login(ContextKind.TOKEN, attempt, len(proofs), node, service, token=token)
         self._tokens.setdefault(token, []).append(context)
         return context
+
+    def _login(self, kind: ContextKind, attempt, passed: int, node: Node, service: Service,
+               session: Optional[Session] = None, token: Optional[str] = None) -> ContextImpl:
+        """A context of a login whose first factors passed: active if a scheme completed, pending otherwise, with its
+        next factor challenged."""
+        identity, schemes, complete = attempt
+        identities = self._platform._identity_configuration
+        scope = identities.node_scope(node)
+        clock = self._platform.clock.current_time
+        if complete:
+            return ContextImpl(kind, identity, identities.privileges(identity, scope), scope, node, service, session,
+                               token=token, issuer=schemes[0].factors[-1][0])
+        context = ContextImpl(kind, identity, Privileges(AccessLevel.NONE), scope, node, service, session,
+                              token=token, pending=PendingLogin(schemes, passed), clock=clock)
+        self._challenge(context)
+        return context
+
+    def _challenge(self, context: ContextImpl) -> None:
+        """Challenges the next factor of a pending login: its time starts, and a delivering provider delivers a proof
+        to the identity's inbox."""
+        pending = context.pending
+        provider = AuthenticationProviderImpl.cast_from(pending.schemes[0].factors[pending.passed][0])
+        timeout = provider.timeout.to_float()
+        pending.deadline = self._platform.clock.current_time() + timeout if timeout > 0 else None
+        for scheme in pending.schemes:
+            next_provider = AuthenticationProviderImpl.cast_from(scheme.factors[pending.passed][0])
+            if next_provider.verification == Verification.DELIVERED and id(next_provider) not in pending.delivered:
+                proof = self._platform._access_configuration.deliver(IdentityImpl.cast_from(context.identity),
+                                                                     next_provider, context.service)
+                if proof is not None:
+                    pending.delivered[id(next_provider)] = proof
+
+    def advance(self, context: Context, proofs: List[str]) -> Context:
+        context = ContextImpl.cast_from(context)
+        if context.state != ContextState.PENDING:
+            raise ValueError(f"The context {context!r} isn't pending.")
+        access = self._platform._access_configuration
+        identity = IdentityImpl.cast_from(context.identity)
+        now = self._platform.clock.current_time()
+        for proof in proofs:
+            pending = context.pending
+            schemes = [s for s in pending.schemes if self._accepts(s.factors[pending.passed][0], identity, proof,
+                                                                    pending, now)]
+            # All factors are of one identity, the one the login started with
+            if not schemes or access.identity_at(schemes[0].factors[pending.passed][0], identity.name) is not identity:
+                context.set_ended()
+                return context
+            pending.schemes = schemes
+            pending.passed += 1
+            complete = [s for s in schemes if len(s.factors) == pending.passed]
+            if complete:
+                identities = self._platform._identity_configuration
+                context.activate(identities.privileges(identity, context.scope), complete[0].factors[-1][0])
+                return context
+            pending.schemes = [s for s in schemes if len(s.factors) > pending.passed]
+            self._challenge(context)
+        return context
+
+    @staticmethod
+    def _accepts(provider, identity: IdentityImpl, proof: str, pending: PendingLogin, now: float) -> bool:
+        provider = AuthenticationProviderImpl.cast_from(provider)
+        if provider.verification == Verification.DELIVERED:
+            return pending.delivered.get(id(provider)) == proof
+        return provider.accepts(identity, proof, now)
+
+    def get_challenge(self, context: Context) -> Optional[AuthenticationTarget]:
+        context = ContextImpl.cast_from(context)
+        if context.state != ContextState.PENDING:
+            return None
+        pending = context.pending
+        return AuthenticationProviderImpl.cast_from(pending.schemes[0].factors[pending.passed][0]).target
 
     def get_token(self, context: Context) -> Optional[str]:
         return ContextImpl.cast_from(context).token
@@ -156,5 +226,5 @@ class ContextConfigurationImpl(ContextConfiguration):
         context.set_ended()
 
     def _check_unbound(self, session: SessionImpl) -> None:
-        if self._active(self._bound.get(session.id)) is not None:
+        if self._live(self._bound.get(session.id)) is not None:
             raise ValueError(f"A context is already bound at the end of the session {session.id}.")

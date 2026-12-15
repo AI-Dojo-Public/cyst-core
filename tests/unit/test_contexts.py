@@ -74,9 +74,11 @@ class WhoAmIModel(BehavioralModel):
             for context in contexts:
                 if context.kind == ContextKind.TOKEN:
                     self._configuration.context.end(context)
-        performer = next((c for c in contexts if c.kind != ContextKind.TOKEN), None)
+        # Only an active context can be acted under; a pending login can't
+        performer = next((c for c in contexts if c.kind != ContextKind.TOKEN and c.state == ContextState.ACTIVE), None)
         content = {"as": (performer.identity.name, performer.privileges.level) if performer else None,
-                   "tokens": [c.identity.name for c in contexts if c.kind == ContextKind.TOKEN]}
+                   "tokens": [c.identity.name for c in contexts
+                              if c.kind == ContextKind.TOKEN and c.state == ContextState.ACTIVE]}
         return msecs(1), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
                                                          content, session=message.session)
 
@@ -90,6 +92,9 @@ ssh_password = AuthenticationProviderConfig(provider_type=AuthenticationProvider
 web_password = AuthenticationProviderConfig(provider_type=AuthenticationProviderType.LOCAL,
                                             credential_type=CredentialType.PASSWORD,
                                             credential_security=CredentialSecurity.SEALED)
+otp = AuthenticationProviderConfig(provider_type=AuthenticationProviderType.LOCAL,
+                                   credential_type=CredentialType.DEVICE,
+                                   credential_security=CredentialSecurity.SEALED)
 shop_password = AuthenticationProviderConfig(provider_type=AuthenticationProviderType.LOCAL,
                                              credential_type=CredentialType.PASSWORD,
                                              credential_security=CredentialSecurity.SEALED)
@@ -98,12 +103,16 @@ target = NodeConfig(
     identities=[IdentityConfig("root", privileges=Privileges(Level.ELEVATED),
                                credentials=[CredentialConfig([ssh_password], content="toor")]),
                 IdentityConfig("user1", credentials=[CredentialConfig([ssh_password], content="pw1"),
+                                                     CredentialConfig([otp], content="424242"),
                                                      CredentialConfig([web_password, shop_password], content="web1")])],
     active_services=[],
     passive_services=[
         PassiveServiceConfig(name="ssh", owner="root", version="8.9.0", access_level=Level.ELEVATED, local=False,
                              access_schemes=[AccessSchemeConfig(authentication_providers=[ssh_password])],
                              parameters=[(ServiceParameter.ENABLE_SESSION, True)]),
+        # A bastion: SSH with a password and a one-time code
+        PassiveServiceConfig(name="bastion", owner="root", version="8.9.0", access_level=Level.ELEVATED, local=False,
+                             access_schemes=[AccessSchemeConfig(authentication_providers=[ssh_password, otp])]),
         # Runs as a configured root, but capped
         PassiveServiceConfig(name="cron", owner="root", version="1.0.0", access_level=Level.LIMITED, local=True),
         # The owner, created from its name, gets the levels of the services naming it
@@ -310,6 +319,21 @@ class OperationTest(ContextTestCase):
 
         self.assertEqual(context.state, ContextState.ENDED)
         self.assertIsNone(self.whoami(session))
+
+    def test_0006_a_session_login_one_factor_at_a_time(self):
+        # The session carries the pending login; the next proof goes through it
+        started = self.send("192.168.0.2", "bastion", "cyst:network:create_session", identity="user1", proofs=["pw1"])
+
+        self.assertEqual(started.status, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
+                                                StatusDetail.AUTHENTICATION_NEXT))
+        self.assertEqual([c.state for c in self.context.get_contexts(started.session)], [ContextState.PENDING])
+        self.assertIsNone(self.whoami(started.session))
+
+        completed = self.send("192.168.0.2", "bastion", "meta:authenticate", session=started.session,
+                              proofs=["424242"])
+
+        self.assertEqual(completed.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
+        self.assertEqual(self.whoami(started.session), ("user1", Level.LIMITED))
 
     def test_0005_privileges_are_fixed(self):
         session = self.session()

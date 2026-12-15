@@ -11,6 +11,7 @@ from cyst.api.environment.platform_specification import PlatformSpecification, P
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.logic.action import ActionDescription, ActionParameterType, ActionParameter, ActionType, Action
 from cyst.api.logic.behavioral_model import BehavioralModel, BehavioralModelDescription
+from cyst.api.logic.context import ContextState
 from cyst.api.logic.composite_action import CompositeActionManager
 from cyst.api.network.node import Node
 from cyst.api.utils.duration import Duration, msecs
@@ -95,42 +96,47 @@ class METAModel(BehavioralModel):
                                                           node, session=message.session)
 
     def process_authenticate(self, message: Request, node: Node) -> Tuple[Duration, Response]:
-        # An actor gives the name of an identity and the proofs, one for each factor of an access scheme of the
-        # service, e.g., a password read from a configuration file. The authentication exchange of multi-factor schemes,
-        # one factor after another, isn't modelled yet, so all the proofs are given at once.
+        # An actor gives the name of an identity and proofs, one for each factor of an access scheme of the service,
+        # e.g., a password read from a configuration file. With fewer proofs than a scheme's factors, the login is
+        # pending and answered with a challenge for the next factor; the actor continues it with the next proofs,
+        # carrying the pending token, or through the session the pending login is bound at.
         identity = self._parameter(message, "identity")
-        proofs = self._parameter(message, "proofs")
+        proofs = self._parameter(message, "proofs") or []
         if isinstance(proofs, str):
             proofs = [proofs]
 
-        if not identity or not proofs:
-            return msecs(20), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
-                                                                              StatusDetail.AUTHENTICATION_NOT_PROVIDED),
-                                                              "No identity or proofs provided", session=message.session)
-
-        service = node.services.get(message.dst_service)
-        if service is None:
-            return msecs(20), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
-                                                                              StatusDetail.AUTHENTICATION_NOT_PROVIDED),
-                                                              "Service does not exist on this node",
-                                                              session=message.session)
-
-        try:
+        contexts = self._configuration.context
+        pending = next((c for c in contexts.get_contexts(message) if c.state == ContextState.PENDING), None)
+        if pending is not None:
+            context = contexts.advance(pending, list(proofs))
+        else:
+            if not identity:
+                return self._not_provided(message, "No identity or proofs provided")
+            service = node.services.get(message.dst_service)
+            if service is None:
+                return self._not_provided(message, "Service does not exist on this node")
             # A login whose scheme issues tokens, e.g., a web login: the context is referenced by an issued token
-            context = self._configuration.context.establish(service, identity, list(proofs))
-        except ValueError as e:
-            # Only schemes with more factors than proofs: the exchange they need isn't modelled
-            return msecs(20), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.ERROR),
-                                                              str(e), session=message.session)
+            context = contexts.establish(service, identity, list(proofs))
 
-        if context is None:
+        if context is None or context.state == ContextState.ENDED:
             return msecs(20), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
                                                                               StatusDetail.AUTHENTICATION_NOT_APPLICABLE),
                                                               "Authentication failed", session=message.session)
 
+        token = contexts.get_token(context)
+        tokens = [token] if token else []
+        if context.state == ContextState.PENDING:
+            return msecs(20), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
+                                                                              StatusDetail.AUTHENTICATION_NEXT),
+                                                              contexts.get_challenge(context), session=message.session,
+                                                              tokens=tokens)
         return msecs(20), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
-                                                          "Authorized", session=message.session,
-                                                          tokens=[self._configuration.context.get_token(context)])
+                                                          "Authorized", session=message.session, tokens=tokens)
+
+    def _not_provided(self, message: Request, text: str) -> Tuple[Duration, Response]:
+        return msecs(20), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
+                                                                          StatusDetail.AUTHENTICATION_NOT_PROVIDED),
+                                                          text, session=message.session)
 
     @staticmethod
     def _parameter(message: Request, name: str) -> Any:

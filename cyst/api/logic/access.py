@@ -71,6 +71,49 @@ class AuthenticationProviderType(IntEnum):
     REMOTE = 2
 
 
+@versionadded(version="0.7.0")
+class Verification(IntEnum):
+    """ Where the proof a provider verifies comes from.
+
+    Possible values:
+        :KNOWN: The proof is the credential's content, which whoever knows it can give, e.g., a password, a key, or a
+            TOTP seed.
+        :DELIVERED: The proof is generated for each challenge, valid only for the login it is for, and delivered as
+            data to the identity's inbox the credential's address selects (see
+            :func:`cyst.api.environment.configuration.AccessConfiguration.create_inbox`), e.g., a code sent by SMS or
+            email, or shown by an authenticator. Whoever can read the inbox can give it.
+    """
+    KNOWN = 0,
+    DELIVERED = 1
+
+
+@versionadded(version="0.7.0")
+class Inbox(ABC):
+    """
+    An inbox: a place on a node where data arrives for the identities holding it, e.g., one-time proofs of their
+    logins. It is identified by its name within its node; several identities can hold it, each knowing it by an address
+    of their own. Inboxes are for behavioral models; actors read their contents as data.
+    """
+
+    @property
+    @abstractmethod
+    def name(self) -> str:
+        """
+        The name of the inbox within its node.
+
+        :return: The name.
+        """
+
+    @property
+    @abstractmethod
+    def path(self) -> str:
+        """
+        The path the inbox's data arrives under, as its node sees it.
+
+        :return: The path.
+        """
+
+
 @versionadded(version="0.7.0", reason="Replaces AuthenticationToken.")
 class Credential(ABC):
     """
@@ -144,6 +187,16 @@ class AuthenticationTarget(ABC):
         The kinds of credentials the target accepts proofs of.
 
         :return: The kinds.
+        """
+
+    @versionadded(version="0.7.0")
+    @property
+    @abstractmethod
+    def verification(self) -> Verification:
+        """
+        Where the proof comes from: known, or delivered for this login, e.g., a code just sent by email.
+
+        :return: The verification.
         """
 
 

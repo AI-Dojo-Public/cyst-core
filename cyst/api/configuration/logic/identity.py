@@ -86,6 +86,42 @@ class GroupConfig(ConfigItem):
     id: str = ""
 
 
+@versionadded(version="0.7.0")
+@dataclass
+class InboxConfig(ConfigItem):
+    """ Configuration of an inbox of an identity: a place where data arrives for it, e.g., one-time proofs of its
+    logins, delivered by the providers whose verification is DELIVERED. It is configured with the node that holds it,
+    e.g., a phone or a mail server, and it is known by an opaque address, e.g., a phone number, an email address, or
+    an app's installation. A credential selects the inbox its proofs go to by the address.
+
+    A delivered proof is created as data under the path, owned by the identity whose login it is, and readable by every
+    identity holding the inbox: a context of any of them on the node can read it, and so can privileged contexts there.
+
+    An inbox is identified by its name within its node. Inboxes configured with the same name on the same node are one
+    inbox, shared by the identities configuring it, e.g., a helpdesk mailbox; they must agree on the path. The name is
+    generated, and so unique, unless given.
+
+    :param identity: The identity holding the inbox, inline or by its ref. An identity configured in several scopes is
+        the one in the node's scope; otherwise it must be in exactly one scope.
+    :type identity: Union[IdentityConfig, str]
+
+    :param address: The address the identity's inbox is known by.
+    :type address: str
+
+    :param path: The path of the inbox, as the node sees it, e.g., "/var/mail/alice". A volume must be mounted there.
+    :type path: str
+
+    :param name: The name of the inbox within its node; the same name is the same inbox.
+    :type name: str
+    """
+    identity: Union[IdentityConfig, str]
+    address: str
+    path: str
+    name: str = "__inbox"
+    ref: str = field(default_factory=lambda: str(uuid4()))
+    id: str = ""
+
+
 #: The well-known group Everyone, for access lists, e.g., ``AccessConfig(subject=EVERYONE, rights=[DataAccess.READ])``,
 #: and as a member of groups. It is in no scope's configuration: it is the same in every scope, and its membership is
 #: computed.

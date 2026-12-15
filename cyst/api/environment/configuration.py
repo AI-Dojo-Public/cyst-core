@@ -14,7 +14,7 @@ from cyst.api.host.service import Service, PassiveService, ActiveService
 from cyst.api.logic.action import ActionParameterDomain
 from cyst.api.logic.context import Context, ContextKind
 from cyst.api.logic.access import AccessLevel, CredentialType, CredentialSecurity, Credential, \
-    AuthenticationProviderType, AuthenticationProvider, AccessScheme, AuthenticationTarget
+    AuthenticationProviderType, AuthenticationProvider, AccessScheme, AuthenticationTarget, Verification, Inbox
 from cyst.api.logic.data import Data, DataAccess, Mount, Volume
 from cyst.api.logic.identity import Group, Identity, IdentityState, Scope, ScopeType
 from cyst.api.logic.privilege import Privileges
@@ -1180,12 +1180,13 @@ class AccessConfiguration(ABC):
     authenticating is establishing a context (see :func:`ContextConfiguration.establish`).
     """
     @versionchanged(version="0.7.0", reason="The timeout is a Duration. Tokens became credentials. A remote or proxy "
-                                            "provider is given the scope it is the authority of.")
+                                            "provider is given the scope it is the authority of. Added verification.")
     @abstractmethod
     def create_authentication_provider(self, provider_type: AuthenticationProviderType,
                                        credential_type: CredentialType, security: CredentialSecurity,
                                        ip: Optional[IPAddress], timeout: Duration, scope: Optional[Scope] = None,
-                                       id: str = "") -> AuthenticationProvider:
+                                       id: str = "", verification: Verification = Verification.KNOWN
+                                       ) -> AuthenticationProvider:
         """
         Authentication provider represents an authentication mechanism that can be employed in services via the access
         scheme mechanism.
@@ -1203,8 +1204,8 @@ class AccessConfiguration(ABC):
             address where this provider can be accessed.
         :type ip: Optional[IPAddress]
 
-        :param timeout: How long, in the platform's time, an authentication exchange can take from its initiation
-            before the attempt is discarded as unsuccessful.
+        :param timeout: How long, in the platform's time, a pending login waits for the proof of this provider's factor
+            after it is challenged, before the attempt is discarded as unsuccessful.
         :type timeout: Duration
 
         :param scope: The scope whose identities the provider verifies. Required for a remote or proxy provider, e.g.,
@@ -1216,13 +1217,17 @@ class AccessConfiguration(ABC):
                    will generate a unique one.
         :type id: str
 
+        :param verification: Where the proof comes from: KNOWN, the credential's content, or DELIVERED, generated for
+            each challenge and delivered to the identity's inbox the credential's address selects.
+        :type verification: Verification
+
         :return: An authentication provider instance. Raises ValueError for a remote or proxy provider without a scope.
         """
 
     @versionadded(version="0.7.0")
     @abstractmethod
     def create_credential(self, identity: Identity, type: CredentialType, security: CredentialSecurity,
-                          content: str = "") -> Credential:
+                          content: str = "", address: str = "") -> Credential:
         """
         Creates a credential of an identity. It isn't accepted anywhere until it is registered with providers.
 
@@ -1239,6 +1244,9 @@ class AccessConfiguration(ABC):
             accepted. Generated if not provided. The same content in several credentials, e.g., of different
             identities, is a reused password.
         :type content: str
+
+        :param address: For providers that deliver their proofs: the address of the identity's inbox they go to.
+        :type address: str
 
         :return: The credential.
         """
@@ -1312,6 +1320,48 @@ class AccessConfiguration(ABC):
         :type content: str
 
         :return: None
+        """
+
+    @versionadded(version="0.7.0")
+    @abstractmethod
+    def create_inbox(self, identity: Identity, node: Node, address: str, path: str, name: str = "") -> Inbox:
+        """
+        Gives an identity an inbox: a place on a node where data arrives for it, e.g., the one-time proofs of
+        providers whose verification is DELIVERED, known to the identity by an opaque address, e.g., a phone number or
+        an email address. A delivered proof is created as data under the path, owned by the identity whose login it is,
+        and readable by every identity holding the inbox.
+
+        An inbox is identified by its name within its node: given the name of an existing inbox there, the identity
+        becomes another of its holders, e.g., of a shared helpdesk mailbox.
+
+        :param identity: The identity.
+        :type identity: Identity
+
+        :param node: The node holding the inbox, e.g., a phone or a mail server.
+        :type node: Node
+
+        :param address: The address the identity knows the inbox by.
+        :type address: str
+
+        :param path: The path of the inbox, as the node sees it. A volume must be mounted there.
+        :type path: str
+
+        :param name: The name of the inbox within its node. Generated, and so unique, if not provided.
+        :type name: str
+
+        :return: The inbox. Raises ValueError if an inbox of the name exists on the node with another path.
+        """
+
+    @versionadded(version="0.7.0")
+    @abstractmethod
+    def inboxes(self, identity: Identity) -> List[Tuple[str, Inbox]]:
+        """
+        Gets the inboxes an identity holds, with the addresses it knows them by.
+
+        :param identity: The identity.
+        :type identity: Identity
+
+        :return: The addresses and the inboxes.
         """
 
     @versionadded(version="0.7.0", reason="Replaces disable_authentication_token.")
@@ -1919,7 +1969,8 @@ class DataConfiguration(ABC):
         :param data: The data.
         :type data: Data
 
-        :param context: The context, or None for an anonymous caller.
+        :param context: The context, or None for an anonymous caller. A context that isn't ACTIVE, e.g., a pending
+            one, gives no access at all.
         :type context: Optional[Context]
 
         :param access: The right.
@@ -2428,7 +2479,9 @@ class ContextConfiguration(ABC):
           carries an identity. A behavioral model picks what its action concerns by the kind of the context, e.g., a
           file system the context it is performed under, a web application the context of its session cookie.
 
-        Contexts that have ended are left out.
+        Contexts that have ended are left out. Pending contexts are included, so that a model can advance them (see
+        :func:`advance`); nothing can be acted under them, and the operations on behalf of actors, e.g.,
+        :func:`DataConfiguration.check_access`, refuse them.
 
         :param holder: The request, the service, or the session.
         :type holder: Union[Request, Service, Session]
@@ -2466,8 +2519,9 @@ class ContextConfiguration(ABC):
         - At a service: through schemes issuing tokens, e.g., a web login. The context is referenced by a new token
           (see :func:`get_token`), valid at every service whose scheme's last factor is the provider that verified it.
 
-        A scheme with more factors than proofs given would need an authentication exchange, with a challenge for the
-        next factor, which isn't modelled yet.
+        With fewer proofs than a scheme has factors, the login is the start of an exchange: if the proofs pass the
+        scheme's first factors, the context is PENDING, bound at the session's end or referenced by a token issued for
+        the next step, and waits for the proofs of the next factor (see :func:`advance` and :func:`get_challenge`).
 
         :param at: The session, or the service.
         :type at: Union[Session, Service]
@@ -2478,15 +2532,45 @@ class ContextConfiguration(ABC):
         :param proofs: The proofs, one for each factor of an access scheme of the service.
         :type proofs: List[str]
 
-        :return: The established context, or None if no scheme accepts the proofs. Raises ValueError if a context is
-            already bound at the session's end, or if the service has no scheme issuing the kind of context with as
-            many factors as proofs, only ones with more.
+        :return: The established context, ACTIVE, or PENDING if a scheme's first factors accept the proofs and more
+            factors follow; None if no scheme accepts them. Raises ValueError if a context is already bound at the
+            session's end.
+        """
+
+    @abstractmethod
+    def advance(self, context: Context, proofs: List[str]) -> Context:
+        """
+        Continues the establishment of a pending context with the proofs of its next factors, in order. The context
+        becomes ACTIVE when the last factor of a scheme accepts its proof, stays PENDING if more factors follow, and
+        ENDS on a wrong proof. A proof of a DELIVERED factor is the one-time proof generated for this context, which
+        the authority delivered as data when the factor was challenged.
+
+        :param context: The pending context.
+        :type context: Context
+
+        :param proofs: The proofs, one for each of the next factors.
+        :type proofs: List[str]
+
+        :return: The context, in its new state. Raises ValueError if it isn't PENDING.
+        """
+
+    @abstractmethod
+    def get_challenge(self, context: Context) -> Optional[AuthenticationTarget]:
+        """
+        Gets what a pending context waits for: the next factor, as an authentication target, to answer a login with
+        (SERVICE|FAILURE|AUTHENTICATION_NEXT).
+
+        :param context: The context.
+        :type context: Context
+
+        :return: The next factor, or None for a context that isn't pending.
         """
 
     @abstractmethod
     def get_token(self, context: Context) -> Optional[str]:
         """
-        Gets the token referencing a context, to issue it in a response.
+        Gets the token referencing a context, to issue it in a response: of an active context, or of a pending one,
+        which the next step of its login carries.
 
         :param context: The context.
         :type context: Context

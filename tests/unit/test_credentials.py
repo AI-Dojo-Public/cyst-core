@@ -21,12 +21,14 @@ from netaddr import IPAddress, IPNetwork
 
 from cyst.api.configuration import NodeConfig, PassiveServiceConfig, InterfaceConfig, AccessLevel, DataConfig, \
     AuthenticationProviderConfig, CredentialConfig, AccessSchemeConfig, AuthenticationProviderType, CredentialType, \
-    CredentialSecurity, IdentityConfig, ScopeConfig
+    CredentialSecurity, IdentityConfig, ScopeConfig, InboxConfig, MountConfig, VolumeConfig, Verification
 from cyst.api.environment.environment import Environment
 from cyst.api.environment.errors import ConfigurationError
 from cyst.api.host.service import Service
 from cyst.api.logic.access import AuthenticationProvider, CredentialType as Kind
-from cyst.api.logic.context import Context, ContextKind
+from cyst.api.logic.context import Context, ContextKind, ContextState
+from cyst.api.logic.data import DataAccess
+from cyst.api.utils.duration import secs
 from cyst.api.logic.identity import Scope, ScopeType
 from cyst.api.logic.privilege import Privileges
 from cyst.api.network.node import Node
@@ -44,19 +46,25 @@ def service(name: str, *schemes, owner="root", identities=None) -> PassiveServic
                                 identities=identities or [])
 
 
-def node(id: str, ip: str, *services, identities=None, trusts=None) -> NodeConfig:
+def node(id: str, ip: str, *services, identities=None, trusts=None, mounts=None, inboxes=None) -> NodeConfig:
     return NodeConfig(active_services=[], passive_services=list(services), shell="", traffic_processors=[],
                       interfaces=[InterfaceConfig(IPAddress(ip), IPNetwork("10.0.0.0/24"))],
-                      identities=identities or [], trusts=trusts or [], id=id)
+                      identities=identities or [], trusts=trusts or [], mounts=mounts or [], inboxes=inboxes or [],
+                      id=id)
 
 
 def create_configuration():
     """
     The Equifax-like case: a web server with a configuration file holding the database password in plaintext; a
     database with its own users; an SSH with a password and a one-time code; and a domain whose controller verifies
-    domain accounts on the server.
+    domain accounts on the server. A portal on the server sends a code by SMS to the operator's phone; the server's
+    helpdesk mailbox is shared by root and the operator.
     """
     ssh_password, ssh_otp, ssh_key = local(), local(), local(CredentialType.DEVICE)
+    sms = AuthenticationProviderConfig(provider_type=AuthenticationProviderType.LOCAL,
+                                       credential_type=CredentialType.DEVICE,
+                                       credential_security=CredentialSecurity.SEALED,
+                                       verification=Verification.DELIVERED, timeout=secs(60))
     db_password = local()
     kdc = AuthenticationProviderConfig(provider_type=AuthenticationProviderType.REMOTE,
                                        credential_type=CredentialType.PASSWORD,
@@ -66,26 +74,31 @@ def create_configuration():
                        identities=[IdentityConfig("alice",
                                                   credentials=[CredentialConfig([kdc], content="Winter2017")])])
 
+    root = IdentityConfig("root", privileges=Privileges(AccessLevel.ELEVATED),
+                          credentials=[CredentialConfig([ssh_password], content="toor")])
+    # The same password as the database's: reused
+    operator = IdentityConfig("operator", credentials=[CredentialConfig([ssh_password], content="s3cr3t"),
+                                                       CredentialConfig([ssh_otp], content="123456"),
+                                                       CredentialConfig([ssh_key], content="yubikey"),
+                                                       CredentialConfig([sms], address="+420111222333")])
     server = node(
         "server", "10.0.0.2",
         service("ssh", [ssh_password], [ssh_password, ssh_otp], [kdc]),
         service("vpn", [ssh_password, ssh_key]),
+        service("portal", [ssh_password, sms]),
         service("db", [db_password], identities=[
             IdentityConfig("dbuser", credentials=[CredentialConfig([db_password], content="s3cr3t")])]),
         PassiveServiceConfig(name="web", owner="www", version="2.3.31", local=False, access_level=AccessLevel.LIMITED,
                              private_data=[DataConfig(owner="www", description="the database connection",
                                                       path="/srv/app/db.properties", content="s3cr3t")]),
         trusts=[corp],
-        identities=[
-            IdentityConfig("root", privileges=Privileges(AccessLevel.ELEVATED),
-                           credentials=[CredentialConfig([ssh_password], content="toor")]),
-            # The same password as the database's: reused
-            IdentityConfig("operator", credentials=[CredentialConfig([ssh_password], content="s3cr3t"),
-                                                    CredentialConfig([ssh_otp], content="123456"),
-                                                    CredentialConfig([ssh_key], content="yubikey")]),
-            IdentityConfig("guest"),
-        ])
-    return [corp, server]
+        identities=[root, operator, IdentityConfig("guest")],
+        mounts=[MountConfig(volume=VolumeConfig(), path="/var/mail")],
+        inboxes=[InboxConfig(root, "helpdesk@corp", "/var/mail/helpdesk", name="helpdesk"),
+                 InboxConfig(operator, "helpdesk@corp", "/var/mail/helpdesk", name="helpdesk")])
+    phone = node("phone", "10.0.0.7", mounts=[MountConfig(volume=VolumeConfig(), path="/messages")],
+                 inboxes=[InboxConfig(operator, "+420111222333", "/messages")])
+    return [corp, server, phone]
 
 
 class CredentialTestCase(unittest.TestCase):
@@ -176,9 +189,40 @@ class MultiFactorTest(CredentialTestCase):
         # factor.
         self.assertIsNone(self.authenticate("ssh", "operator", "123456"))
 
-    def test_0003_fewer_proofs_than_factors_need_an_exchange(self):
+    def test_0003_fewer_proofs_start_an_exchange(self):
+        context = self.authenticate("vpn", "operator", "s3cr3t")
+
+        self.assertEqual(context.state, ContextState.PENDING)
+        self.assertEqual(self._env.configuration.context.get_challenge(context).credential_types, [Kind.DEVICE])
+        self.assertIsNotNone(self._env.configuration.context.get_token(context))
+
+        self._env.configuration.context.advance(context, ["yubikey"])
+
+        self.assertEqual(context.state, ContextState.ACTIVE)
+        self.assertEqual(context.identity.name, "operator")
+
+    def test_0004_a_wrong_next_proof_ends_it(self):
+        context = self.authenticate("vpn", "operator", "s3cr3t")
+
+        self._env.configuration.context.advance(context, ["wrong"])
+
+        self.assertEqual(context.state, ContextState.ENDED)
         with self.assertRaises(ValueError):
-            self.authenticate("vpn", "operator", "s3cr3t")
+            self._env.configuration.context.advance(context, ["yubikey"])
+
+    def test_0005_one_proof_at_a_time(self):
+        # A pending login takes the proofs of its next factors; the identity is the one it started with
+        context = self.authenticate("ssh", "operator", "s3cr3t", "123456")
+        self.assertEqual(context.state, ContextState.ACTIVE)
+
+    def test_0006_no_access_while_pending(self):
+        context = self.authenticate("vpn", "operator", "s3cr3t")
+        data = self._env.configuration.data
+        volume = data.create_volume("files")
+        data.mount(volume, "/files", node=self.server)
+        file = data.create(self.server, "/files/notes", "operator", "notes", 5)
+
+        self.assertFalse(data.check_access(file, context, DataAccess.READ))
 
 
 class StateTest(CredentialTestCase):
@@ -294,6 +338,94 @@ class ConfigurationErrorTest(unittest.TestCase):
     def test_0002_a_local_provider_as_an_authority(self):
         with self.assertRaises(ConfigurationError):
             self.configure(ScopeConfig(type=ScopeType.DOMAIN, name="CORP", authorities=[local()]))
+
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Delivered proofs and inboxes
+# ----------------------------------------------------------------------------------------------------------------------
+class DeliveryTest(CredentialTestCase):
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.phone = self.general.get_object_by_id("phone", Node)
+        self.data = self._env.configuration.data
+
+    def messages(self):
+        return self.data.list(self.phone, "/messages")
+
+    def test_0000_the_challenge_delivers_a_proof(self):
+        context = self.authenticate("portal", "operator", "s3cr3t")
+
+        self.assertEqual(context.state, ContextState.PENDING)
+        self.assertEqual(self._env.configuration.context.get_challenge(context).verification, Verification.DELIVERED)
+        [(path, sms)] = self.messages()
+        self.assertEqual(sms.owner, self.account("operator"))
+
+        self._env.configuration.context.advance(context, [self.data.read(self.phone, path)])
+        self.assertEqual(context.state, ContextState.ACTIVE)
+
+    def test_0001_the_proof_is_for_one_login(self):
+        self.authenticate("portal", "operator", "s3cr3t")
+        [(path, _)] = self.messages()
+        first_proof = self.data.read(self.phone, path)
+
+        second = self.authenticate("portal", "operator", "s3cr3t")
+        self._env.configuration.context.advance(second, [first_proof])
+
+        self.assertEqual(second.state, ContextState.ENDED)
+
+    def test_0002_a_known_proof_is_not_a_delivered_one(self):
+        context = self.authenticate("portal", "operator", "s3cr3t")
+
+        # The operator's other codes are of other providers
+        self._env.configuration.context.advance(context, ["123456"])
+
+        self.assertEqual(context.state, ContextState.ENDED)
+
+    def test_0003_the_holder_reads_it_others_do_not(self):
+        self.authenticate("portal", "operator", "s3cr3t")
+        [(path, sms)] = self.messages()
+        access = self._env.configuration.access
+
+        identity = self._env.configuration.identity
+        phone_user = identity.create_identity(identity.get_scope(self.phone), "someone")
+        self.assertIn(self.account("operator"), sms.access)
+        self.assertNotIn(phone_user, sms.access)
+        self.assertEqual([a for a, _ in access.inboxes(self.account("operator"))],
+                         ["helpdesk@corp", "+420111222333"])
+
+    def test_0004_a_shared_inbox(self):
+        access = self._env.configuration.access
+        [(_, root_inbox)] = access.inboxes(self.account("root"))
+        helpdesk = [i for a, i in access.inboxes(self.account("operator")) if a == "helpdesk@corp"][0]
+
+        self.assertIs(root_inbox, helpdesk)
+        self.assertEqual((helpdesk.name, helpdesk.path), ("helpdesk", "/var/mail/helpdesk"))
+
+    def test_0005_runtime_inboxes(self):
+        access = self._env.configuration.access
+        guest = self.account("guest")
+
+        inbox = access.create_inbox(guest, self.server, "guest@corp", "/var/mail/guest")
+        shared = access.create_inbox(guest, self.server, "helpdesk@corp", "/var/mail/helpdesk", "helpdesk")
+
+        self.assertNotEqual(inbox.name, "helpdesk")
+        self.assertEqual(shared.name, "helpdesk")
+        with self.assertRaises(ValueError):
+            access.create_inbox(guest, self.server, "x", "/elsewhere/helpdesk", "helpdesk")
+        with self.assertRaises(ValueError):
+            access.create_inbox(guest, self.server, "x", "/nowhere/mail")
+
+    def test_0006_the_challenge_expires(self):
+        context = self.authenticate("portal", "operator", "s3cr3t")
+        clock = self._env.platform.clock
+        deadline = context.pending.deadline
+        self.assertEqual(deadline, clock.current_time() + 60)
+
+        context.pending.deadline = clock.current_time() - 1
+
+        self.assertEqual(context.state, ContextState.ENDED)
 
 
 if __name__ == '__main__':

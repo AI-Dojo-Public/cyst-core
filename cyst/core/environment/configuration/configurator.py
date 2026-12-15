@@ -14,7 +14,7 @@ from cyst.api.configuration.infrastructure.physical import PhysicalLocationConfi
     PhysicalAccessConfig
 from cyst.api.configuration.logic.access import AuthenticationProviderConfig, AccessSchemeConfig, CredentialConfig
 from cyst.api.configuration.logic.data import AccessConfig, DataConfig, VolumeConfig, MountConfig
-from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig, ScopeConfig
+from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig, InboxConfig, ScopeConfig
 from cyst.api.configuration.logic.exploit import ExploitConfig
 from cyst.api.configuration.logic.metadata import MetadataConfig
 from cyst.api.configuration.network.elements import PortConfig, InterfaceConfig, ConnectionConfig, RouteConfig, \
@@ -170,6 +170,7 @@ class Configurator:
         cfg.identities = self._process_cfg_items(cfg.identities)
         cfg.groups = self._process_cfg_items(cfg.groups)
         cfg.trusts = self._process_cfg_items(cfg.trusts)
+        cfg.inboxes = self._process_cfg_items(cfg.inboxes)
 
         self._nodes.append(cfg)
         self._refs[cfg.ref] = cfg
@@ -299,6 +300,12 @@ class Configurator:
     def _process_IdentityConfig(self, cfg: IdentityConfig) -> str:
         self._refs[cfg.ref] = cfg
         cfg.credentials = self._process_cfg_items(cfg.credentials)
+        return cfg.ref
+
+    def _process_InboxConfig(self, cfg: InboxConfig) -> str:
+        self._refs[cfg.ref] = cfg
+        if not isinstance(cfg.identity, str):
+            cfg.identity = self._process_cfg_item(cfg.identity)
         return cfg.ref
 
     def _process_CredentialConfig(self, cfg: CredentialConfig) -> str:
