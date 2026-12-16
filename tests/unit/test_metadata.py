@@ -125,6 +125,7 @@ never_description = MetadataExtensionDescription(
 
 BUILTIN_EXTENSIONS = {
     ExtensionInfo("cyst:flow", Visibility.OBSERVABLE, Depth.TRANSPORT),
+    ExtensionInfo("cyst:protection", Visibility.OBSERVABLE, Depth.TRANSPORT),
 }
 
 ENABLED_EXTENSIONS = BUILTIN_EXTENSIONS | {

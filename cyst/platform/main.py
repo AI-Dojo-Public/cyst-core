@@ -23,6 +23,7 @@ from cyst.api.network.session import Session
 from cyst.platform.host.service import Service, ServiceImpl
 from cyst.platform.environment.clock import PlatformClock
 from cyst.platform.environment.configuration_access import AccessConfigurationImpl
+from cyst.platform.logic.keys import Keys
 from cyst.platform.environment.configuration_data import DataConfigurationImpl
 from cyst.platform.environment.configuration_identity import IdentityConfigurationImpl
 from cyst.platform.environment.configuration_context import ContextConfigurationImpl
@@ -63,6 +64,8 @@ class CYSTPlatform(Platform, EnvironmentConfiguration):
         # The Service object of each active service the platform created: what execute_task needs to deliver a timeout
         # to it
         self._service_object_of: Dict[ActiveService, Service] = {}
+        # The keys of protected messages and sessions
+        self._keys = Keys(self)
         self._message_storage = True
         if "platform_disable_message_storage" in self._infrastructure.runtime_configuration.other_params:
             self._message_storage = False

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, List, NamedTuple, Optional, Type, Union
+from typing import TYPE_CHECKING, Any, Callable, List, NamedTuple, Optional, Type, Union
 
 from netaddr import IPAddress
 
@@ -8,11 +8,13 @@ from cyst.api.environment.message import MessageType
 from cyst.api.environment.platform_interface import PlatformMetadata
 from cyst.api.environment.stores import Tracking
 from cyst.api.logic.metadata import Depth, ExtensionInfo, Metadata, T, Visibility
+from cyst.api.logic.sealing import Seal
 from cyst.api.network.traffic import Channel, ProcessedMessage, TrafficControl, TrafficOperation, TrafficPoint, \
     TrafficPort, TrafficProcessor
 from cyst.api.utils.duration import Duration, secs
 
 from cyst.platform.environment.message import MessageImpl
+from cyst.platform.logic.identity import IdentityImpl
 from cyst.platform.environment.replies import drop
 from cyst.platform.network.node import NodeImpl
 
@@ -50,13 +52,33 @@ class ProcessorMetadata(Metadata):
         self._metadata.set(extension, value)
 
 
+def unopened(platform: CYSTPlatform, message: MessageImpl, processor: TrafficProcessor) -> Optional[Seal]:
+    """The protection a processor can't open at its node, the outermost of the protected sessions whose tunnels the
+    message is in there, nested as an onion: opening an outer layer doesn't open the ones inside it. A processor opens
+    a seal if it holds the key by the identity it runs as, e.g., as the owner of the service the session ends at, or
+    used the key's content."""
+    service = platform._service_object_of.get(processor)
+    identity = IdentityImpl.cast_from(service.owner) if service is not None else None
+    tunnels = message.transit.tunnel_sessions if message.transit else []
+    for seal in (tunnel.seal for tunnel in tunnels):
+        if seal is not None and not platform._keys.opens(seal, processor, identity):
+            return seal
+    return None
+
+
 class ProcessedMessageImpl(ProcessedMessage):
     """A message as a traffic processor sees it, down to its depth, as it is on the wire at the processor's node."""
 
-    def __init__(self, message: MessageImpl, depth: Depth):
+    def __init__(self, message: MessageImpl, depth: Depth, unopened: Callable[[], Optional[Seal]] = lambda: None):
         self._message = message
-        self._depth = depth
-        self._metadata = ProcessorMetadata(PlatformMetadata.cast_from(message.metadata), depth)
+        self._full_depth = depth
+        # Asked when the view is read, so that a key the processor uses during its call opens this message too
+        self._unopened = unopened
+
+    @property
+    def _depth(self) -> Depth:
+        # What is sealed can't be seen below the services, as on the wire
+        return min(self._full_depth, Depth.TRANSPORT) if self._unopened() is not None else self._full_depth
 
     @property
     def record(self) -> MessageImpl:
@@ -86,11 +108,16 @@ class ProcessedMessageImpl(ProcessedMessage):
     @property
     def channel(self) -> Optional[Channel]:
         transit = self._message.transit
-        return Channel(transit.tunnel_kind) if transit and transit.in_tunnel else None
+        tunnel = transit.tunnel_session if transit else None
+        return Channel(transit.tunnel_kind, tunnel.seal if tunnel else None) if transit and transit.in_tunnel else None
+
+    @property
+    def seal(self) -> Optional[Seal]:
+        return self._unopened()
 
     @property
     def metadata(self) -> Metadata:
-        return self._metadata
+        return ProcessorMetadata(PlatformMetadata.cast_from(self._message.metadata), self._depth)
 
     @property
     def src_service(self) -> Optional[str]:
@@ -224,6 +251,10 @@ class TrafficControlImpl(TrafficControl):
             return False
         return self._message.transit.enter_tunnel_on_the_way(session)
 
+    def use_key(self, content: str) -> None:
+        self._check(TrafficOperation.KEYS, "use_key")
+        self._platform._keys.use(self._processor, content)
+
     def track(self, category: str, entry: Any, metadata: Optional[List[str]] = None) -> None:
         self._check()
         self._tracking.track(category, entry, message=self._message, metadata=metadata)
@@ -278,7 +309,8 @@ async def process_traffic(platform: CYSTPlatform, node: NodeImpl, message: Messa
         transit.processing, transit.replied = True, False
         try:
             # The processor sees the message down to its depth
-            view = ProcessedMessageImpl(message, depth_of(processor))
+            view = ProcessedMessageImpl(message, depth_of(processor),
+                                        lambda: unopened(platform, message, processor))
             result, processor_delay = await processor.process_traffic(view, control)
         finally:
             control.invalidate()

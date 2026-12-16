@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Optional, Tuple, Union
 
 from cyst.api.environment.message import Message, Status, StatusDetail, StatusOrigin, StatusValue
 from cyst.api.environment.platform_interface import PlatformMetadata
+from cyst.api.logic.metadata import Protection
 from cyst.api.host.service import Service, ServiceState
 from cyst.api.network.session import SessionKind
 from cyst.api.network.traffic import TrafficPoint
@@ -30,7 +31,7 @@ from cyst.api.utils.duration import Duration, msecs, secs
 
 from cyst.platform.environment.message import MessageImpl, MessageType, TimeoutImpl
 from cyst.platform.environment.replies import reply, fail_at_sender, drop
-from cyst.platform.environment.transit import Transit
+from cyst.platform.environment.transit import Transit, session_chain
 from cyst.platform.environment.traffic import process_traffic, is_local
 from cyst.platform.host.service import ServiceImpl
 from cyst.platform.network.elements import Endpoint
@@ -45,12 +46,22 @@ if TYPE_CHECKING:
 LINK_TIME = msecs(20)
 
 
+def _mark_protected(message: MessageImpl) -> None:
+    """A message in a protected session shows that it is protected, as protected traffic does on the wire."""
+    if message.session is None:
+        return
+    seal = next((s.seal for s in session_chain(message.session) if s.seal is not None), None)
+    if seal is not None:
+        PlatformMetadata.cast_from(message.metadata).set_any(Protection, Protection(forward_secrecy=seal.ephemeral))
+
+
 def send_message(self: CYSTPlatform, message: Union[MessageImpl, TimeoutImpl], delay: Duration = secs(0)) -> None:
     # Shortcut for timeout
     if message.type == MessageType.TIMEOUT:
         heappush(self._message_queue, (self._clock.current_time() + delay.to_float(), Counter().get("msg"), message))
         return
 
+    _mark_protected(message)
     # Messages the platform creates and sends itself, e.g., error responses, don't pass the core's sending.
     PlatformMetadata.cast_from(message.metadata).seal()
 

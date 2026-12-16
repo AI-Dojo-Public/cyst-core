@@ -163,6 +163,27 @@ class Inheritance(Enum):
 
 
 @versionadded(version="0.7.0")
+@dataclass
+class Protection:
+    """
+    How a service protects the sessions ending at it, e.g., SSH or a VPN (see
+    :class:`cyst.api.configuration.host.service.ServiceParameter`): such a session is sealed with a key (see
+    :class:`cyst.api.logic.sealing.Seal`), so that only its ends and whoever has the key see what travels in it. The
+    platform also sets it as the built-in extension ``cyst:protection`` on the messages in such a session, as one can
+    see that traffic is protected without reading it.
+
+    Only sessions are protected: a single request has no known other end until it arrives, so plain HTTPS without a
+    session is in the clear for now.
+
+    :param forward_secrecy: Whether the key is made for the session and exists only while it lasts, as with SSH or
+        WireGuard, so that a key of the service obtained later opens nothing. Without it, the service's own long-term
+        key seals it.
+    :type forward_secrecy: bool
+    """
+    forward_secrecy: bool = True
+
+
+@versionadded(version="0.7.0")
 class Depth(IntEnum):
     """
     How deep into a message one has to look to see something: a layer of the message as it travels. A traffic processor

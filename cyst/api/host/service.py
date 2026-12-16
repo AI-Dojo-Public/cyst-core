@@ -8,6 +8,7 @@ from typing import Set, Callable, Dict, Any, Optional, FrozenSet
 from cyst.api.environment.message import Message
 from cyst.api.logic.access import AccessLevel
 from cyst.api.logic.identity import Identity
+from cyst.api.logic.metadata import Protection
 from cyst.api.utils.tag import Tag
 from cyst.api.environment.plugins import Plugin, PluginDescription
 
@@ -242,6 +243,17 @@ class PassiveService(Service, ABC):
         Returns, whether the service enables creation of sessions.
 
         :rtype: bool
+        """
+
+    @versionadded(version="0.7.0")
+    @property
+    @abstractmethod
+    def protection(self) -> Optional[Protection]:
+        """
+        Returns how the sessions ending at the service are protected, if they are (see
+        :class:`cyst.api.configuration.host.service.ServiceParameter`).
+
+        :return: The protection, or None.
         """
 
     @versionadded(version="0.7.0")

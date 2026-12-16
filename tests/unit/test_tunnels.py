@@ -31,9 +31,13 @@ from cyst.api.environment.message import Message, MessageType, Request, Response
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import ActiveServiceDescription, Service
+from cyst.api.logic.sealing import Seal
 from cyst.api.network.session import Session, SessionKind
 from cyst.api.network.traffic import Channel, TrafficProcessor, TrafficControl, TrafficPoint, TrafficOperation
 from cyst.api.utils.duration import Duration, secs
+
+from cyst.platform.host.service import ServiceImpl
+from cyst.platform.network.session import SessionImpl
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
 
@@ -61,15 +65,18 @@ class Sighting:
 
 
 TRACE: List[Sighting] = []
-# The channel each sighting saw the message in
+# The channel each sighting saw the message in, and the seal it couldn't open
 CHANNELS: List[Optional[Channel]] = []
+SEALS: List[Optional[Seal]] = []
 
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Test processors
 # ----------------------------------------------------------------------------------------------------------------------
 class Probe(TrafficProcessor):
-    """Records what it sees."""
+    """Records what it sees, using the keys it is given."""
+    operations = frozenset({TrafficOperation.KEYS})
+    keys: List[str] = []
 
     def __init__(self, msg: EnvironmentMessaging, res: EnvironmentResources, id: str, args: Optional[Dict[str, Any]]):
         self._node = id.split(".")[0]
@@ -81,8 +88,11 @@ class Probe(TrafficProcessor):
         pass
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
+        for key in self.keys:
+            control.use_key(key)
         TRACE.append(Sighting(self._node, control.point, message.type, message.src_ip, message.dst_ip))
         CHANNELS.append(message.channel)
+        SEALS.append(message.seal)
         return True, secs(0)
 
 
@@ -194,6 +204,7 @@ class TunnelTestCase(unittest.TestCase):
     def configure(self, *gateways: ActiveServiceConfig) -> None:
         TRACE.clear()
         CHANNELS.clear()
+        SEALS.clear()
         self._env = Environment.create()
         # Bypassing private guards, like test_traffic_processing.py does.
         for description in TEST_SERVICES:
@@ -221,6 +232,7 @@ class TunnelTestCase(unittest.TestCase):
     def send(self, ip: IPAddress, service: str, session: Optional[Session] = None) -> Response:
         TRACE.clear()
         CHANNELS.clear()
+        SEALS.clear()
         self._attacker.execute_action(str(ip), service, self._echo, session=session)
         self._env.control.run()
         response = self._attacker.get_last_response()
@@ -280,6 +292,26 @@ class SiteToSiteTest(TunnelTestCase):
         self.assertFromTheServer(response)
         self.assertEqual(self.processor("gw_a.gateway").entered, [True])
         self.assertEqual(self.trace(), THROUGH_THE_TUNNEL)
+
+    def test_0005_each_layer_has_its_own_seal(self):
+        # The client's session inside the gateways' tunnel, each sealed with its own key: opening the outer layer
+        # doesn't open the inner one, as with an onion
+        session = self._env.configuration.network.create_session("attacker", ["client", "gw_a", "transit", "gw_b",
+                                                                              "server"],
+                                                                 src_service="attacker", dst_service="ssh")
+        keys = self._env._platform._keys
+        general = self._env.configuration.general
+        inner = keys.of_service(ServiceImpl.cast_from(general.get_object_by_id("server.ssh", Service)))
+        outer = keys.of_service(ServiceImpl.cast_from(general.get_object_by_id("server.web", Service)))
+        SessionImpl.cast_from(session).set_seal(inner)
+        self._env._platform._network.get_session("ipsec").set_seal(outer)
+        transit = self.processor("transit.probe")
+        on_the_way = Sighting("transit", FWD, REQ, GW_A_IP, GW_B_IP)
+
+        for used, expected in (([], outer), ([outer], inner), ([outer, inner], None)):
+            transit.keys = [keys._keys[seal.id].content for seal in used]
+            self.send(SERVER_IP, "ssh", session)
+            self.assertEqual(dict(zip(TRACE, SEALS))[on_the_way], expected)
 
     def test_0004_on_the_way_it_is_in_a_channel(self):
         # A processor between the gateways sees the tunnel's addresses, and that they are a channel's

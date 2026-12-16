@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Mapping, Optional, Set, Type, Union
 from cyst.api.configuration.logic.metadata import MetadataExtensionConfig
 from cyst.api.environment.message import Message, MessageType
 from cyst.api.environment.platform_interface import PlatformMetadata
-from cyst.api.logic.metadata import Depth, ExtensionInfo, FlowMetadata, Inheritance, Metadata, \
+from cyst.api.logic.metadata import Depth, ExtensionInfo, FlowMetadata, Inheritance, Metadata, Protection, \
     MetadataExtensionDescription, T, Visibility
 
 
@@ -18,6 +18,16 @@ flow_metadata_description = MetadataExtensionDescription(
     schema=FlowMetadata,
     enabled_by_default=True,
     # It names the destination service
+    depth=Depth.TRANSPORT
+)
+
+protection_metadata_description = MetadataExtensionDescription(
+    name="cyst:protection",
+    version="1.0.0",
+    description="That a message travels in a protected session, e.g., SSH or a VPN, set by the platform.",
+    schema=Protection,
+    enabled_by_default=True,
+    # Seen on the wire, as a TLS handshake is, without reading what it protects
     depth=Depth.TRANSPORT
 )
 

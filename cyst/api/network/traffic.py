@@ -9,6 +9,7 @@ from netaddr import IPAddress, IPNetwork
 from cyst.api.environment.message import Message, MessageType
 from cyst.api.host.service import ActiveService
 from cyst.api.logic.metadata import Depth, Metadata, T
+from cyst.api.logic.sealing import Seal
 from cyst.api.network.session import SessionKind
 from cyst.api.utils.duration import Duration
 
@@ -27,7 +28,7 @@ class TrafficPoint(Enum):
     FORWARDED = auto()
 
 
-@versionchanged(version="0.7.0", reason="Added TUNNEL and FORWARD.")
+@versionchanged(version="0.7.0", reason="Added TUNNEL, FORWARD and KEYS.")
 class TrafficOperation(Enum):
     """
     Operations on traffic that a traffic processor can use through :class:`TrafficControl`. A processor declares the
@@ -37,6 +38,7 @@ class TrafficOperation(Enum):
         :REWRITE: Changing the addressing of a message, see :func:`TrafficControl.rewrite`.
         :METADATA: Setting observable metadata of a message, see :func:`TrafficControl.set_metadata`.
         :TUNNEL: Putting a message into a tunnel, see :func:`TrafficControl.enter_tunnel`.
+        :KEYS: Using keys the processor has the content of, see :func:`TrafficControl.use_key`.
         :FORWARD: Forwarding a message passing through the node, see :func:`TrafficControl.forward`. Only a
             :class:`ForwardingProcessor` can declare it. A node with a processor that forwards is a router: it is the
             gateway of the nodes connected to it.
@@ -45,6 +47,7 @@ class TrafficOperation(Enum):
     METADATA = auto()
     TUNNEL = auto()
     FORWARD = auto()
+    KEYS = auto()
 
 
 @versionadded(version="0.7.0")
@@ -86,8 +89,12 @@ class Channel:
 
     :param kind: The kind of the session that is the tunnel.
     :type kind: SessionKind
+
+    :param seal: The tunnel's protection, if it is protected, e.g., an SSH or a VPN session; None in the clear.
+    :type seal: Optional[Seal]
     """
     kind: SessionKind
+    seal: Optional[Seal] = None
 
 
 @versionadded(version="0.7.0")
@@ -151,6 +158,18 @@ class ProcessedMessage(ABC):
         The channel the message travels in here, e.g., a session's tunnel; None if it travels in none.
 
         :return: The channel.
+        """
+
+    @property
+    @abstractmethod
+    def seal(self) -> Optional[Seal]:
+        """
+        The protection the processor can't open, if any: of a protected session the message travels in, the
+        outermost; opening it doesn't open the sessions inside it. Then the application's layers (the tokens and the
+        APPLICATION observables) are None, as on the wire; the addresses and the services stay. None if the processor
+        sees everything down to its depth.
+
+        :return: The seal.
         """
 
     @property
@@ -340,6 +359,21 @@ class TrafficControl(ABC):
 
         :return: Whether the message entered the tunnel. It doesn't if it is in a session of its own whose path doesn't
             pass the tunnel's end.
+        """
+
+    @versionadded(version="0.7.0")
+    @abstractmethod
+    def use_key(self, content: str) -> None:
+        """
+        Uses a key the processor has the content of, e.g., one it read from a stolen key file: from now on, the
+        processor opens what is sealed with it (see :attr:`ProcessedMessage.seal`), for the rest of the run. Keys of
+        the identity the processor runs as it holds anyway, e.g., a proxy terminating TLS for its own service. A key
+        that exists only while its exchange lasts (forward secrecy) can't be had this way.
+
+        Requires :attr:`TrafficOperation.KEYS`.
+
+        :param content: The key's content.
+        :type content: str
         """
 
     @abstractmethod

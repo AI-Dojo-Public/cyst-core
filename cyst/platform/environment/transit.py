@@ -158,6 +158,16 @@ class Transit:
         return len(self._layers) > 1
 
     @property
+    def tunnel_sessions(self) -> List[SessionImpl]:
+        """The sessions whose tunnels the message is in where it is, the outermost first: nested, as an onion."""
+        return [layer.session for layer in reversed(self._layers[1:]) if layer.session is not None]
+
+    @property
+    def tunnel_session(self) -> Optional[SessionImpl]:
+        """The session whose tunnel the message is in where it is, the top one; None outside tunnels."""
+        return self._layers[-1].session if self.in_tunnel else None
+
+    @property
     def tunnel_kind(self) -> Optional[SessionKind]:
         """The kind of the session whose tunnel the message is in where it is, the top one; None outside tunnels."""
         return self._layers[-1].kind if self.in_tunnel else None

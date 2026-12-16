@@ -26,7 +26,7 @@ class AccessLevel(IntEnum):
     ELEVATED = 2
 
 
-@versionchanged(version="0.7.0", reason="Renamed from AuthenticationTokenType.")
+@versionchanged(version="0.7.0", reason="Renamed from AuthenticationTokenType. Added KEY.")
 class CredentialType(IntEnum):
     """ A kind of credential, i.e., of a proof of an identity.
 
@@ -36,11 +36,14 @@ class CredentialType(IntEnum):
         :BIOMETRIC: Something the user is. It can't be appropriated unless the user is made to comply.
         :DEVICE: Something the user has, e.g., a hardware key. It can be stolen by a human actor, but can't be wholly
             manipulated by an agent.
+        :KEY: A key that seals what is protected with it, e.g., a service's TLS key (see
+            :class:`cyst.api.logic.sealing.Seal`). Like a password, it can be stored in a file, stolen and used.
     """
     NONE = 0,
     PASSWORD = 1,
     BIOMETRIC = 2,
-    DEVICE = 3
+    DEVICE = 3,
+    KEY = 4
 
 
 @versionchanged(version="0.7.0", reason="Renamed from AuthenticationTokenSecurity.")
