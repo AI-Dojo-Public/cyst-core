@@ -50,8 +50,7 @@ class PlatformClock(Clock):
 
     def timeout(self, callback: Union[ActiveService, Callable[[Message], None]], delay: Duration,
                 parameter: Any = None) -> None:
-        timeout = TimeoutImpl(callback, self.current_time(), delay, parameter,
-                              metadata=self._platform._platform_interface.create_metadata())
+        timeout = TimeoutImpl(callback, self.current_time(), delay, parameter)
         self._platform.messaging.send_message(timeout, delay)
 
     async def advance(self, target: float) -> None:

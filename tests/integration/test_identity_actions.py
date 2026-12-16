@@ -180,7 +180,7 @@ class AuthenticationTest(unittest.TestCase):
         if proofs is not None:
             action.parameters["proofs"].value = proofs
 
-        self._attacker.execute_action("192.168.0.4", service, action, tokens=tokens)
+        self._attacker.execute_action("192.168.0.4", service, action, presented_tokens=tokens)
         result, state, _ = self._env.control.run()
         self.assertEqual((True, EnvironmentState.PAUSED), (result, state), "Task run failed.")
         return self._attacker.get_last_response()
@@ -203,14 +203,14 @@ class AuthenticationTest(unittest.TestCase):
         message = self.authenticate("webapp", "user1", ["pw1"])
 
         self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
-        self.assertEqual(len(message.tokens), 1)
+        self.assertEqual(len(message.issued_tokens), 1)
         self.assertEqual(message.content, "Authorized")
 
     def test_003_all_factors_at_once(self):
         message = self.authenticate("my_custom_service", "user1", ["pw1", "123456"])
 
         self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
-        self.assertEqual(len(message.tokens), 1)
+        self.assertEqual(len(message.issued_tokens), 1)
 
     def test_004_fewer_proofs_than_factors(self):
         # The start of an exchange: a challenge for the next factor, and a pending token to continue with
@@ -219,13 +219,13 @@ class AuthenticationTest(unittest.TestCase):
         self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
                                                 StatusDetail.AUTHENTICATION_NEXT))
         self.assertIsInstance(message.content, AuthenticationTarget)
-        self.assertEqual(len(message.tokens), 1)
+        self.assertEqual(len(message.issued_tokens), 1)
 
     def test_005_domain_account(self):
         message = self.authenticate("webapp", "alice", ["Winter2017"])
 
         self.assertEqual(message.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
-        self.assertEqual(len(message.tokens), 1)
+        self.assertEqual(len(message.issued_tokens), 1)
 
     def test_006_multi_factor_exchange(self):
         """
@@ -235,18 +235,18 @@ class AuthenticationTest(unittest.TestCase):
         continues it; after the last factor, the login is complete and its token issued. A wrong next proof ends it.
         """
         started = self.authenticate("my_custom_service", "user1", ["pw1"])
-        completed = self.authenticate("my_custom_service", proofs=["123456"], tokens=started.tokens)
+        completed = self.authenticate("my_custom_service", proofs=["123456"], tokens=started.issued_tokens)
 
         self.assertEqual(completed.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
-        self.assertEqual(len(completed.tokens), 1)
+        self.assertEqual(len(completed.issued_tokens), 1)
 
         started = self.authenticate("my_custom_service", "user1", ["pw1"])
-        failed = self.authenticate("my_custom_service", proofs=["654321"], tokens=started.tokens)
+        failed = self.authenticate("my_custom_service", proofs=["654321"], tokens=started.issued_tokens)
 
         self.assertEqual(failed.status, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
                                                StatusDetail.AUTHENTICATION_NOT_APPLICABLE))
         # An ended login can't be continued
-        again = self.authenticate("my_custom_service", proofs=["123456"], tokens=started.tokens)
+        again = self.authenticate("my_custom_service", proofs=["123456"], tokens=started.issued_tokens)
         self.assertNotEqual(again.status.value, StatusValue.SUCCESS)
 
     def test_007_authentication_within_a_request(self):
@@ -287,8 +287,8 @@ class AuthenticationTest(unittest.TestCase):
         copy, and the logout). Each login issues another token, and the response doesn't send back what the request
         carried.
         """
-        first = self.authenticate("webapp", "user1", ["pw1"]).tokens
-        second = self.authenticate("webapp", "user1", ["pw1"]).tokens
+        first = self.authenticate("webapp", "user1", ["pw1"]).issued_tokens
+        second = self.authenticate("webapp", "user1", ["pw1"]).issued_tokens
 
         self.assertEqual(len(first), 1)
         self.assertNotEqual(first, second)

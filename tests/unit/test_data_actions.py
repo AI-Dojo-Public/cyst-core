@@ -138,7 +138,7 @@ class DataActionTestCase(unittest.TestCase):
             action.parameters[name].value = value
         if action_id == "cyst:compound:session_after_exploit":
             action.set_exploit(self._env.resources.exploit_store.get_exploit(id="app_exploit")[0])
-        self.client.execute_action(target, service, action, session=session, tokens=tokens)
+        self.client.execute_action(target, service, action, session=session, presented_tokens=tokens)
         result, state, _ = self._env.control.run()
         self.assertEqual((result, state), (True, EnvironmentState.PAUSED))
         return self.client.get_last_response()
@@ -244,9 +244,9 @@ class RemoteTest(DataActionTestCase):
     def test_0000_a_found_password_logs_in(self):
         password = self.send(APP, "app", "cyst:data:read", self.shell(), path="/mnt/share/app.ini").content
         login = self.send(DB, "db", "cyst:identity:authenticate", identity="dbuser", proofs=[password])
-        self.assertEqual(len(login.tokens), 1)
+        self.assertEqual(len(login.issued_tokens), 1)
 
-        response = self.send(DB, "db", "cyst:data:read", tokens=login.tokens, path="/var/db/records")
+        response = self.send(DB, "db", "cyst:data:read", tokens=login.issued_tokens, path="/var/db/records")
 
         self.assertStatus(response, StatusValue.SUCCESS)
         self.assertEqual(response.content, "sha256:records")

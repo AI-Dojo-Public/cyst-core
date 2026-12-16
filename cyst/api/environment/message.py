@@ -4,7 +4,7 @@ from deprecated.sphinx import versionadded, versionchanged
 from enum import Enum, auto
 from flags import Flags
 from netaddr import IPAddress
-from typing import Any, Optional, Union, TypeVar, Type, Dict, List
+from typing import Any, Optional, Dict, List, Type, TypeVar, Union
 
 from cyst.api.network.session import Session
 from cyst.api.logic.action import Action
@@ -203,155 +203,143 @@ class Status:
 T = TypeVar('T', bound=Union['Request', 'Response', 'Timeout', 'Signal'])
 
 
+@versionchanged(version="0.7.0", reason="Keeps only the ID, the type and the cast; the network layers are in "
+                                        "NetworkMessage. platform_specific and ttl removed.")
 class Message(ABC):
     """
-    Message provides a mean to exchange information between elements of the simulation.
+    Anything delivered to a service: a request, a response, a timeout, or a signal (see
+    :func:`cyst.api.host.service.ActiveService.process_message`). Requests and responses travel the network (see
+    :class:`NetworkMessage`); timeouts and signals don't.
     """
 
     @property
     @abstractmethod
     def id(self) -> int:
         """
-        A numerical identifier of the message, which is unique across a simulation run. The request and response share
-        the same id to enable correct pairing.
+        The ID of the message, unique within a run. A request and its response share it, to pair them.
 
-        :rtype: int
+        :return: The ID.
         """
 
     @property
     @abstractmethod
     def type(self) -> MessageType:
         """
-        A type of the message.
+        The type of the message.
 
-        :rtype: MessageType
+        :return: The type.
         """
+
+    @abstractmethod
+    def cast_to(self, type: Type[T]) -> T:
+        """
+        Casts the message to one of the derived types: Request, Response, Timeout, or Signal. Python doesn't need it,
+        but it states the intent and checks that the message is of the type.
+
+        :param type: The type to cast the message to.
+        :type type: Type[T]
+
+        :return: The message, as the type. Raises ValueError if it isn't of the type.
+        """
+
+
+@versionadded(version="0.7.0")
+class NetworkMessage(Message, ABC):
+    """
+    A message that travels the network: a request or a response. Its layers are its addressing, i.e., where it goes,
+    from where, and in which session; its security, the tokens it presents or issues (see :class:`Request` and
+    :class:`Response`); its payload, an action or a result; and its metadata, what is observable about it.
+    """
 
     @property
     @abstractmethod
     def src_ip(self) -> Optional[IPAddress]:
         """
-        An IP address from which the message was sent. Messages not yet sent and timeouts do not have a source IP.
+        The address the message was sent from. None until it is sent.
 
-        :rtype: Optional[IPAddress]
+        :return: The address.
         """
 
     @property
     @abstractmethod
     def dst_ip(self) -> Optional[IPAddress]:
         """
-        An IP address where the message was sent to. Timeouts do not have a destination IP.
+        The address the message is sent to.
 
-        :rtype: Optional[IPAddress]
+        :return: The address.
         """
 
     @property
     @abstractmethod
     def src_service(self) -> Optional[str]:
         """
-        A service that produced the message. In case of service-less origins, such as router processing, the service
-        is empty.
+        The name of the service that sent the message. Empty for messages without a service, e.g., replies from routers
+        on the path.
 
-        :rtype: Optional[str]
+        :return: The name.
         """
 
     @property
     @abstractmethod
     def dst_service(self) -> str:
         """
-        A service that is the ultimate target for the message.
+        The name of the service the message is for.
 
-        :rtype: str
+        :return: The name.
         """
 
     @property
     @abstractmethod
     def session(self) -> Optional[Session]:
         """
-        A session associated with the message.
+        The session the message travels in, if any.
 
-        :rtype: Session
-        """
-
-    @versionadded(version="0.7.0", reason="Replaces auth.")
-    @property
-    @abstractmethod
-    def tokens(self) -> List[str]:
-        """
-        The authentication tokens the message carries, by their content: a request those it presents, e.g., a session
-        cookie or a ticket, whether issued to its sender or stolen; a response those its destination issued, e.g., on a
-        login. A response doesn't send back the tokens its request presented.
-
-        :return: The tokens.
-        """
-
-    @property
-    @abstractmethod
-    def ttl(self) -> int:
-        """
-        Time-to-live of the message. After each pass through a router, this value gets decreased and the message gets
-        discarded if it ever reaches 0. This mechanism exists to prevent endless resending of a message in case of bad
-        network topology.
-
-        :rtype: int
+        :return: The session.
         """
 
     @property
     @abstractmethod
     def metadata(self) -> Metadata:
         """
-        Metadata associated with the message. They are attached when the message is created and are never replaced;
+        What is observable about the message. Metadata are attached when the message is created and are never replaced;
         only the values of their extensions change. Values are set by agents, by metadata providers (see
-        :class:`cyst.api.environment.metadata_provider.MetadataProvider`) and by the platform. The metadata mechanism
-        is intended to provide at least some information for active services, who are not able to see the action
-        portion of a message (at least that is the plan, currently they can).
+        :class:`cyst.api.environment.metadata_provider.MetadataProvider`) and by the platform.
 
-        :rtype: Metadata
-        """
-
-    @versionadded(version="0.6.0")
-    @property
-    @abstractmethod
-    def platform_specific(self) -> Dict[str, Any]:
-        """
-        Provides access to platform-specific parameters of a message. Their contents can be arbitrary and are intended
-        for assisting with message handling in a non CYST-simulated environments.
-
-        :rtype: Dict[str, Any]
-        """
-
-    @abstractmethod
-    def cast_to(self, type: Type[T]) -> T:
-        """
-        This function enables typecasting of Message into one of the four derived types: Request, Response, Timeout,
-        and Signal. While technically not necessary due to Python's type system, it conveys intention and also makes
-        a check whether the conversion can actually be done.
-
-        :param type: A type to cast the mesasge to.
-        :type type: Type[TypeVar('T', bound=Union['Request', 'Response', 'Timeout', 'Signal'])]
-
-        :rtype: T
+        :return: The metadata.
         """
 
 
-class Request(Message, ABC):
+@versionchanged(version="0.7.0", reason="A NetworkMessage. Carries the tokens it presents.")
+class Request(NetworkMessage, ABC):
     """
-    Request is a message specialization that carries an action.
+    A message asking for an action at its destination.
     """
 
     @property
     @abstractmethod
     def action(self) -> Action:
         """
-        Gets an action associated with the request.
+        The action the request asks for: its intent, which the behavioral model at the destination evaluates.
 
-        :rtype: Action
+        :return: The action.
+        """
+
+    @versionadded(version="0.7.0", reason="Replaces auth.")
+    @property
+    @abstractmethod
+    def presented_tokens(self) -> List[str]:
+        """
+        The authentication tokens the request presents, by their content, e.g., a session cookie or a ticket, whether
+        issued to its sender or stolen.
+
+        :return: The tokens.
         """
 
 
-class Response(Message, ABC):
+@versionchanged(version="0.7.0", reason="A NetworkMessage. Carries the tokens it issues.")
+class Response(NetworkMessage, ABC):
     """
-    Response is a message specialization the carries the result of associated request.
+    A message with the result of a request, going back to the request's sender.
     """
 
     @versionadded(version="0.6.0")
@@ -359,35 +347,46 @@ class Response(Message, ABC):
     @abstractmethod
     def action(self) -> Action:
         """
-        Gets an action associated with the original request.
+        The action of the request the response answers.
 
-        :rtype: Action
+        :return: The action.
         """
-        pass
 
     @property
     @abstractmethod
     def status(self) -> Status:
         """
-        A result of processing the associated request.
+        The result of the request.
 
-        :rtype: Status
+        :return: The status.
         """
 
     @property
     @abstractmethod
     def content(self) -> Optional[Any]:
         """
-        Any associated information that was included during the processing of the associated request.
+        What the destination answered, if anything: data for the request's sender.
 
-        :rtype: Optional[Any]
+        :return: The content.
+        """
+
+    @versionadded(version="0.7.0", reason="Replaces auth.")
+    @property
+    @abstractmethod
+    def issued_tokens(self) -> List[str]:
+        """
+        The authentication tokens the destination issued, by their content, e.g., on a login. A response doesn't send
+        back the tokens its request presented.
+
+        :return: The tokens.
         """
 
 
+@versionchanged(version="0.7.0", reason="No network fields and no metadata: a timeout doesn't travel.")
 class Timeout(Message, ABC):
     """
-    Timeout is a message specialization that is delivered when a timeout requested through the
-    :class:`cyst.api.environment.clock.Clock` interface.
+    A message delivered when a timeout requested through the :class:`cyst.api.environment.clock.Clock` interface
+    expires.
     """
     @property
     @abstractmethod
@@ -412,9 +411,9 @@ class Timeout(Message, ABC):
     @abstractmethod
     def parameter(self) -> Any:
         """
-        Any parameter that was included during the invocation of the timeout function.
+        The parameter given when the timeout was requested.
 
-        :rtype: Any
+        :return: The parameter.
         """
 
 
@@ -511,10 +510,10 @@ class ComponentState(Flags):
     CANCELLED = ()
 
 
+@versionchanged(version="0.7.0", reason="No network fields and no metadata: a signal doesn't travel.")
 class Signal(Message, ABC):
     """
-    Signal is a message specialization that is used for communicating state changes between the environment and
-    simulation components.
+    A message about a state change of a component of the simulation, sent by the environment to the components.
     """
     @property
     @abstractmethod

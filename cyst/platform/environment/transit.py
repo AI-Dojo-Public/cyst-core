@@ -6,6 +6,7 @@ from typing import Dict, List, Optional, Tuple
 from netaddr import IPAddress
 
 from cyst.api.environment.message import MessageType
+from cyst.api.environment.platform_interface import Sender
 from cyst.api.network.session import Session, SessionKind
 
 from cyst.platform.network.elements import Endpoint, Hop
@@ -25,21 +26,6 @@ class Addressing:
 
     def swapped(self) -> Addressing:
         return Addressing(self.dst_ip, self.dst_service, self.src_ip, self.src_service)
-
-
-@dataclass(frozen=True)
-class Requester:
-    """
-    The service that sent a request. A request's transit holds its sender; a response's transit holds the sender of
-    the request it answers, i.e., the service the response goes back to.
-    """
-    node_id: str
-    service_id: str
-
-    @staticmethod
-    def parse(caller_id: str) -> Requester:
-        node_id, service_id = caller_id.split(".")
-        return Requester(node_id, service_id)
 
 
 @dataclass
@@ -108,7 +94,7 @@ class Transit:
     """
 
     def __init__(self, type: MessageType, addressing: Addressing, origin: Endpoint,
-                 requester: Optional[Requester]) -> None:
+                 requester: Optional[Sender]) -> None:
         self._type = type
         self._layers: List[Layer] = [Layer(addressing)]
         self._requester = requester
@@ -161,7 +147,7 @@ class Transit:
         self.addressing.src_ip = value
 
     @property
-    def requester(self) -> Optional[Requester]:
+    def requester(self) -> Optional[Sender]:
         return self._requester
 
     # ------------------------------------------------------------------------------------------------------------------
@@ -270,7 +256,7 @@ class Transit:
     # ==================================================================================================================
     @staticmethod
     def for_request(addressing: Addressing, origin: Endpoint, session: Optional[Session],
-                    requester: Requester) -> Transit:
+                    requester: Sender) -> Transit:
         """A request starts at its sender's node, with the addressing its sender gave."""
         transit = Transit(MessageType.REQUEST, replace(addressing), origin, requester)
         transit._session = session

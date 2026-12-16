@@ -7,6 +7,7 @@ from cyst.api.environment.data_model import ActionModel
 from cyst.api.environment.stats import Statistics
 from cyst.api.environment.stores import DataStore, DataStoreDescription, TrackedEntry
 from cyst.api.environment.message import Status, Message, Request, Response, Signal
+from cyst.api.environment.platform_interface import PlatformMessage
 
 
 class Base(DeclarativeBase):
@@ -203,16 +204,18 @@ class DataStoreSQLite(DataStore):
                     response = ""
 
 
+                # What the platform reports about the message, e.g., its hop, is its own data in the envelope
+                envelope = PlatformMessage.cast_from(m).envelope
                 db_message = DBMessage(
                     message_id=m.id,
                     type=str(m.type),
                     run_id=self._run_id,
                     action_id=action_id,
-                    caller_id=m.platform_specific["caller_id"],
+                    caller_id=envelope.sender.service_id if envelope.sender else "",
                     src_ip=str(m.src_ip),
                     dst_ip=str(m.dst_ip),
                     dst_service=m.dst_service,
-                    ttl=m.ttl,
+                    ttl=envelope.platform_data.get("ttl", 0),
                     status_origin=status_origin,
                     status_value=status_value,
                     status_detail=status_detail,
@@ -223,8 +226,8 @@ class DataStoreSQLite(DataStore):
                 session.add(db_message)
                 session.flush()
 
-                for k, v in m.platform_specific.items():
-                    if k == "caller_id":
+                for k, v in envelope.platform_data.items():
+                    if k == "ttl":
                         continue
 
                     session.add(DBMessagePlatformSpecific(

@@ -627,13 +627,13 @@ class MessageLifecycleTest(EnvironmentTestCase):
         self.assertEqual(response.status.value, StatusValue.FAILURE)
         self.assert_truth_carried(response)
 
-    def test_0004_signal_carries_metadata(self):
+    def test_0004_a_signal_carries_no_metadata(self):
+        # Metadata are observables, and a signal has nothing observable
         signal = self._env.messaging.create_signal("test", ComponentState.RUNNING, "test")
 
-        self.assertIsNotNone(signal.metadata)
-        self.assertEqual(set(signal.metadata.extensions()), ENABLED_EXTENSIONS)
+        self.assertFalse(hasattr(signal, "metadata"))
 
-    def test_0005_timeout_carries_metadata(self):
+    def test_0005_a_timeout_carries_no_metadata(self):
         received: List[Message] = []
 
         def on_timeout(message: Message) -> None:
@@ -646,8 +646,7 @@ class MessageLifecycleTest(EnvironmentTestCase):
         self._env.control.run()
 
         self.assertEqual(len(received), 1)
-        self.assertIsNotNone(received[0].metadata)
-        self.assertEqual(set(received[0].metadata.extensions()), ENABLED_EXTENSIONS)
+        self.assertFalse(hasattr(received[0], "metadata"))
 
     def test_0006_reusing_a_label_object_does_not_relabel_earlier_requests(self):
         # The easy slip in a scenario script: one label object, updated between actions.

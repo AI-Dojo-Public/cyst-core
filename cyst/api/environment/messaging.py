@@ -34,10 +34,10 @@ class EnvironmentMessaging(ABC):
 
     @abstractmethod
     @versionchanged(version="0.6.0", reason="Added original request parameter to enable request copying")
-    @versionchanged(version="0.7.0", reason="Authentication tokens replace auth.")
+    @versionchanged(version="0.7.0", reason="The presented authentication tokens replace auth.")
     def create_request(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Optional[Action] = None,
                        session: Optional[Session] = None,
-                       tokens: Optional[List[str]] = None,
+                       presented_tokens: Optional[List[str]] = None,
                        original_request: Optional[Request] = None) -> Request:
         """
         Creates a message of type REQUEST. This function is a domain of active services.
@@ -57,9 +57,9 @@ class EnvironmentMessaging(ABC):
         :param session: An optional session to use for a routing of this message.
         :type session: Session
 
-        :param tokens: The authentication tokens the request presents, by their content, e.g., a session cookie a
-            login issued, or one found on a compromised node.
-        :type tokens: Optional[List[str]]
+        :param presented_tokens: The authentication tokens the request presents, by their content, e.g., a session
+            cookie a login issued, or one found on a compromised node.
+        :type presented_tokens: Optional[List[str]]
 
         :param original_request: If provided, values from the original request are used to fill blanks in the new
             request. This is seldom needed in agent's code and is more useful when creating behavioral models.
@@ -70,9 +70,9 @@ class EnvironmentMessaging(ABC):
 
     @abstractmethod
     @versionchanged(version="0.6.0", reason="Added original response parameter to enable response copying")
-    @versionchanged(version="0.7.0", reason="Authentication tokens replace auth.")
+    @versionchanged(version="0.7.0", reason="The issued authentication tokens replace auth.")
     def create_response(self, request: Request, status: Status, content: Optional[Any] = None,
-                        session: Optional[Session] = None, tokens: Optional[List[str]] = None,
+                        session: Optional[Session] = None, issued_tokens: Optional[List[str]] = None,
                         original_response: Optional[Response] = None) -> Response:
         """
         Creates a message of type RESPONSE. This response is always created from a request.
@@ -93,10 +93,10 @@ class EnvironmentMessaging(ABC):
             the response. Otherwise, the message would not be correctly routed.
         :type session: Session
 
-        :param tokens: The authentication tokens the destination issues, e.g., on a login (see
+        :param issued_tokens: The authentication tokens the destination issues, e.g., on a login (see
             :func:`cyst.api.environment.configuration.ContextConfiguration.get_token`). Not the tokens the request
             presented, which aren't sent back.
-        :type tokens: Optional[List[str]]
+        :type issued_tokens: Optional[List[str]]
 
         :param original_response: If provided, values from the original response are used to fill blanks in the new
             request. This is seldom needed in agent's code and is more useful when creating behavioral models.

@@ -121,7 +121,7 @@ class CAMModel(BehavioralModel):
     async def process_composite_noop_action_2(self, message: Request) -> Tuple[Duration, Response]:
         action = self._action_store.get("cam:composite:noop_action")
         request = self._messaging.create_request(message.dst_ip, message.dst_service, action, message.session,
-                                                 message.tokens, message)
+                                                 message.presented_tokens, message)
         await self._cam.call_action(request, secs(0))
         response = self._messaging.create_response(message, status=Status(StatusOrigin.SYSTEM, StatusValue.SUCCESS),
                                                    content="Noop action 2 finished", session=message.session)
@@ -137,7 +137,7 @@ class CAMModel(BehavioralModel):
     async def process_composite_simple_action(self, message: Request) -> Tuple[Duration, Response]:
         action = self._action_store.get("cyst:test:echo_success")
         request = self._messaging.create_request(message.dst_ip, message.dst_service, action, message.session,
-                                                 message.tokens, message)
+                                                 message.presented_tokens, message)
         await self._cam.call_action(request, secs(0))
 
         response = self._messaging.create_response(message, status=Status(StatusOrigin.SYSTEM, StatusValue.SUCCESS),

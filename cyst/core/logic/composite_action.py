@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from cyst.api.environment.message import Request, Message, Timeout
 from cyst.api.environment.configuration import GeneralConfiguration
+from cyst.api.environment.platform_interface import PlatformMessage
 from cyst.api.host.service import Service
 from cyst.api.logic.behavioral_model import BehavioralModel
 from cyst.api.logic.composite_action import CompositeActionManager
@@ -102,7 +103,8 @@ class CompositeActionManagerImpl(CompositeActionManager):
             # A top-level one: its response goes to the service that sent the request, as any response does, after the
             # flow's delay. It is delivered as one, i.e., pausing on it, recording the action and holding it until the
             # service's run() returns.
-            service = self._general.get_object_by_id(request.platform_specific["caller_id"], Service)
+            service = self._general.get_object_by_id(PlatformMessage.cast_from(request).envelope.sender.service_id,
+                                                     Service)
             self._execute_task(response, service, None, delay)
 
         self._log.debug(f"[ end ] Composite action: processing request from composite queue. Got this response: {response}")

@@ -56,7 +56,7 @@ class ContextConfigurationImpl(ContextConfiguration):
         """The contexts of the tokens a request carries that are valid at its destination: issued by a provider that
         is the last factor of a scheme of the destination service issuing tokens."""
         transit = request.transit
-        if transit is None or not request.tokens:
+        if transit is None or not request.presented_tokens:
             return []
         node = self._platform._general_configuration.get_object_by_id(transit.current.id, Node)
         service = node.services.get(request.dst_service)
@@ -65,7 +65,7 @@ class ContextConfigurationImpl(ContextConfiguration):
         authorities = [AccessSchemeImpl.cast_from(s).factors[-1][0] for s in service.passive_service.access_schemes
                        if s.factors and AccessSchemeImpl.cast_from(s).issues == ContextKind.TOKEN]
         # A pending token is valid only at the service its login started at
-        return [c for token in request.tokens for c in self._tokens.get(token, [])
+        return [c for token in request.presented_tokens for c in self._tokens.get(token, [])
                 if (c.state == ContextState.ACTIVE and any(c.issuer is a for a in authorities)) or
                 (c.state == ContextState.PENDING and c.service is service)]
 
@@ -82,7 +82,7 @@ class ContextConfigurationImpl(ContextConfiguration):
         if requester is not None and requester.node_id == here:
             # The requester names the sending service on its node
             node = self._platform._general_configuration.get_object_by_id(here, Node)
-            sender = node.services.get(requester.service_id)
+            sender = node.services.get(requester.service_name)
             return self._own_context(ServiceImpl.cast_from(sender)) if sender else None
         return None
 

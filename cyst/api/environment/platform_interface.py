@@ -1,8 +1,9 @@
 from abc import ABC, abstractmethod
-from deprecated.sphinx import versionchanged
-from typing import Any, Mapping, Optional, Type, Union
+from dataclasses import dataclass, field
+from deprecated.sphinx import versionadded, versionchanged
+from typing import Any, Dict, Mapping, Optional, Type, Union
 
-from cyst.api.environment.message import Request, Response, Message, MessageType
+from cyst.api.environment.message import Request, Response, Message, MessageType, NetworkMessage
 from cyst.api.host.service import Service
 from cyst.api.logic.metadata import Metadata, T
 from cyst.api.network.node import Node
@@ -90,6 +91,70 @@ class PlatformMetadata(Metadata):
             raise ValueError("Malformed underlying object passed with the Metadata interface")
 
 
+@versionadded(version="0.7.0")
+@dataclass(frozen=True)
+class Sender:
+    """
+    The service that sent a request: its ID, and where it is, i.e., its node's ID and its name on the node.
+
+    :param service_id: The ID of the service, as actors are known to the environment, e.g., in the action limits.
+    :type service_id: str
+
+    :param node_id: The ID of the service's node.
+    :type node_id: str
+
+    :param service_name: The name of the service on its node.
+    :type service_name: str
+    """
+    service_id: str
+    node_id: str
+    service_name: str
+
+
+@versionadded(version="0.7.0")
+@dataclass
+class Envelope:
+    """
+    What the environment knows about a network message beyond its own layers, for the core and the platform only.
+    It travels with the message; a response gets a copy of its request's envelope.
+
+    :param sender: The service that sent the request, or for a response, the service it goes back to. The core sets
+        it when a service sends a request; a platform uses it to find its own counterpart of the service, e.g., an
+        emulated agent. None for messages no service sent, e.g., replies from the path.
+    :type sender: Optional[Sender]
+
+    :param platform_data: The platform's own data about the message, e.g., an emulation platform's handle of the
+        emulated action, or what the simulation platform reports to the data store about each hop. The platform finds
+        what it put here on the request's response.
+    :type platform_data: Dict[str, Any]
+    """
+    sender: Optional[Sender] = None
+    platform_data: Dict[str, Any] = field(default_factory=dict)
+
+
+@versionadded(version="0.7.0")
+class PlatformMessage(NetworkMessage, ABC):
+    """
+    A network message as the core and the platform see it: with its envelope. Services and traffic processors don't.
+    """
+
+    @property
+    @abstractmethod
+    def envelope(self) -> Envelope:
+        """
+        The message's envelope.
+
+        :return: The envelope.
+        """
+
+    @staticmethod
+    def cast_from(o: Message) -> 'PlatformMessage':
+        if isinstance(o, PlatformMessage):
+            return o
+        else:
+            raise ValueError("Malformed underlying object passed with the Message interface")
+
+
 class PlatformInterface(ABC):
     """
     An interface that enables platforms to communicate with the core to elicit effects.
@@ -141,8 +206,8 @@ class PlatformInterface(ABC):
     def create_metadata(self, parent: Optional[Message] = None,
                         message_type: Optional[MessageType] = None) -> PlatformMetadata:
         """
-        Creates the metadata for a new message. Every message must carry metadata created by this function, because
-        the core decides which extensions a message carries.
+        Creates the metadata for a new network message. Every request and response must carry metadata created by this
+        function, because the core decides which extensions a message carries. Timeouts and signals carry none.
 
         :param parent: The message the new one is a child of: the request for a response, the original request for
             a request created in reaction to it. The new metadata then inherit from the parent's, according to each

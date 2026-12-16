@@ -25,7 +25,7 @@ from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.metadata_provider import MetadataProviderDescription
 from cyst.api.logic.metadata import MetadataExtensionDescription
 from cyst.api.environment.platform import Platform
-from cyst.api.environment.platform_interface import PlatformInterface, PlatformMetadata
+from cyst.api.environment.platform_interface import PlatformInterface, PlatformMessage, PlatformMetadata
 from cyst.api.environment.platform_specification import PlatformSpecification, PlatformType
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.environment.stores import DataStore
@@ -613,10 +613,10 @@ class _Environment(Environment, PlatformInterface):
             if composite:
                 self._cam.incoming_message(message)
             elif target:
-                caller_id = ""
-                if message.type == MessageType.RESPONSE:
-                    caller_id = message.platform_specific["caller_id"] if "caller_id" in message.platform_specific else ""
-                    message.platform_specific.clear()
+                # The service a response goes back to, for pausing on it
+                sender = PlatformMessage.cast_from(message).envelope.sender \
+                    if message.type == MessageType.RESPONSE else None
+                caller_id = sender.service_id if sender else ""
                 self._spawn(target.process_message(message),
                             functools.partial(self._finalize_process_message, message, caller_id))
             else:

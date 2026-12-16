@@ -7,7 +7,7 @@ from cyst.core.environment.action_records import action_from_request
 from cyst.api.environment.message import Request, Response, Status, Message, MessageType, StatusValue, StatusOrigin, \
     StatusDetail, ComponentState, Signal
 from cyst.api.environment.messaging import EnvironmentMessaging
-from cyst.api.environment.platform_interface import PlatformMetadata
+from cyst.api.environment.platform_interface import PlatformMessage, PlatformMetadata, Sender
 from cyst.api.logic.action import Action, ActionType
 from cyst.api.host.service import Service
 from cyst.api.network.node import Node
@@ -31,20 +31,20 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
 
     def create_request(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Optional[Action] = None,
                        session: Optional[Session] = None,
-                       tokens: Optional[List[str]] = None,
+                       presented_tokens: Optional[List[str]] = None,
                        original_request: Optional[Request] = None) -> Request:
-        request = self._env.platform.messaging.create_request(dst_ip, dst_service, action, session, tokens,
+        request = self._env.platform.messaging.create_request(dst_ip, dst_service, action, session, presented_tokens,
                                                               original_request)
         if original_request:
             # Sent as from the original request's sender; a service sending it sends it as itself (ServiceMessaging)
-            request.platform_specific["caller_id"] = original_request.platform_specific["caller_id"]
+            PlatformMessage.cast_from(request).envelope.sender = sender_of(original_request)
         return request
 
     def create_response(self, request: Request, status: Status, content: Optional[Any] = None,
                         session: Optional[Session] = None,
-                        tokens: Optional[List[str]] = None,
+                        issued_tokens: Optional[List[str]] = None,
                         original_response: Optional[Response] = None):
-        return self._env.platform.messaging.create_response(request, status, content, session, tokens,
+        return self._env.platform.messaging.create_response(request, status, content, session, issued_tokens,
                                                             original_response)
 
     def create_signal(self, signal_origin: str, state: ComponentState, effect_origin: str,
@@ -72,26 +72,26 @@ class ServiceMessaging(EnvironmentMessaging):
     requests carry their sender from the request they were created from.
     """
 
-    def __init__(self, messaging: EnvironmentMessagingImpl, service_id: str):
+    def __init__(self, messaging: EnvironmentMessagingImpl, sender: Sender):
         self._messaging = messaging
-        self._service_id = service_id
+        self._sender = sender
 
     def send_message(self, message: Message, delay: Duration = secs(0)) -> None:
         if isinstance(message, Request):
-            message.platform_specific["caller_id"] = self._service_id
+            PlatformMessage.cast_from(message).envelope.sender = self._sender
         self._messaging.send_message(message, delay)
 
     def create_request(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Optional[Action] = None,
                        session: Optional[Session] = None,
-                       tokens: Optional[List[str]] = None,
+                       presented_tokens: Optional[List[str]] = None,
                        original_request: Optional[Request] = None) -> Request:
-        return self._messaging.create_request(dst_ip, dst_service, action, session, tokens, original_request)
+        return self._messaging.create_request(dst_ip, dst_service, action, session, presented_tokens, original_request)
 
     def create_response(self, request: Request, status: Status, content: Optional[Any] = None,
                         session: Optional[Session] = None,
-                        tokens: Optional[List[str]] = None,
+                        issued_tokens: Optional[List[str]] = None,
                         original_response: Optional[Response] = None):
-        return self._messaging.create_response(request, status, content, session, tokens, original_response)
+        return self._messaging.create_response(request, status, content, session, issued_tokens, original_response)
 
     def create_signal(self, signal_origin: str, state: ComponentState, effect_origin: str,
                       effect_message: Optional[int] = None, effect_description: str = "",
@@ -105,15 +105,20 @@ class ServiceMessaging(EnvironmentMessaging):
 
     def close_session(self, session: Session) -> None:
         # The service must be at either end of the session: on its node, as the session's service
-        node_id, service_name = self._service_id.split(".")
-        node = self._messaging._env._general_configuration.get_object_by_id(node_id, Node)
-        if not any(ip in node.ips and service == service_name for ip, service in (session.start, session.end)):
-            raise RuntimeError(f"Only a service at either end of a session can close it, which {self._service_id} "
-                               f"isn't.")
+        node = self._messaging._env._general_configuration.get_object_by_id(self._sender.node_id, Node)
+        if not any(ip in node.ips and service == self._sender.service_name
+                   for ip, service in (session.start, session.end)):
+            raise RuntimeError(f"Only a service at either end of a session can close it, which "
+                               f"{self._sender.service_id} isn't.")
         self._messaging.close_session(session)
 
 
 # ----------------------------------------------------------------------------------------------------------------------
+def sender_of(message: Message) -> Optional[Sender]:
+    """The service that sent a request, or that a response goes back to; None for messages no service sent."""
+    return PlatformMessage.cast_from(message).envelope.sender
+
+
 def extract_metadata_action(action: Action, action_list: List[Action]):
     if not action.components:
         action_list.append(action)
@@ -130,11 +135,12 @@ def _admit_action(self: _Environment, request: Message) -> bool:
     :return: Whether the request may be sent.
     """
     rc = self._runtime_configuration
-    actor = request.platform_specific["caller_id"]
+    sender = sender_of(request)
+    actor = sender.service_id
 
     # An actor that exceeded its own limit, while the run goes on, gets its requests refused
     if actor in self._actors_out:
-        _refuse_for_actor(self, request, actor)
+        _refuse_for_actor(self, request, sender)
         return False
 
     count = self._action_counts.get(actor, 0)
@@ -145,8 +151,8 @@ def _admit_action(self: _Environment, request: Message) -> bool:
                                    limit="max_action_count_per_actor"))
         else:
             # Only if the limit was lowered after the actor reached it; otherwise, the actor is out already.
-            _actor_out(self, actor, "max_action_count_per_actor")
-            _refuse_for_actor(self, request, actor)
+            _actor_out(self, sender, "max_action_count_per_actor")
+            _refuse_for_actor(self, request, sender)
         return False
 
     if 0 < rc.max_action_count <= self._action_total:
@@ -160,40 +166,39 @@ def _admit_action(self: _Environment, request: Message) -> bool:
 
     # An actor that reached its limit, while the run goes on, is told so at once
     if count == rc.max_action_count_per_actor and not rc.per_actor_limit_exceeded_ends_run:
-        _actor_out(self, actor, "max_action_count_per_actor")
+        _actor_out(self, sender, "max_action_count_per_actor")
     return True
 
 
-def _actor_service(self: _Environment, actor: str) -> Tuple[Optional[Service], Optional[Node]]:
-    node_id, service_name = actor.split(".", 1)
-    node = self._general_configuration.get_object_by_id(node_id, Node)
-    return node.services.get(service_name), node
+def _actor_service(self: _Environment, sender: Sender) -> Tuple[Optional[Service], Optional[Node]]:
+    node = self._general_configuration.get_object_by_id(sender.node_id, Node)
+    return node.services.get(sender.service_name), node
 
 
-def _actor_out(self: _Environment, actor: str, limit: str) -> None:
+def _actor_out(self: _Environment, sender: Sender, limit: str) -> None:
     """The actor exceeded its own limit, while the run goes on: it gets a signal, and its later requests are refused."""
-    if actor in self._actors_out:
+    if sender.service_id in self._actors_out:
         return
-    self._actors_out.add(actor)
+    self._actors_out.add(sender.service_id)
     signal = self.messaging.create_signal(signal_origin="__environment", state=ComponentState.LIMIT_EXCEEDED,
-                                          effect_origin=actor,
+                                          effect_origin=sender.service_id,
                                           effect_description=f"The actor reached its limit {limit}.",
                                           effect_parameters={"limit": limit})
     self._data_store.add_signal(signal)
-    service, node = _actor_service(self, actor)
+    service, node = _actor_service(self, sender)
     if service:
         self.execute_task(signal, service, node)
 
 
-def _refuse_for_actor(self: _Environment, request: Message, actor: str) -> None:
+def _refuse_for_actor(self: _Environment, request: Message, sender: Sender) -> None:
     """A request of an actor that exceeded its own limit fails, without being sent."""
+    # The response carries the request's envelope, and so goes back to its sender
     response = self.messaging.create_response(request.cast_to(Request),
                                               Status(StatusOrigin.SYSTEM, StatusValue.FAILURE,
                                                      StatusDetail.ACTION_LIMIT_EXCEEDED),
                                               "The actor exceeded its limit on actions.", session=request.session)
-    response.platform_specific["caller_id"] = actor
     self._active_actions[request.id] = action_from_request(request)
-    service, node = _actor_service(self, actor)
+    service, node = _actor_service(self, sender)
     if service:
         self.execute_task(response, service, node)
 
@@ -254,13 +259,11 @@ def _send_message(self: _Environment, message: Message, delay: Duration = secs(0
                 if not _admit_action(self, message):
                     return
                 self._cam.execute_request(message, delay)
-                caller_id = message.platform_specific["caller_id"]
 
                 action_record = action_from_request(message)
                 # Composite messages do not have an assigned IP, because they are (in theory) executed locally. So, we
                 # select one "random" IP from nodes IP list and use it as a source IP.
-                node_id, _ = caller_id.split(".")
-                node: Node = self._general_configuration.get_object_by_id(node_id, Node)
+                node: Node = self._general_configuration.get_object_by_id(sender_of(message).node_id, Node)
                 if node.ips:
                     action_record.src_ip = str(node.ips[0])
                 self._active_actions[message.id] = action_record
@@ -298,8 +301,8 @@ def _send_message(self: _Environment, message: Message, delay: Duration = secs(0
                 return
 
     # Pause on request is called regardless of action type
-    if message.type is MessageType.REQUEST and message.platform_specific["caller_id"] in self._pause_on_request:
-        self._record_stop(Stop(StopKind.PAUSE, f"Paused on a request from {message.platform_specific['caller_id']}."))
+    if message.type is MessageType.REQUEST and sender_of(message).service_id in self._pause_on_request:
+        self._record_stop(Stop(StopKind.PAUSE, f"Paused on a request from {sender_of(message).service_id}."))
 
     # Something was sent: the run loop may have work.
     self._tasks.activity()

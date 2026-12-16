@@ -40,7 +40,7 @@ def fail_at_sender(platform: CYSTPlatform, message: MessageImpl, status: Status,
         return
 
     node = platform._network.get_node_by_id(requester.node_id)
-    service = node.services.get(requester.service_id) if node else None
+    service = node.services.get(requester.service_name) if node else None
     if not service:
         return
 

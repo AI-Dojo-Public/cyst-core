@@ -262,9 +262,9 @@ class CYSTModel(BehavioralModel):
             return msecs(20), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
                                                                               StatusDetail.AUTHENTICATION_NEXT),
                                                               contexts.get_challenge(context), session=message.session,
-                                                              tokens=tokens)
+                                                              issued_tokens=tokens)
         return msecs(20), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
-                                                          "Authorized", session=message.session, tokens=tokens)
+                                                          "Authorized", session=message.session, issued_tokens=tokens)
 
     def process_identity_assume(self, message: Request, node: Node) -> Tuple[Duration, Response]:
         # Under the context at the end of the session the request came through, e.g., a shell: the assumed identity

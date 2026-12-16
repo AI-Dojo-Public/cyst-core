@@ -125,7 +125,7 @@ class ActionParameterType(Enum):
         :DURATION: The parameter represents a time duration in the platform's time, as a Duration.
         :PROOF: The parameter is a list of proofs of an identity, e.g., a password and a one-time code, as strings.
             Not an authentication token, which a request carries (see
-            :attr:`cyst.api.environment.message.Message.tokens`).
+            :attr:`cyst.api.environment.message.Request.presented_tokens`).
         :DATA: Added as a temporary solution for actions and communication that carries actual data not encoded into
             the message structure. Given the complicated definition of parameters and factual uselessness of fitting
             data into a domain that can be sampled, this will likely be replaced by a more top-level solution.

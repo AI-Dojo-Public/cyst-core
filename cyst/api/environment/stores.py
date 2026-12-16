@@ -316,8 +316,8 @@ class DataStore(Plugin, ABC):
         Store information about a message. While in general, the message information is available only at the point of
         dispatching the message, platforms that have more control over the message passing process (e.g., simulation
         platform of CYST) may report the same message multiple times during the message passing. Additional information
-        shall then be passed through the .platform_specific attributed, which gets erased before entering user-facing
-        side of the code.
+        is then in the platform's data of the message's envelope (see
+        :class:`cyst.api.environment.platform_interface.Envelope`), which services and traffic processors don't see.
 
         :param message: The message(s) to store
 
