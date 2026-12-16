@@ -53,7 +53,7 @@ class ActionTests(unittest.TestCase):
         # from, nor later copies.
         env = Environment.create()
         env.control.init()
-        action = env.resources.action_store.get("meta:authenticate")
+        action = env.resources.action_store.get("cyst:identity:authenticate")
 
         first = action.copy()
         first.parameters["identity"].value = "alice"

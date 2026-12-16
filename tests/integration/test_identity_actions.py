@@ -3,7 +3,7 @@ Logins over the network: an actor sends the name of an identity and a proof for 
 scheme of a service, and gets a token or a session back, or the reason it didn't.
 
 - without an identity or proofs, nothing is authenticated,
-- a wrong proof is refused; a right one gives what the scheme issues: a token, through meta:authenticate, or a
+- a wrong proof is refused; a right one gives what the scheme issues: a token, through cyst:identity:authenticate, or a
   session with the identity's context at its end, through cyst:network:create_session,
 - a multi-factor scheme takes all its proofs at once, or one after another: with fewer, the login is pending, answered
   with a challenge for the next factor and continued with a pending token,
@@ -153,17 +153,14 @@ connections = [
 ]
 
 
-class TestMetaAuth(unittest.TestCase):
+class AuthenticationTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
         cls._env = Environment.create().configure(corp, dc, target, router1, attacker1, *connections)
         cls._env.control.init()
 
-        cls._actions = {}
-        for prefix in ("meta", "cyst"):
-            for action in cls._env.resources.action_store.get_prefixed(prefix):
-                cls._actions[action.id] = action
+        cls._actions = {action.id: action for action in cls._env.resources.action_store.get_prefixed("cyst")}
 
         attacker_service = cls._env.configuration.general.get_object_by_id("attacker_node.scripted_attacker", Service)
         cls._attacker: ScriptedActorControl = cls._env.configuration.service.get_service_interface(
@@ -177,7 +174,7 @@ class TestMetaAuth(unittest.TestCase):
         cls._env.control.commit()
 
     def authenticate(self, service: str, identity=None, proofs=None, tokens=None):
-        action = self._actions["meta:authenticate"].copy()
+        action = self._actions["cyst:identity:authenticate"].copy()
         if identity is not None:
             action.parameters["identity"].value = identity
         if proofs is not None:

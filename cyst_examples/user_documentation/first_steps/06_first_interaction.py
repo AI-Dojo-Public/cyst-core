@@ -158,7 +158,7 @@ e.control.run()
 
 # With the access, get information about the target
 session = attacker_control.get_last_response().session
-action = e.resources.action_store.get("meta:inspect:node")
+action = e.resources.action_store.get("cyst:host:inspect")
 attacker_control.execute_action("192.168.0.2", "", action, session=session)
 e.control.run()
 

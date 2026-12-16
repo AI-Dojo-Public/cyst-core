@@ -1,5 +1,7 @@
 from typing import Any, Tuple, Callable, Union, List, Optional
 
+from netaddr import IPAddress
+
 from cyst.api.environment.configuration import EnvironmentConfiguration
 from cyst.api.environment.infrastructure import EnvironmentInfrastructure
 from cyst.api.environment.message import Request, Response, Status, StatusOrigin, StatusValue, StatusDetail
@@ -10,7 +12,7 @@ from cyst.api.logic.action import ActionDescription, ActionParameterType, Action
 from cyst.api.logic.behavioral_model import BehavioralModel, BehavioralModelDescription
 from cyst.api.logic.composite_action import CompositeActionManager
 from cyst.api.host.service import Service
-from cyst.api.logic.context import Context, ContextState
+from cyst.api.logic.context import Context, ContextKind, ContextState
 from cyst.api.network.node import Node
 from cyst.api.utils.duration import Duration, msecs
 
@@ -58,6 +60,38 @@ class CYSTModel(BehavioralModel):
                                                                              any_value),
                                                              ActionParameter(ActionParameterType.PROOF, "proofs",
                                                                              any_value)]))
+
+        self._action_store.add(ActionDescription(id="cyst:identity:authenticate",
+                                                 type=ActionType.DIRECT,
+                                                 platform=[PlatformSpecification(PlatformType.SIMULATED_TIME, "CYST"), PlatformSpecification(PlatformType.REAL_TIME, "CYST")],
+                                                 description="Authentication against a service, with the name of an "
+                                                             "identity and a proof for each factor of its access "
+                                                             "scheme, e.g., a password. A scheme issuing tokens "
+                                                             "answers with a token, e.g., a session cookie.",
+                                                 parameters=[ActionParameter(ActionParameterType.IDENTITY, "identity",
+                                                                             any_value),
+                                                             ActionParameter(ActionParameterType.PROOF, "proofs",
+                                                                             any_value)]))
+
+        self._action_store.add(ActionDescription(id="cyst:identity:assume",
+                                                 type=ActionType.DIRECT,
+                                                 platform=[PlatformSpecification(PlatformType.SIMULATED_TIME, "CYST"), PlatformSpecification(PlatformType.REAL_TIME, "CYST")],
+                                                 description="Assume another identity through a session ending on "
+                                                             "the node, as su or sudo do, if a grant of the node's "
+                                                             "scope allows it: with the other identity's proof, the "
+                                                             "own one, or none, as the grant says. Exiting it returns "
+                                                             "to the identity before.",
+                                                 parameters=[ActionParameter(ActionParameterType.IDENTITY, "identity",
+                                                                             any_value),
+                                                             ActionParameter(ActionParameterType.PROOF, "proofs",
+                                                                             any_value)]))
+
+        self._action_store.add(ActionDescription(id="cyst:host:inspect",
+                                                 type=ActionType.DIRECT,
+                                                 platform=[PlatformSpecification(PlatformType.SIMULATED_TIME, "CYST"), PlatformSpecification(PlatformType.REAL_TIME, "CYST")],
+                                                 description="Inspect the node: its interfaces and services. Locally, "
+                                                             "or through a session ending on the node.",
+                                                 parameters=[]))
 
         self._action_store.add(ActionDescription(id="cyst:host:get_services",
                                                  type=ActionType.DIRECT,
@@ -165,7 +199,7 @@ class CYSTModel(BehavioralModel):
 
         # A login: the session gives what the authenticated identity has, or there is no session at all. With fewer
         # proofs than the scheme's factors, the session carries the pending login, answered with a challenge, which
-        # meta:authenticate through the session continues.
+        # cyst:identity:authenticate through the session continues.
         if isinstance(proofs, str):
             proofs = [proofs]
         new_session = session is not None and session is not message.session
@@ -190,8 +224,90 @@ class CYSTModel(BehavioralModel):
         parameter = message.action.parameters.get(name, None)
         return parameter.value if parameter is not None else None
 
+    def _proofs(self, message: Request) -> List[str]:
+        proofs = self._parameter(message, "proofs") or []
+        return [proofs] if isinstance(proofs, str) else list(proofs)
+
+    # ------------------------------------------------------------------------------------------------------------------
+    # CYST:IDENTITY
+    def process_identity_authenticate(self, message: Request, node: Node) -> Tuple[Duration, Response]:
+        # An actor gives the name of an identity and proofs, one for each factor of an access scheme of the service,
+        # e.g., a password read from a configuration file. With fewer proofs than a scheme's factors, the login is
+        # pending and answered with a challenge for the next factor; the actor continues it with the next proofs,
+        # carrying the pending token, or through the session the pending login is bound at.
+        identity = self._parameter(message, "identity")
+        proofs = self._proofs(message)
+
+        contexts = self._configuration.context
+        pending = next((c for c in contexts.get_contexts(message) if c.state == ContextState.PENDING), None)
+        if pending is not None:
+            context = contexts.advance(pending, proofs)
+        else:
+            if not identity:
+                return self._login_failed(message, StatusDetail.AUTHENTICATION_NOT_PROVIDED,
+                                          "No identity or proofs provided")
+            service = node.services.get(message.dst_service)
+            if service is None:
+                return self._login_failed(message, StatusDetail.AUTHENTICATION_NOT_PROVIDED,
+                                          "Service does not exist on this node")
+            # A login whose scheme issues tokens, e.g., a web login: the context is referenced by an issued token
+            context = contexts.establish(service, identity, proofs)
+
+        if context is None or context.state == ContextState.ENDED:
+            return self._login_failed(message, StatusDetail.AUTHENTICATION_NOT_APPLICABLE, "Authentication failed")
+
+        token = contexts.get_token(context)
+        tokens = [token] if token else []
+        if context.state == ContextState.PENDING:
+            return msecs(20), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
+                                                                              StatusDetail.AUTHENTICATION_NEXT),
+                                                              contexts.get_challenge(context), session=message.session,
+                                                              tokens=tokens)
+        return msecs(20), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
+                                                          "Authorized", session=message.session, tokens=tokens)
+
+    def process_identity_assume(self, message: Request, node: Node) -> Tuple[Duration, Response]:
+        # Under the context at the end of the session the request came through, e.g., a shell: the assumed identity
+        # replaces it there, and ending it returns to the one before, as exiting su does
+        identity = self._parameter(message, "identity")
+        if not identity:
+            return self._login_failed(message, StatusDetail.AUTHENTICATION_NOT_PROVIDED, "No identity provided")
+        context = self._configuration.context.get_contexts(message)[0]
+        through_session = message.session is not None and message.session.end[0] in node.ips
+        if not through_session or context.kind != ContextKind.CHANNEL or context.state != ContextState.ACTIVE:
+            return self._login_failed(message, StatusDetail.AUTHORIZATION_NOT_PROVIDED,
+                                      "Identities are assumed in a session ending on the node")
+        try:
+            assumed = self._configuration.context.assume(context, identity, self._proofs(message))
+        except ValueError:
+            # Not the context currently at the session's end
+            assumed = None
+        if assumed is None:
+            return self._login_failed(message, StatusDetail.AUTHENTICATION_NOT_APPLICABLE, "Authentication failed")
+        return msecs(20), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
+                                                          session=message.session)
+
+    def _login_failed(self, message: Request, detail: StatusDetail, text: str) -> Tuple[Duration, Response]:
+        return msecs(20), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
+                                                                          detail), text, session=message.session)
+
     # ------------------------------------------------------------------------------------------------------------------
     # CYST:HOST
+    def process_host_inspect(self, message: Request, node: Node) -> Tuple[Duration, Response]:
+        error = ""
+        if message.src_ip != IPAddress("127.0.0.1"):  # Local IP has a free pass
+            if not message.session:
+                error = "Session not provided"
+            elif message.session.end[0] not in [x.ip for x in node.interfaces]:
+                error = "Session does not end in required node"
+
+        if error:
+            return msecs(0), self._messaging.create_response(message, Status(StatusOrigin.NETWORK, StatusValue.FAILURE),
+                                                             error, session=message.session)
+
+        return msecs(40), self._messaging.create_response(message, Status(StatusOrigin.NODE, StatusValue.SUCCESS),
+                                                          node, session=message.session)
+
     def process_host_get_services(self, message: Request, node: Node) -> Tuple[Duration, Response]:
         services = []
         for service in node.services.values():
