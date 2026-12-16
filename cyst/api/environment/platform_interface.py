@@ -1,9 +1,13 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from deprecated.sphinx import versionadded, versionchanged
-from typing import Any, Dict, Mapping, Optional, Type, Union
+from typing import Any, Dict, List, Mapping, Optional, Type, Union
 
-from cyst.api.environment.message import Request, Response, Message, MessageType, NetworkMessage
+from netaddr import IPAddress
+
+from cyst.api.environment.message import Message, MessageType, Status, Timeout, Signal, ComponentState
+from cyst.api.logic.action import Action
+from cyst.api.network.session import Session, SessionKind
 from cyst.api.host.service import Service
 from cyst.api.logic.metadata import Metadata, T
 from cyst.api.network.node import Node
@@ -133,10 +137,148 @@ class Envelope:
 
 
 @versionadded(version="0.7.0")
-class PlatformMessage(NetworkMessage, ABC):
+class MessageRecord(ABC):
     """
-    A network message as the core and the platform see it: with its envelope. Services and traffic processors don't.
+    Everything about a request or a response, as the core and the platform keep it: its layers, where it truly came
+    from, and its envelope. A platform implements it with its own messages. It is no view: services, behavioral models
+    and the other parties get views of it (see :class:`cyst.api.environment.message.Request`), which the core makes
+    (see :func:`PlatformInterface.view_of`). The fields its type doesn't have are None.
     """
+
+    @property
+    @abstractmethod
+    def id(self) -> int:
+        """
+        The ID of the message; a request and its response share it.
+
+        :return: The ID.
+        """
+
+    @property
+    @abstractmethod
+    def type(self) -> MessageType:
+        """
+        REQUEST or RESPONSE.
+
+        :return: The type.
+        """
+
+    @property
+    @abstractmethod
+    def src_ip(self) -> Optional[IPAddress]:
+        """
+        The source the message claims, None until it is sent.
+
+        :return: The address.
+        """
+
+    @property
+    @abstractmethod
+    def src_service(self) -> str:
+        """
+        The service the message claims to come from.
+
+        :return: The name.
+        """
+
+    @property
+    @abstractmethod
+    def dst_ip(self) -> IPAddress:
+        """
+        The destination address.
+
+        :return: The address.
+        """
+
+    @property
+    @abstractmethod
+    def dst_service(self) -> str:
+        """
+        The destination service.
+
+        :return: The name.
+        """
+
+    @property
+    @abstractmethod
+    def origin_ip(self) -> Optional[IPAddress]:
+        """
+        The address the message truly left from, None until it is sent.
+
+        :return: The address.
+        """
+
+    @property
+    @abstractmethod
+    def origin_service(self) -> str:
+        """
+        The service the message truly came from, empty for messages no service sent.
+
+        :return: The name.
+        """
+
+    @property
+    @abstractmethod
+    def session(self) -> Optional[Session]:
+        """
+        The session the message travels in.
+
+        :return: The session.
+        """
+
+    @property
+    @abstractmethod
+    def metadata(self) -> Metadata:
+        """
+        The metadata.
+
+        :return: The metadata.
+        """
+
+    @property
+    @abstractmethod
+    def action(self) -> Action:
+        """
+        The action of the request, or of the request a response answers.
+
+        :return: The action.
+        """
+
+    @property
+    @abstractmethod
+    def presented_tokens(self) -> Optional[List[str]]:
+        """
+        The tokens a request presents; None for a response.
+
+        :return: The tokens.
+        """
+
+    @property
+    @abstractmethod
+    def status(self) -> Optional[Status]:
+        """
+        The status of a response; None for a request.
+
+        :return: The status.
+        """
+
+    @property
+    @abstractmethod
+    def content(self) -> Optional[Any]:
+        """
+        The content of a response; None for a request.
+
+        :return: The content.
+        """
+
+    @property
+    @abstractmethod
+    def issued_tokens(self) -> Optional[List[str]]:
+        """
+        The tokens a response issues; None for a request.
+
+        :return: The tokens.
+        """
 
     @property
     @abstractmethod
@@ -148,11 +290,80 @@ class PlatformMessage(NetworkMessage, ABC):
         """
 
     @staticmethod
-    def cast_from(o: Message) -> 'PlatformMessage':
-        if isinstance(o, PlatformMessage):
+    def cast_from(o: Any) -> 'MessageRecord':
+        if isinstance(o, MessageRecord):
             return o
         else:
-            raise ValueError("Malformed underlying object passed with the Message interface")
+            raise ValueError("Malformed underlying object passed as a MessageRecord")
+
+
+@versionadded(version="0.7.0")
+class PlatformMessaging(ABC):
+    """
+    The messaging of a platform, in records: the core creates, sends and answers messages through it, and gives the
+    parties views of them (see :class:`cyst.api.environment.messaging.EnvironmentMessaging`, which works in views).
+    """
+
+    @abstractmethod
+    def send_message(self, message: Union[MessageRecord, Timeout], delay: Duration = secs(0)) -> None:
+        """
+        Sends a message, or schedules a timeout.
+
+        :param message: The message.
+        :type message: Union[MessageRecord, Timeout]
+
+        :param delay: How long after now it is sent.
+        :type delay: Duration
+
+        :return: None
+        """
+
+    @abstractmethod
+    def create_request(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Optional[Action] = None,
+                       session: Optional[Session] = None, presented_tokens: Optional[List[str]] = None,
+                       original_request: Optional[MessageRecord] = None) -> MessageRecord:
+        """
+        Creates a request, as :func:`cyst.api.environment.messaging.EnvironmentMessaging.create_request`.
+
+        :return: The request.
+        """
+
+    @abstractmethod
+    def create_response(self, request: MessageRecord, status: Status, content: Optional[Any] = None,
+                        session: Optional[Session] = None, issued_tokens: Optional[List[str]] = None,
+                        original_response: Optional[MessageRecord] = None) -> MessageRecord:
+        """
+        Creates a response, as :func:`cyst.api.environment.messaging.EnvironmentMessaging.create_response`.
+
+        :return: The response.
+        """
+
+    @abstractmethod
+    def create_signal(self, signal_origin: str, state: ComponentState, effect_origin: str,
+                      effect_message: Optional[int] = None, effect_description: str = "",
+                      effect_parameters: Optional[Dict[str, Any]] = None) -> Signal:
+        """
+        Creates a signal, as :func:`cyst.api.environment.messaging.EnvironmentMessaging.create_signal`.
+
+        :return: The signal.
+        """
+
+    @abstractmethod
+    def open_session(self, request: MessageRecord, reverse_direction: bool = False,
+                     kind: SessionKind = SessionKind.PROXY) -> Session:
+        """
+        Opens a session, as :func:`cyst.api.environment.messaging.EnvironmentMessaging.open_session`.
+
+        :return: The session.
+        """
+
+    @abstractmethod
+    def close_session(self, session: Session) -> None:
+        """
+        Closes a session, as :func:`cyst.api.environment.messaging.EnvironmentMessaging.close_session`.
+
+        :return: None
+        """
 
 
 class PlatformInterface(ABC):
@@ -160,18 +371,18 @@ class PlatformInterface(ABC):
     An interface that enables platforms to communicate with the core to elicit effects.
     """
 
-    @versionchanged(version="0.7.0", reason="The delay is a Duration, and it returns None.")
+    @versionchanged(version="0.7.0", reason="The delay is a Duration, and it returns None. Takes a record, a timeout "
+                                            "or a signal.")
     @abstractmethod
-    def execute_task(self, task: Message, service: Optional[Service] = None, node: Optional[Node] = None,
-                     delay: Duration = secs(0)) -> None:
+    def execute_task(self, task: Union[MessageRecord, Timeout, Signal], service: Optional[Service] = None,
+                     node: Optional[Node] = None, delay: Duration = secs(0)) -> None:
         """
         Instruct the core to execute included action with the appropriate behavioral model. The function signature
         follows the signature of :func:`cyst.api.logic.behavioral_model.action_effect`.
 
-        :param task: The message containing the action. In virtually all cases this will be messages of type
-            :class:`MessageType.REQUEST`, however, there is nothing preventing a platform to call behavioral models
-            for actions on responses.
-        :type task: Message
+        :param task: The message: a request or a response as the platform keeps it, or a timeout or a signal for an
+            active service. Requests go to the behavioral model of their action, the rest to the service.
+        :type task: Union[MessageRecord, Timeout, Signal]
 
         :param service: A service on which the action should be executed. The platform is free to ignore this parameter
             if its associated behavioral model does not require it.
@@ -187,14 +398,14 @@ class PlatformInterface(ABC):
         :return: None
         """
 
-    @versionchanged(version="0.7.0", reason="Added the delay parameter, and it returns None.")
+    @versionchanged(version="0.7.0", reason="Added the delay parameter, and it returns None. Takes a record.")
     @abstractmethod
-    def process_response(self, response: Response, delay: Duration = secs(0)) -> None:
+    def process_response(self, response: MessageRecord, delay: Duration = secs(0)) -> None:
         """
         Sends a response that a behavioral model produced.
 
         :param response: The response to send.
-        :type response: Response
+        :type response: MessageRecord
 
         :param delay: A delay before the response is sent.
         :type delay: Duration
@@ -202,8 +413,35 @@ class PlatformInterface(ABC):
         :return: None
         """
 
+    @versionadded(version="0.7.0")
     @abstractmethod
-    def create_metadata(self, parent: Optional[Message] = None,
+    def view_of(self, record: MessageRecord) -> Message:
+        """
+        The view of a message that services see, e.g., for a platform handing a message to a traffic processor.
+
+        :param record: The message.
+        :type record: MessageRecord
+
+        :return: The view, a :class:`cyst.api.environment.message.Request` or
+            :class:`cyst.api.environment.message.Response`.
+        """
+
+    @versionadded(version="0.7.0")
+    @abstractmethod
+    def record_of(self, message: Union[Message, MessageRecord]) -> MessageRecord:
+        """
+        The record behind a view of a message a party handed in, e.g., to a function of the configuration. A record is
+        returned as it is.
+
+        :param message: The view, or the record.
+        :type message: Union[Message, MessageRecord]
+
+        :return: The record. Raises ValueError for anything that is neither a view of a request or a response nor a
+            record.
+        """
+
+    @abstractmethod
+    def create_metadata(self, parent: Optional[MessageRecord] = None,
                         message_type: Optional[MessageType] = None) -> PlatformMetadata:
         """
         Creates the metadata for a new network message. Every request and response must carry metadata created by this

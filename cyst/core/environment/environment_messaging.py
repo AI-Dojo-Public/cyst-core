@@ -7,7 +7,7 @@ from cyst.core.environment.action_records import action_from_request
 from cyst.api.environment.message import Request, Response, Status, Message, MessageType, StatusValue, StatusOrigin, \
     StatusDetail, ComponentState, Signal
 from cyst.api.environment.messaging import EnvironmentMessaging
-from cyst.api.environment.platform_interface import PlatformMessage, PlatformMetadata, Sender
+from cyst.api.environment.platform_interface import MessageRecord, PlatformMetadata, Sender
 from cyst.api.logic.action import Action, ActionType
 from cyst.api.host.service import Service
 from cyst.api.network.node import Node
@@ -15,6 +15,7 @@ from cyst.api.network.session import Session, SessionKind
 from cyst.api.utils.duration import Duration, secs
 
 from cyst.core.environment.run_loop import Stop, StopKind
+from cyst.core.environment.views import record_of, view_of
 from cyst.core.logic.action import ActionImpl
 from cyst.core.logic.metadata import ProviderMetadata
 
@@ -26,26 +27,30 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
     def __init__(self, env: _Environment):
         self._env = env
 
+    # The parties work in views; the platform in records. Views go out, records come in.
     def send_message(self, message: Message, delay: Duration = secs(0)) -> None:
-        _send_message(self._env, message, delay)
+        network = message.type in (MessageType.REQUEST, MessageType.RESPONSE)
+        _send_message(self._env, record_of(message) if network else message, delay)
 
     def create_request(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Optional[Action] = None,
                        session: Optional[Session] = None,
                        presented_tokens: Optional[List[str]] = None,
                        original_request: Optional[Request] = None) -> Request:
+        original = record_of(original_request) if original_request else None
         request = self._env.platform.messaging.create_request(dst_ip, dst_service, action, session, presented_tokens,
-                                                              original_request)
-        if original_request:
+                                                              original)
+        if original:
             # Sent as from the original request's sender; a service sending it sends it as itself (ServiceMessaging)
-            PlatformMessage.cast_from(request).envelope.sender = sender_of(original_request)
-        return request
+            request.envelope.sender = original.envelope.sender
+        return view_of(request)
 
     def create_response(self, request: Request, status: Status, content: Optional[Any] = None,
                         session: Optional[Session] = None,
                         issued_tokens: Optional[List[str]] = None,
                         original_response: Optional[Response] = None):
-        return self._env.platform.messaging.create_response(request, status, content, session, issued_tokens,
-                                                            original_response)
+        return view_of(self._env.platform.messaging.create_response(
+            record_of(request), status, content, session, issued_tokens,
+            record_of(original_response) if original_response else None))
 
     def create_signal(self, signal_origin: str, state: ComponentState, effect_origin: str,
                       effect_message: Optional[int] = None, effect_description: str = "",
@@ -55,7 +60,7 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
 
     def open_session(self, request: Request, reverse_direction: bool = False,
                      kind: SessionKind = SessionKind.PROXY) -> Session:
-        return self._env.platform.messaging.open_session(request, reverse_direction, kind)
+        return self._env.platform.messaging.open_session(record_of(request), reverse_direction, kind)
 
     def close_session(self, session: Session) -> None:
         # Not bound to a service, so not limited to the session's ends: see ServiceMessaging.close_session
@@ -77,8 +82,8 @@ class ServiceMessaging(EnvironmentMessaging):
         self._sender = sender
 
     def send_message(self, message: Message, delay: Duration = secs(0)) -> None:
-        if isinstance(message, Request):
-            PlatformMessage.cast_from(message).envelope.sender = self._sender
+        if message.type == MessageType.REQUEST:
+            record_of(message).envelope.sender = self._sender
         self._messaging.send_message(message, delay)
 
     def create_request(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Optional[Action] = None,
@@ -114,9 +119,9 @@ class ServiceMessaging(EnvironmentMessaging):
 
 
 # ----------------------------------------------------------------------------------------------------------------------
-def sender_of(message: Message) -> Optional[Sender]:
+def sender_of(message: Union[Message, MessageRecord]) -> Optional[Sender]:
     """The service that sent a request, or that a response goes back to; None for messages no service sent."""
-    return PlatformMessage.cast_from(message).envelope.sender
+    return record_of(message).envelope.sender
 
 
 def extract_metadata_action(action: Action, action_list: List[Action]):
@@ -193,23 +198,23 @@ def _actor_out(self: _Environment, sender: Sender, limit: str) -> None:
 def _refuse_for_actor(self: _Environment, request: Message, sender: Sender) -> None:
     """A request of an actor that exceeded its own limit fails, without being sent."""
     # The response carries the request's envelope, and so goes back to its sender
-    response = self.messaging.create_response(request.cast_to(Request),
-                                              Status(StatusOrigin.SYSTEM, StatusValue.FAILURE,
-                                                     StatusDetail.ACTION_LIMIT_EXCEEDED),
-                                              "The actor exceeded its limit on actions.", session=request.session)
+    response = record_of(self.messaging.create_response(request, Status(StatusOrigin.SYSTEM, StatusValue.FAILURE,
+                                                                        StatusDetail.ACTION_LIMIT_EXCEEDED),
+                                                        "The actor exceeded its limit on actions.",
+                                                        session=request.session))
     self._active_actions[request.id] = action_from_request(request)
     service, node = _actor_service(self, sender)
     if service:
         self.execute_task(response, service, node)
 
 
-async def _depart(self: _Environment, message: Union[Request, Response], delay: Duration) -> None:
+async def _depart(self: _Environment, message: MessageRecord, delay: Duration) -> None:
     """The departure of a message of a direct action: its components, its metadata, then the platform."""
     # The behavioral model adds the components of a direct action. Actions without a model, such as direct agent-agent
     # actions, have none.
     if message.action.namespace in self._behavioral_models:
         message.action.components.extend(
-            await self._behavioral_models[message.action.namespace].action_components(message))
+            await self._behavioral_models[message.action.namespace].action_components(view_of(message, model=True)))
 
     # Enrich the message with metadata. The rule of thumb is that actions with components get the metadata from them.
     # Otherwise, their metadata provider is queried. Providers set values in the metadata the message already carries,
@@ -225,14 +230,14 @@ async def _depart(self: _Environment, message: Union[Request, Response], delay: 
             provides = self._live.description("cyst.metadata_providers", namespace).provides
             if action.id.startswith(namespace) and self._metadata_extensions.any_enabled(provides):
                 view = ProviderMetadata(metadata, self._metadata_extensions, namespace, provides)
-                await provider.set_metadata(action, message, view)
+                await provider.set_metadata(action, view_of(message), view)
 
     # Send it to the platform. From now on, only the platform and traffic processors change the metadata.
     metadata.seal()
     self._platform.messaging.send_message(message, delay)
 
 
-def _send_message(self: _Environment, message: Message, delay: Duration = secs(0)) -> None:
+def _send_message(self: _Environment, message: Union[MessageRecord, Message], delay: Duration = secs(0)) -> None:
     # A request carries its sender: stamped by the sending service's messaging (ServiceMessaging), or taken over from
     # the request it was created from.
 
@@ -241,8 +246,7 @@ def _send_message(self: _Environment, message: Message, delay: Duration = secs(0
     elif message.type == MessageType.SIGNAL:
         self._data_store.add_signal(message)
 
-    # I would much rather check by the MessageType, but then the type inspection would not work down the line :-/
-    if isinstance(message, Request) or isinstance(message, Response):
+    if message.type == MessageType.REQUEST or message.type == MessageType.RESPONSE:
 
         # ------------------------------------------------------------------------------------------------------------------
         # Processing depends on action type
@@ -294,7 +298,7 @@ def _send_message(self: _Environment, message: Message, delay: Duration = secs(0
             if message.type == MessageType.RESPONSE:
                 raise RuntimeError("Component action ended in a response. This indicates error in logic somewhere in the pipeline before.")
             else:
-                r = self.messaging.create_response(message.cast_to(Request), status=Status(StatusOrigin.SYSTEM, StatusValue.ERROR),
+                r = self.messaging.create_response(message, status=Status(StatusOrigin.SYSTEM, StatusValue.ERROR),
                                                    content="Component action in response. This should not happen.",
                                                    session=message.session)
                 self.messaging.send_message(r)

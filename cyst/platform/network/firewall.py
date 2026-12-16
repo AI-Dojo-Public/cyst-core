@@ -9,7 +9,6 @@ from cyst.api.network.firewall import Firewall, FirewallChainType, FirewallRule,
 from cyst.api.network.traffic import TrafficControl, TrafficPoint, TrafficProcessor
 from cyst.api.utils.duration import Duration, secs
 
-from cyst.platform.environment.message import MessageImpl
 
 
 class FirewallImpl(TrafficProcessor, Firewall):
@@ -100,7 +99,10 @@ class FirewallImpl(TrafficProcessor, Firewall):
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         # Stateful: a response is let back; a session is established regardless of firewalls on its way
-        if message.type != MessageType.REQUEST or MessageImpl.cast_from(message).transit.in_tunnel:
+        # A known gap: whether the message is in a tunnel isn't in a processor's view, so this reads the platform's
+        # record, which a firewall plugin couldn't. Imported here: traffic needs node, which needs this module.
+        from cyst.platform.environment.traffic import TrafficControlImpl
+        if message.type != MessageType.REQUEST or TrafficControlImpl.cast_from(control).message.transit.in_tunnel:
             return True, secs(0)
 
         chain = _CHAINS[control.point]

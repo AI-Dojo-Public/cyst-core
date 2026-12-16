@@ -4,7 +4,7 @@ from netaddr import IPAddress
 from typing import TYPE_CHECKING, Optional, Any, Union, Dict, List
 
 from cyst.api.environment.message import Request, Response, Status, Message, ComponentState, Signal
-from cyst.api.environment.messaging import EnvironmentMessaging
+from cyst.api.environment.platform_interface import PlatformMessaging
 from cyst.api.logic.action import Action
 from cyst.api.network.session import Session, SessionKind
 from cyst.api.utils.duration import Duration, secs
@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from cyst.platform.main import CYSTPlatform
 
 
-class EnvironmentMessagingImpl(EnvironmentMessaging):
+class EnvironmentMessagingImpl(PlatformMessaging):
     def __init__(self, platform: CYSTPlatform):
         self._platform = platform
 

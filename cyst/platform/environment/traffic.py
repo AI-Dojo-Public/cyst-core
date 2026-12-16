@@ -36,6 +36,17 @@ class TrafficControlImpl(TrafficControl):
         self.forward_via: Optional[IPAddress] = None
 
     @property
+    def message(self) -> MessageImpl:
+        """The platform's record of the message, for the platform's own processors."""
+        return self._message
+
+    @staticmethod
+    def cast_from(o: TrafficControl) -> 'TrafficControlImpl':
+        if isinstance(o, TrafficControlImpl):
+            return o
+        raise ValueError("Malformed underlying object passed with the TrafficControl interface")
+
+    @property
     def point(self) -> TrafficPoint:
         self._check()
         return self._point
@@ -157,7 +168,9 @@ async def process_traffic(platform: CYSTPlatform, node: NodeImpl, message: Messa
         transit = message.transit
         transit.processing, transit.replied = True, False
         try:
-            result, processor_delay = await processor.process_traffic(message, control)
+            # The processor gets the view services get, until processors get their own
+            result, processor_delay = await processor.process_traffic(platform._platform_interface.view_of(message),
+                                                                      control)
         finally:
             control.invalidate()
             replied = transit.replied

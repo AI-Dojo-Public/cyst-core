@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from cyst.api.environment.message import Request, Message, Timeout
 from cyst.api.environment.configuration import GeneralConfiguration
-from cyst.api.environment.platform_interface import PlatformMessage
+from cyst.api.environment.platform_interface import MessageRecord
 from cyst.api.host.service import Service
 from cyst.api.logic.behavioral_model import BehavioralModel
 from cyst.api.logic.composite_action import CompositeActionManager
@@ -15,6 +15,7 @@ from cyst.api.utils.duration import Duration, secs
 
 from cyst.core.environment.environment import EnvironmentMessagingImpl, EnvironmentResources
 from cyst.core.environment.run_loop import Tasks
+from cyst.core.environment.views import record_of, view_of
 from cyst.core.logic.action import ActionImpl, ActionType
 
 
@@ -43,18 +44,21 @@ class CompositeActionManagerImpl(CompositeActionManager):
         self._log = logging.getLogger("system")
         self._execute_task = execute_task
 
-    def execute_request(self, request: Request, delay: Duration) -> None:
+    # The manager keeps records; the flows of models get views: their requests with the origin, and the responses.
+    def execute_request(self, request: MessageRecord, delay: Duration) -> None:
         self._composite_queue.add(request)
-        self._coroutines[request.id] = self._models[request.action.namespace].action_flow(request)
+        self._coroutines[request.id] = self._models[request.action.namespace].action_flow(view_of(request, model=True))
         self._tasks.activity()
 
     async def call_action(self, request: Request, delay: Duration = secs(0)) -> None:
+        request = record_of(request)
         future = self._tasks.future()
         self._futures[request.id] = future
 
         if ActionImpl.cast_from(request.action).type == ActionType.COMPOSITE:
             self._composite_queue.add(request)
-            self._coroutines[request.id] = self._models[request.action.namespace].action_flow(request)
+            self._coroutines[request.id] = self._models[request.action.namespace].action_flow(
+                view_of(request, model=True))
         else:
             self._outgoing_queue.add(request)
 
@@ -103,9 +107,9 @@ class CompositeActionManagerImpl(CompositeActionManager):
             # A top-level one: its response goes to the service that sent the request, as any response does, after the
             # flow's delay. It is delivered as one, i.e., pausing on it, recording the action and holding it until the
             # service's run() returns.
-            service = self._general.get_object_by_id(PlatformMessage.cast_from(request).envelope.sender.service_id,
+            service = self._general.get_object_by_id(MessageRecord.cast_from(request).envelope.sender.service_id,
                                                      Service)
-            self._execute_task(response, service, None, delay)
+            self._execute_task(record_of(response), service, None, delay)
 
         self._log.debug(f"[ end ] Composite action: processing request from composite queue. Got this response: {response}")
 
@@ -127,5 +131,5 @@ class CompositeActionManagerImpl(CompositeActionManager):
             self._log.debug(f"[start] Composite queue: processing response from incoming queue: {response}")
             # A sub-request gets one response
             self._messages.discard(response.id)
-            self._futures.pop(response.id).set_result(response)
+            self._futures.pop(response.id).set_result(view_of(response))
             self._log.debug(f"[ end ] Composite queue: processing response from incoming queue: {response}")

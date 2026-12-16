@@ -249,6 +249,10 @@ class NetworkMessage(Message, ABC):
     A message that travels the network: a request or a response. Its layers are its addressing, i.e., where it goes,
     from where, and in which session; its security, the tokens it presents or issues (see :class:`Request` and
     :class:`Response`); its payload, an action or a result; and its metadata, what is observable about it.
+
+    The objects services, behavioral models and metadata providers get are views of the message: they show its
+    layers, but not what the environment keeps about it (see
+    :class:`cyst.api.environment.platform_interface.MessageRecord`).
     """
 
     @property
@@ -333,6 +337,34 @@ class Request(NetworkMessage, ABC):
         issued to its sender or stolen.
 
         :return: The tokens.
+        """
+
+
+@versionadded(version="0.7.0")
+class ModelRequest(Request, ABC):
+    """
+    A request as the behavioral model at its destination sees it. Models are as close to the core as possible:
+    besides what the request carries, a model sees where it truly came from, which may differ from the source it claims
+    (:attr:`src_ip`, :attr:`src_service`), e.g., when the source is spoofed.
+    """
+
+    @property
+    @abstractmethod
+    def origin_ip(self) -> IPAddress:
+        """
+        The address the request truly left from.
+
+        :return: The address.
+        """
+
+    @property
+    @abstractmethod
+    def origin_service(self) -> str:
+        """
+        The name of the service the request truly came from, on the node it left from. Empty for requests no service
+        sent.
+
+        :return: The name.
         """
 
 

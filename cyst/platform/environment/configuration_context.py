@@ -44,8 +44,9 @@ class ContextConfigurationImpl(ContextConfiguration):
             contexts = [self._own_context(ServiceImpl.cast_from(holder))]
         elif isinstance(holder, Session):
             contexts = [self._live(self._bound.get(SessionImpl.cast_from(holder).id))]
-        elif isinstance(holder, Request):
-            request = MessageImpl.cast_from(holder)
+        elif isinstance(holder, (Request, MessageImpl)):
+            # A model asks with its view of the request; the record is behind it
+            request = MessageImpl.cast_from(self._platform._platform_interface.record_of(holder))
             performer = self._performer(request)
             contexts = [performer, *self._presented(request), None if performer else self._anonymous(request)]
         else:

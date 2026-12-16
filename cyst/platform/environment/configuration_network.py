@@ -127,7 +127,8 @@ def _append_session(self: CYSTPlatform, original_session: Session, appended_sess
 
 def _create_session_from_message(self: CYSTPlatform, message: Message, reverse_direction: bool = False,
                                   kind: SessionKind = SessionKind.PROXY) -> Session:
-    message = MessageImpl.cast_from(message)
+    # A model creates it with its view of the request; the record is behind it
+    message = MessageImpl.cast_from(self._platform_interface.record_of(message))
 
     # The session's owner is a name, until sessions stop having owners; what a session runs as is the context bound at
     # its end

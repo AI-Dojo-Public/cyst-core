@@ -6,8 +6,8 @@ from typing import Dict, List
 from cyst.api.environment.data_model import ActionModel
 from cyst.api.environment.stats import Statistics
 from cyst.api.environment.stores import DataStore, DataStoreDescription, TrackedEntry
-from cyst.api.environment.message import Status, Message, Request, Response, Signal
-from cyst.api.environment.platform_interface import PlatformMessage
+from cyst.api.environment.message import Status, Message, MessageType, Request, Response, Signal
+from cyst.api.environment.platform_interface import MessageRecord
 
 
 class Base(DeclarativeBase):
@@ -184,13 +184,13 @@ class DataStoreSQLite(DataStore):
     def add_message(self, *message: Message) -> None:
         with Session(self._db) as session:
             for m in message:
-                if isinstance(m, Request):
+                if m.type == MessageType.REQUEST:
                     action_id = m.action.id
                     status_origin = ""
                     status_value = ""
                     status_detail = ""
                     response = ""
-                elif isinstance(m, Response):
+                elif m.type == MessageType.RESPONSE:
                     action_id = m.action.id
                     status_origin = str(m.status.origin)
                     status_value = str(m.status.value)
@@ -205,7 +205,7 @@ class DataStoreSQLite(DataStore):
 
 
                 # What the platform reports about the message, e.g., its hop, is its own data in the envelope
-                envelope = PlatformMessage.cast_from(m).envelope
+                envelope = MessageRecord.cast_from(m).envelope
                 db_message = DBMessage(
                     message_id=m.id,
                     type=str(m.type),

@@ -19,13 +19,14 @@ from cyst.api.environment.plugins import EnvironmentPlugins
 from cyst.api.environment.control import EnvironmentState, EnvironmentControl
 from cyst.api.environment.configuration import EnvironmentConfiguration, GeneralConfiguration, RuntimeConfiguration
 from cyst.api.environment.data_model import ActionModel
+from cyst.core.environment import views
 from cyst.core.environment.action_records import record_response
 from cyst.api.environment.infrastructure import EnvironmentInfrastructure
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.metadata_provider import MetadataProviderDescription
 from cyst.api.logic.metadata import MetadataExtensionDescription
 from cyst.api.environment.platform import Platform
-from cyst.api.environment.platform_interface import PlatformInterface, PlatformMessage, PlatformMetadata
+from cyst.api.environment.platform_interface import MessageRecord, PlatformInterface, PlatformMetadata
 from cyst.api.environment.platform_specification import PlatformSpecification, PlatformType
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.environment.stores import DataStore
@@ -480,16 +481,22 @@ class _Environment(Environment, PlatformInterface):
 
     # ------------------------------------------------------------------------------------------------------------------
     # An interface between the environment and a platform
-    def execute_task(self, task: Message, service: Optional[Service] = None, node: Optional[Node] = None,
-                     delay: Duration = secs(0)) -> None:
+    def execute_task(self, task: Union[MessageRecord, Message], service: Optional[Service] = None,
+                     node: Optional[Node] = None, delay: Duration = secs(0)) -> None:
         heappush(self._executables, (self._platform.clock.current_time() + delay.to_float(), Counter().get("msg"), task,
                                      service, node))
         self._tasks.activity()
 
-    def process_response(self, response: Response, delay: Duration = secs(0)) -> None:
+    def process_response(self, response: MessageRecord, delay: Duration = secs(0)) -> None:
         self.messaging.send_message(response, delay)
 
-    def create_metadata(self, parent: Optional[Message] = None,
+    def view_of(self, record: MessageRecord) -> Message:
+        return views.view_of(record)
+
+    def record_of(self, message: Union[Message, MessageRecord]) -> MessageRecord:
+        return views.record_of(message)
+
+    def create_metadata(self, parent: Optional[Union[MessageRecord, Message]] = None,
                         message_type: Optional[MessageType] = None) -> PlatformMetadata:
         return self._metadata_extensions.create(parent, message_type)
 
@@ -520,7 +527,7 @@ class _Environment(Environment, PlatformInterface):
         if task.cancelled() or self._retrieve_fault(task):
             return
         delay, response = task.result()
-        self.process_response(response, delay)
+        self.process_response(views.record_of(response), delay)
 
     def _finalize_process_message(self, message: Message, caller_id: str, task: asyncio.Task) -> None:
         if task.cancelled() or self._retrieve_fault(task):
@@ -614,15 +621,15 @@ class _Environment(Environment, PlatformInterface):
                 self._cam.incoming_message(message)
             elif target:
                 # The service a response goes back to, for pausing on it
-                sender = PlatformMessage.cast_from(message).envelope.sender \
-                    if message.type == MessageType.RESPONSE else None
+                sender = message.envelope.sender if message.type == MessageType.RESPONSE else None
                 caller_id = sender.service_id if sender else ""
-                self._spawn(target.process_message(message),
+                # The service gets its view of a request or a response; a timeout or a signal as it is
+                self._spawn(target.process_message(views.view_of(message)),
                             functools.partial(self._finalize_process_message, message, caller_id))
             else:
-                request = message.cast_to(Request)
-                self._spawn(self._behavioral_models[request.action.namespace].action_effect(request, node),
-                            self._process_finalized_task)
+                # The model at the request's destination gets its view, with the request's true origin
+                self._spawn(self._behavioral_models[message.action.namespace].action_effect(
+                    views.view_of(message, model=True), node), self._process_finalized_task)
 
         if ExternalResourcesImpl.cast_from(self._environment_resources.external).collect_at(now):
             delivered = True

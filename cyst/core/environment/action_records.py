@@ -1,6 +1,6 @@
 from cyst.api.environment.data_model import ActionModel, ActionParameterModel
 from cyst.api.environment.message import Request, Response
-from cyst.api.environment.platform_interface import PlatformMessage
+from cyst.api.environment.platform_interface import MessageRecord
 
 
 def action_from_request(request: Request) -> ActionModel:
@@ -14,7 +14,7 @@ def action_from_request(request: Request) -> ActionModel:
     """
     parameters = [ActionParameterModel(name=param.name, value=str(param.value))
                   for param in request.action.parameters.values()]
-    sender = PlatformMessage.cast_from(request).envelope.sender
+    sender = MessageRecord.cast_from(request).envelope.sender
 
     return ActionModel(
         message_id=request.id,

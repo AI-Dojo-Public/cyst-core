@@ -4,7 +4,7 @@ from netaddr import *
 
 from cyst.api.environment.message import MessageType, Message, Request, Response, Status, Timeout, Signal, \
     ComponentState, T
-from cyst.api.environment.platform_interface import Envelope, PlatformMessage
+from cyst.api.environment.platform_interface import Envelope, MessageRecord
 from cyst.api.host.service import ActiveService
 from cyst.api.logic.action import Action
 from cyst.api.logic.metadata import Metadata
@@ -15,8 +15,11 @@ from cyst.api.utils.duration import Duration
 from cyst.platform.environment.transit import Addressing, Transit, DEFAULT_TTL
 
 
-class MessageImpl(PlatformMessage):
-    """A message that travels the network: the common part of requests and responses."""
+class MessageImpl(MessageRecord):
+    """
+    A request or a response as the platform keeps it: the platform's record of a message. Services and models get views
+    of it, which the core makes.
+    """
     def __init__(self, type: MessageType, src_ip: IPAddress = None, dst_ip: IPAddress = None,
                  dst_service: str = "", session: Session = None, force_id: int = -1,
                  *, metadata: Metadata) -> None:
@@ -37,6 +40,8 @@ class MessageImpl(PlatformMessage):
         # Metadata are created by the core (PlatformInterface.create_metadata) and never replaced
         self._metadata = metadata
         self._envelope = Envelope()
+        # Where the message truly left from: the platform fills it in when it is sent
+        self._origin_ip: Optional[IPAddress] = None
 
     @property
     def id(self) -> int:
@@ -66,9 +71,41 @@ class MessageImpl(PlatformMessage):
         return self._intent
 
     def fill_src_ip(self, value: IPAddress) -> None:
-        """Sets the source address of the sender, when the message is sent."""
+        """Sets the source address of the sender, when the message is sent: the true origin, and the claimed source
+        as long as nothing claims another one."""
+        self._origin_ip = value
         self._intent.src_ip = value
         self.set_src_ip(value)
+
+    @property
+    def origin_ip(self) -> Optional[IPAddress]:
+        return self._origin_ip
+
+    @property
+    def origin_service(self) -> str:
+        sender = self._envelope.sender
+        return sender.service_name if sender and self._type == MessageType.REQUEST else self._intent.src_service
+
+    # The fields of the other type of message, unless a subclass has them
+    @property
+    def action(self) -> Optional[Action]:
+        return None
+
+    @property
+    def presented_tokens(self) -> Optional[List[str]]:
+        return None
+
+    @property
+    def status(self) -> Optional[Status]:
+        return None
+
+    @property
+    def content(self) -> Optional[Any]:
+        return None
+
+    @property
+    def issued_tokens(self) -> Optional[List[str]]:
+        return None
 
     def set_addressing(self, addressing: Addressing) -> None:
         """Replaces the addressing, as the sender gave it and where the message is."""
@@ -154,13 +191,8 @@ class MessageImpl(PlatformMessage):
         else:
             raise ValueError("Malformed underlying object passed with the Message interface")
 
-    def cast_to(self, type: Type[T]) -> T:
-        if isinstance(self, type):
-            return self
-        raise ValueError(f"A {self.type.name.lower()} can't be cast to {type.__name__}.")
 
-
-class RequestImpl(MessageImpl, Request):
+class RequestImpl(MessageImpl):
     def __init__(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Action = None,
                  session: Session = None, presented_tokens: Optional[List[str]] = None,
                  original_request: Optional[Request] = None, *, metadata: Metadata):
@@ -215,7 +247,7 @@ class RequestImpl(MessageImpl, Request):
             raise ValueError("Malformed underlying object passed with the Request interface")
 
 
-class ResponseImpl(MessageImpl, Response):
+class ResponseImpl(MessageImpl):
     def __init__(self, request: MessageImpl, status: Status = None,
                  content: Any = None, session: Session = None,
                  issued_tokens: Optional[List[str]] = None,
@@ -230,10 +262,12 @@ class ResponseImpl(MessageImpl, Response):
 
         self._status = status
         self._content = content
-        if isinstance(request, Request):
+        if isinstance(request, MessageImpl) and request.type == MessageType.REQUEST:
             self._action = request.action
         else:
             raise RuntimeError("Attempting to create a response from non-request Message")
+        # It truly leaves from where its request is addressed
+        self._origin_ip = answered.dst_ip
         # Response switches the source and destination services
         self._intent.src_service = answered.dst_service
         self._intent.dst_service = answered.src_service
