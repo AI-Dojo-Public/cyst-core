@@ -89,22 +89,14 @@ connections = [
 ]
 
 
-class TestMETAIntegration(unittest.TestCase):
+class HostActionTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
         cls._env: Environment = Environment.create().configure(target1, attacker1, router1, *connections)
         cls._env.control.init()
 
-        cls._action_list = cls._env.resources.action_store.get_prefixed("meta")
-        cls._actions = {}
-        for action in cls._action_list:
-            cls._actions[action.id] = action
-
-        # Many META action are tied to other action for effects, so we have to use meta and something
-        cls._action_list = cls._env.resources.action_store.get_prefixed("cyst")
-        for action in cls._action_list:
-            cls._actions[action.id] = action
+        cls._actions = {action.id: action for action in cls._env.resources.action_store.get_prefixed("cyst")}
 
         cls._env.control.add_pause_on_response("attacker_node.scripted_attacker")
 
@@ -122,7 +114,7 @@ class TestMETAIntegration(unittest.TestCase):
     def test_0000_inspect_node(self) -> None:
 
         # Local inspection
-        self._attacker.execute_action("127.0.0.1", "", self._actions["meta:inspect:node"])
+        self._attacker.execute_action("127.0.0.1", "", self._actions["cyst:host:inspect"])
 
         result, state, _ = self._env.control.run()
         message = self._attacker.get_last_response()
@@ -148,7 +140,7 @@ class TestMETAIntegration(unittest.TestCase):
         self.assertTrue(message.session and isinstance(message.session, Session), "Received a session back")
 
         session = message.session
-        action = self._actions["meta:inspect:node"]
+        action = self._actions["cyst:host:inspect"]
 
         self._attacker.execute_action(str(target), "", action, session=session)
 

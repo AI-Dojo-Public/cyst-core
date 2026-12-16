@@ -243,7 +243,7 @@ class RemoteTest(DataActionTestCase):
 
     def test_0000_a_found_password_logs_in(self):
         password = self.send(APP, "app", "cyst:data:read", self.shell(), path="/mnt/share/app.ini").content
-        login = self.send(DB, "db", "meta:authenticate", identity="dbuser", proofs=[password])
+        login = self.send(DB, "db", "cyst:identity:authenticate", identity="dbuser", proofs=[password])
         self.assertEqual(len(login.tokens), 1)
 
         response = self.send(DB, "db", "cyst:data:read", tokens=login.tokens, path="/var/db/records")

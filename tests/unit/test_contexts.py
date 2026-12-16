@@ -177,7 +177,7 @@ class ContextTestCase(unittest.TestCase):
         self.attacker_service = general.get_object_by_id("attacker_node.attacker", Service)
         self.attacker = self._env.configuration.service.get_service_interface(self.attacker_service.active_service,
                                                                              ScriptedActorControl)
-        self.actions = {a.id: a for prefix in ("cyst", "ctx", "meta")
+        self.actions = {a.id: a for prefix in ("cyst", "ctx")
                         for a in self._env.resources.action_store.get_prefixed(prefix)}
 
     def tearDown(self) -> None:
@@ -339,7 +339,7 @@ class OperationTest(ContextTestCase):
         self.assertEqual([c.state for c in self.context.get_contexts(started.session)], [ContextState.PENDING])
         self.assertIsNone(self.whoami(started.session))
 
-        completed = self.send("192.168.0.2", "bastion", "meta:authenticate", session=started.session,
+        completed = self.send("192.168.0.2", "bastion", "cyst:identity:authenticate", session=started.session,
                               proofs=["424242"])
 
         self.assertEqual(completed.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
@@ -361,7 +361,7 @@ class OperationTest(ContextTestCase):
 class TokenTest(ContextTestCase):
 
     def login(self, service: str = "webapp", proof: str = "web1") -> Response:
-        return self.send("192.168.0.2", service, "meta:authenticate", identity="user1", proofs=[proof])
+        return self.send("192.168.0.2", service, "cyst:identity:authenticate", identity="user1", proofs=[proof])
 
     def test_0000_a_login_issues_a_token(self):
         response = self.login()
@@ -548,6 +548,51 @@ class PrivilegeChangeTest(ContextTestCase):
 
         with self.assertRaises(ValueError):
             self.context.change_privileges(self.first(session), Privileges(Level.ELEVATED))
+
+
+class AssumeActionTest(ContextTestCase):
+    """cyst:identity:assume, as an actor in a shell runs su or sudo."""
+
+    login = AssumeTest.login
+
+    def assume(self, session, identity: str, *proofs: str) -> Response:
+        return self.send("192.168.0.2", "ssh", "cyst:identity:assume", session=session, identity=identity,
+                         proofs=list(proofs))
+
+    def test_0000_with_the_target_proof(self):
+        session, _ = self.login("user2", "pw2")
+
+        response = self.assume(session, "root", "toor")
+
+        self.assertEqual(response.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
+        self.assertEqual(self.whoami(session), ("root", Level.ELEVATED))
+
+    def test_0001_refused_without_a_grant(self):
+        session, _ = self.login("user2", "pw2")
+
+        response = self.assume(session, "root", "pw2")
+
+        self.assertEqual(response.status, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
+                                                 StatusDetail.AUTHENTICATION_NOT_APPLICABLE))
+        self.assertEqual(self.whoami(session), ("user2", Level.LIMITED))
+
+    def test_0002_with_the_subject_proof(self):
+        session, _ = self.login("user1", "pw1")
+
+        self.assume(session, "root", "pw1")
+
+        self.assertEqual(self.whoami(session), ("root", Level.ELEVATED))
+
+    def test_0003_only_in_a_session_ending_on_the_node(self):
+        response = self.assume(None, "root", "toor")
+
+        self.assertEqual(response.status, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
+                                                 StatusDetail.AUTHORIZATION_NOT_PROVIDED))
+
+    def test_0004_needs_an_identity(self):
+        session, _ = self.login("user2", "pw2")
+
+        self.assertEqual(self.assume(session, "").status.detail, StatusDetail.AUTHENTICATION_NOT_PROVIDED)
 
 
 class DeriveTest(ContextTestCase):

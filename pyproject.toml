@@ -72,7 +72,6 @@ packages = [
 
 [tool.poetry.plugins."cyst.models"]
     cyst="cyst_models.cyst.main:behavioral_model_description"
-    meta="cyst_models.meta.main:behavioral_model_description"
 
 [tool.poetry.plugins."cyst.services"]
     scripted_actor="cyst_services.scripted_actor.main:service_description"
