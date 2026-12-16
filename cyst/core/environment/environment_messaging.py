@@ -15,7 +15,7 @@ from cyst.api.network.session import Session, SessionKind
 from cyst.api.utils.duration import Duration, secs
 
 from cyst.core.environment.run_loop import Stop, StopKind
-from cyst.core.environment.views import record_of, view_of
+from cyst.core.environment.views import record_of, unwrapped, view_of
 from cyst.core.logic.action import ActionImpl
 from cyst.core.logic.metadata import ProviderMetadata
 
@@ -48,8 +48,9 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
                         session: Optional[Session] = None,
                         issued_tokens: Optional[List[str]] = None,
                         original_response: Optional[Response] = None):
+        # A request is a view the core made, or a traffic processor's, which the platform unwraps
         return view_of(self._env.platform.messaging.create_response(
-            record_of(request), status, content, session, issued_tokens,
+            unwrapped(request), status, content, session, issued_tokens,
             record_of(original_response) if original_response else None))
 
     def create_signal(self, signal_origin: str, state: ComponentState, effect_origin: str,

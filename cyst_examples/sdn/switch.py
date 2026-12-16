@@ -19,6 +19,7 @@ from cyst.api.environment.message import Message, MessageType, Request, Status, 
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import ActiveService, ActiveServiceDescription
+from cyst.api.logic.metadata import Depth
 from cyst.api.network.traffic import ForwardingProcessor, NextHop, TrafficControl, TrafficPoint, TrafficPort
 from cyst.api.utils.duration import Duration, msecs, secs
 
@@ -29,6 +30,8 @@ SWITCH_TIME = msecs(5)
 
 
 class SdnSwitch(ForwardingProcessor):
+    # Its flows match services, the stand-in for ports
+    depth = Depth.TRANSPORT
 
     def __init__(self, msg: EnvironmentMessaging, res: EnvironmentResources, id: str,
                  args: Optional[Dict[str, Any]]) -> None:

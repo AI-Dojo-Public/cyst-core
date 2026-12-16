@@ -9,7 +9,7 @@ from cyst.api.environment.message import Message, MessageType, Status, Timeout, 
 from cyst.api.logic.action import Action
 from cyst.api.network.session import Session, SessionKind
 from cyst.api.host.service import Service
-from cyst.api.logic.metadata import Metadata, T
+from cyst.api.logic.metadata import Depth, Metadata, T
 from cyst.api.network.node import Node
 from cyst.api.utils.duration import Duration, secs
 
@@ -57,6 +57,31 @@ class PlatformMetadata(Metadata):
         Gets all values that have been set.
 
         :return: The values of both visibilities, keyed by the extension's name.
+        """
+
+    @versionadded(version="0.7.0")
+    @abstractmethod
+    def name_of(self, extension: Union[str, Type[T]]) -> Optional[str]:
+        """
+        The name of an extension given by its name or its schema type.
+
+        :param extension: The name or the schema type of the extension.
+        :type extension: Union[str, Type[T]]
+
+        :return: The name, or None if the extension is not enabled.
+        """
+
+    @versionadded(version="0.7.0")
+    @abstractmethod
+    def depth_of(self, extension: Union[str, Type[T]]) -> Optional[Depth]:
+        """
+        The depth from which an observable extension can be seen, e.g., for a platform giving a traffic processor what
+        it sees (see :class:`cyst.api.network.traffic.ProcessedMessage`).
+
+        :param extension: The name or the schema type of the extension.
+        :type extension: Union[str, Type[T]]
+
+        :return: The depth, or None if the extension is hidden or not enabled.
         """
 
     @abstractmethod
@@ -140,9 +165,10 @@ class Envelope:
 class MessageRecord(ABC):
     """
     Everything about a request or a response, as the core and the platform keep it: its layers, where it truly came
-    from, and its envelope. A platform implements it with its own messages. It is no view: services, behavioral models
-    and the other parties get views of it (see :class:`cyst.api.environment.message.Request`), which the core makes
-    (see :func:`PlatformInterface.view_of`). The fields its type doesn't have are None.
+    from, and its envelope. A platform implements it with its own messages. It is no view: the core makes views of it
+    for services, behavioral models and metadata providers (see :class:`cyst.api.environment.message.Request`), and the
+    platform for traffic processors (see :class:`cyst.api.network.traffic.ProcessedMessage`). The fields its type
+    doesn't have are None.
     """
 
     @property
@@ -411,19 +437,6 @@ class PlatformInterface(ABC):
         :type delay: Duration
 
         :return: None
-        """
-
-    @versionadded(version="0.7.0")
-    @abstractmethod
-    def view_of(self, record: MessageRecord) -> Message:
-        """
-        The view of a message that services see, e.g., for a platform handing a message to a traffic processor.
-
-        :param record: The message.
-        :type record: MessageRecord
-
-        :return: The view, a :class:`cyst.api.environment.message.Request` or
-            :class:`cyst.api.environment.message.Response`.
         """
 
     @versionadded(version="0.7.0")

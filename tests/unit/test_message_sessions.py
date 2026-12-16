@@ -34,6 +34,7 @@ from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import ActiveServiceDescription, Service
 from cyst.api.network.session import Session, SessionKind
+from cyst.api.logic.metadata import Depth
 from cyst.api.network.traffic import TrafficProcessor, TrafficControl, TrafficPoint
 from cyst.api.utils.duration import Duration, secs
 
@@ -71,6 +72,8 @@ TRACE: List[Sighting] = []
 
 
 class Probe(TrafficProcessor):
+    # It records the services
+    depth = Depth.TRANSPORT
 
     def __init__(self, msg: EnvironmentMessaging, res: EnvironmentResources, id: str, args: Optional[Dict[str, Any]]):
         self._node = id.split(".")[0]

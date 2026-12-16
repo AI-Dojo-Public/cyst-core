@@ -32,7 +32,7 @@ from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import ActiveServiceDescription, Service
 from cyst.api.network.session import Session, SessionKind
-from cyst.api.network.traffic import TrafficProcessor, TrafficControl, TrafficPoint, TrafficOperation
+from cyst.api.network.traffic import Channel, TrafficProcessor, TrafficControl, TrafficPoint, TrafficOperation
 from cyst.api.utils.duration import Duration, secs
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
@@ -61,6 +61,8 @@ class Sighting:
 
 
 TRACE: List[Sighting] = []
+# The channel each sighting saw the message in
+CHANNELS: List[Optional[Channel]] = []
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -80,6 +82,7 @@ class Probe(TrafficProcessor):
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         TRACE.append(Sighting(self._node, control.point, message.type, message.src_ip, message.dst_ip))
+        CHANNELS.append(message.channel)
         return True, secs(0)
 
 
@@ -101,7 +104,7 @@ class Gateway(TrafficProcessor):
         pass
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
-        if isinstance(message, Request) and control.point == FWD and \
+        if message.type == MessageType.REQUEST and control.point == FWD and \
                 any(message.dst_ip in net for net in self._nets):
             try:
                 self.entered.append(control.enter_tunnel(self._tunnel))
@@ -190,6 +193,7 @@ class TunnelTestCase(unittest.TestCase):
 
     def configure(self, *gateways: ActiveServiceConfig) -> None:
         TRACE.clear()
+        CHANNELS.clear()
         self._env = Environment.create()
         # Bypassing private guards, like test_traffic_processing.py does.
         for description in TEST_SERVICES:
@@ -216,6 +220,7 @@ class TunnelTestCase(unittest.TestCase):
 
     def send(self, ip: IPAddress, service: str, session: Optional[Session] = None) -> Response:
         TRACE.clear()
+        CHANNELS.clear()
         self._attacker.execute_action(str(ip), service, self._echo, session=session)
         self._env.control.run()
         response = self._attacker.get_last_response()
@@ -275,6 +280,14 @@ class SiteToSiteTest(TunnelTestCase):
         self.assertFromTheServer(response)
         self.assertEqual(self.processor("gw_a.gateway").entered, [True])
         self.assertEqual(self.trace(), THROUGH_THE_TUNNEL)
+
+    def test_0004_on_the_way_it_is_in_a_channel(self):
+        # A processor between the gateways sees the tunnel's addresses, and that they are a channel's
+        self.send(SERVER_IP, "web")
+
+        seen = dict(zip(TRACE, CHANNELS))
+        self.assertIsNotNone(seen[Sighting("transit", FWD, REQ, GW_A_IP, GW_B_IP)])
+        self.assertIsNone(seen[Sighting("server", IN, REQ, CLIENT_IP, SERVER_IP)])
 
     def test_0001_traffic_elsewhere_is_routed(self):
         response = self.send(DMZ_IP, "web")

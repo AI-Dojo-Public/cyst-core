@@ -10,6 +10,7 @@ from cyst.api.network.session import Session, SessionKind
 from cyst.api.utils.duration import Duration, secs
 
 from cyst.platform.environment import travel
+from cyst.platform.environment.traffic import ProcessedMessageImpl
 from cyst.platform.environment.message import RequestImpl, ResponseImpl, MessageImpl, MessageType, SignalImpl
 
 if TYPE_CHECKING:
@@ -36,7 +37,11 @@ class EnvironmentMessagingImpl(PlatformMessaging):
                         session: Optional[Session] = None,
                         issued_tokens: Optional[List[str]] = None,
                         original_response: Optional[Response] = None):
-        # Let's abuse the duck typing and "cast" Request to RequestImpl
+        # A traffic processor replies to the request it processes with its view of it, which has no session: the reply
+        # goes back in the request's
+        if isinstance(request, ProcessedMessageImpl):
+            request = request.record
+            session = session or request.session
         if isinstance(request, RequestImpl):
             metadata = self._platform._platform_interface.create_metadata(request, MessageType.RESPONSE)
             response = ResponseImpl(request, status, content, session, issued_tokens, original_response,

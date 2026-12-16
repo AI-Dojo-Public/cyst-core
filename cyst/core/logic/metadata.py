@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Mapping, Optional, Set, Type, Union
 from cyst.api.configuration.logic.metadata import MetadataExtensionConfig
 from cyst.api.environment.message import Message, MessageType
 from cyst.api.environment.platform_interface import PlatformMetadata
-from cyst.api.logic.metadata import ExtensionInfo, FlowMetadata, Inheritance, Metadata, \
+from cyst.api.logic.metadata import Depth, ExtensionInfo, FlowMetadata, Inheritance, Metadata, \
     MetadataExtensionDescription, T, Visibility
 
 
@@ -16,7 +16,9 @@ flow_metadata_description = MetadataExtensionDescription(
     version="1.0.0",
     description="Network-level observations of a message: addresses, destination service and flows.",
     schema=FlowMetadata,
-    enabled_by_default=True
+    enabled_by_default=True,
+    # It names the destination service
+    depth=Depth.TRANSPORT
 )
 
 
@@ -104,8 +106,8 @@ class MetadataExtensionRegistry:
         return any(self.enabled_description(name) for name in extensions)
 
     def enabled_extensions(self) -> List[ExtensionInfo]:
-        return [ExtensionInfo(name, description.visibility) for name, description in self._descriptions.items()
-                if self._is_enabled(name)]
+        return [ExtensionInfo(name, description.visibility, description.depth)
+                for name, description in self._descriptions.items() if self._is_enabled(name)]
 
     def create(self, parent: Optional[Message] = None, message_type: Optional[MessageType] = None) -> 'MetadataImpl':
         metadata = MetadataImpl(self)
@@ -145,6 +147,14 @@ class MetadataImpl(PlatformMetadata):
 
     def has(self, extension: Union[str, Type[T]]) -> bool:
         return self._registry.enabled_description(extension) is not None
+
+    def name_of(self, extension: Union[str, Type[T]]) -> Optional[str]:
+        description = self._registry.enabled_description(extension)
+        return description.name if description else None
+
+    def depth_of(self, extension: Union[str, Type[T]]) -> Optional[Depth]:
+        description = self._registry.enabled_description(extension)
+        return description.depth if description and description.visibility == Visibility.OBSERVABLE else None
 
     def get(self, extension: Union[str, Type[T]]) -> Optional[T]:
         description = self._registry.enabled_description(extension)

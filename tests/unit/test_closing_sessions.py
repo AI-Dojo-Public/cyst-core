@@ -76,7 +76,7 @@ class Trigger(TrafficProcessor):
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         TRACE.append((self._node, control.point, message.type))
-        if self.on_request and isinstance(message, Request) and control.point == self.point:
+        if self.on_request and message.type == MessageType.REQUEST and control.point == self.point:
             on_request, self.on_request = self.on_request, None
             on_request()
         return True, secs(0)

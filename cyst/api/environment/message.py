@@ -309,6 +309,11 @@ class NetworkMessage(Message, ABC):
         only the values of their extensions change. Values are set by agents, by metadata providers (see
         :class:`cyst.api.environment.metadata_provider.MetadataProvider`) and by the platform.
 
+        Metadata are for observers and for evaluation, not for agents to act on: an agent may read the observables of
+        the messages it sends and receives, and set labels and hidden values on its requests, but its behaviour should
+        not depend on them. Logic that observes traffic, e.g., an IDS, is a traffic processor (see
+        :class:`cyst.api.network.traffic.TrafficProcessor`).
+
         :return: The metadata.
         """
 

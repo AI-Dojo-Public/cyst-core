@@ -4,10 +4,12 @@ from typing import TYPE_CHECKING, Any, List, NamedTuple, Optional, Type, Union
 
 from netaddr import IPAddress
 
+from cyst.api.environment.message import MessageType
 from cyst.api.environment.platform_interface import PlatformMetadata
 from cyst.api.environment.stores import Tracking
-from cyst.api.logic.metadata import T
-from cyst.api.network.traffic import TrafficControl, TrafficOperation, TrafficPoint, TrafficPort, TrafficProcessor
+from cyst.api.logic.metadata import Depth, ExtensionInfo, Metadata, T, Visibility
+from cyst.api.network.traffic import Channel, ProcessedMessage, TrafficControl, TrafficOperation, TrafficPoint, \
+    TrafficPort, TrafficProcessor
 from cyst.api.utils.duration import Duration, secs
 
 from cyst.platform.environment.message import MessageImpl
@@ -16,6 +18,99 @@ from cyst.platform.network.node import NodeImpl
 
 if TYPE_CHECKING:
     from cyst.platform.main import CYSTPlatform
+
+
+def depth_of(processor: TrafficProcessor) -> Depth:
+    return getattr(processor, "depth", Depth.NETWORK)
+
+
+class ProcessorMetadata(Metadata):
+    """The metadata of a message as a traffic processor sees them: the observable extensions down to its depth."""
+
+    def __init__(self, metadata: PlatformMetadata, depth: Depth):
+        self._metadata = metadata
+        self._depth = depth
+
+    def _visible(self, extension: Union[str, Type[T]]) -> bool:
+        depth = self._metadata.depth_of(extension)
+        return depth is not None and depth <= self._depth
+
+    def extensions(self) -> List[ExtensionInfo]:
+        return [e for e in self._metadata.extensions()
+                if e.visibility == Visibility.OBSERVABLE and e.depth <= self._depth]
+
+    def has(self, extension: Union[str, Type[T]]) -> bool:
+        return self._visible(extension)
+
+    def get(self, extension: Union[str, Type[T]]) -> Optional[T]:
+        return self._metadata.get(extension) if self._visible(extension) else None
+
+    def set(self, extension: Union[str, Type[T]], value: Optional[T]) -> None:
+        # Sealed: a processor sets metadata through TrafficControl.set_metadata
+        self._metadata.set(extension, value)
+
+
+class ProcessedMessageImpl(ProcessedMessage):
+    """A message as a traffic processor sees it, down to its depth, as it is on the wire at the processor's node."""
+
+    def __init__(self, message: MessageImpl, depth: Depth):
+        self._message = message
+        self._depth = depth
+        self._metadata = ProcessorMetadata(PlatformMetadata.cast_from(message.metadata), depth)
+
+    @property
+    def record(self) -> MessageImpl:
+        """The platform's record of the message, for the platform."""
+        return self._message
+
+    @property
+    def id(self) -> int:
+        return self._message.id
+
+    @property
+    def type(self) -> MessageType:
+        return self._message.type
+
+    @property
+    def src_ip(self) -> IPAddress:
+        return self._message.src_ip
+
+    @property
+    def dst_ip(self) -> IPAddress:
+        return self._message.dst_ip
+
+    @property
+    def ttl(self) -> int:
+        return self._message.ttl
+
+    @property
+    def channel(self) -> Optional[Channel]:
+        transit = self._message.transit
+        return Channel(transit.tunnel_kind) if transit and transit.in_tunnel else None
+
+    @property
+    def metadata(self) -> Metadata:
+        return self._metadata
+
+    @property
+    def src_service(self) -> Optional[str]:
+        return self._message.src_service if self._depth >= Depth.TRANSPORT else None
+
+    @property
+    def dst_service(self) -> Optional[str]:
+        return self._message.dst_service if self._depth >= Depth.TRANSPORT else None
+
+    @property
+    def presented_tokens(self) -> Optional[List[str]]:
+        return self._message.presented_tokens if self._depth >= Depth.APPLICATION else None
+
+    @property
+    def issued_tokens(self) -> Optional[List[str]]:
+        return self._message.issued_tokens if self._depth >= Depth.APPLICATION else None
+
+    def __str__(self) -> str:
+        return f"ProcessedMessage: [ID: {self.id}, Type: {self.type.name}, Source: {self.src_ip}, " \
+               f"Target: {self.dst_ip}, Channel: {self.channel}]"
 
 
 class TrafficControlImpl(TrafficControl):
@@ -77,6 +172,9 @@ class TrafficControlImpl(TrafficControl):
     def rewrite(self, src_ip: Optional[IPAddress] = None, src_service: Optional[str] = None,
                 dst_ip: Optional[IPAddress] = None, dst_service: Optional[str] = None) -> None:
         self._check(TrafficOperation.REWRITE, "rewrite")
+        if (src_service is not None or dst_service is not None) and depth_of(self._processor) < Depth.TRANSPORT:
+            raise RuntimeError(f"The traffic processor {type(self._processor).__name__} tried to rewrite services, "
+                               f"which it doesn't see below TRANSPORT depth.")
 
         # Changes the addressing the message carries from here on; what its sender gave stays.
         message = self._message
@@ -93,7 +191,18 @@ class TrafficControlImpl(TrafficControl):
 
     def set_metadata(self, extension: Union[str, Type[T]], value: Optional[T]) -> None:
         self._check(TrafficOperation.METADATA, "set_metadata")
-        PlatformMetadata.cast_from(self._message.metadata).set_observable(extension, value)
+        processor = type(self._processor).__name__
+        metadata = PlatformMetadata.cast_from(self._message.metadata)
+        name = metadata.name_of(extension)
+        if name is not None:
+            if name not in getattr(self._processor, "provides", frozenset()):
+                raise RuntimeError(f"The traffic processor {processor} set the metadata extension '{name}' without "
+                                   f"declaring it in its provides.")
+            depth = metadata.depth_of(extension)
+            if depth is not None and depth > depth_of(self._processor):
+                raise RuntimeError(f"The traffic processor {processor} set the metadata extension '{name}', which is "
+                                   f"deeper than it sees.")
+        metadata.set_observable(extension, value)
 
     def enter_tunnel(self, session_id: str) -> bool:
         self._check(TrafficOperation.TUNNEL, "enter_tunnel")
@@ -168,9 +277,9 @@ async def process_traffic(platform: CYSTPlatform, node: NodeImpl, message: Messa
         transit = message.transit
         transit.processing, transit.replied = True, False
         try:
-            # The processor gets the view services get, until processors get their own
-            result, processor_delay = await processor.process_traffic(platform._platform_interface.view_of(message),
-                                                                      control)
+            # The processor sees the message down to its depth
+            view = ProcessedMessageImpl(message, depth_of(processor))
+            result, processor_delay = await processor.process_traffic(view, control)
         finally:
             control.invalidate()
             replied = transit.replied

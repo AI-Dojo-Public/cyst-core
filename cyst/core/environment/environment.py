@@ -33,6 +33,7 @@ from cyst.api.environment.stores import DataStore
 from cyst.api.environment.message import Message, MessageType, Request, Response
 from cyst.api.logic.behavioral_model import BehavioralModel
 from cyst.api.network.node import Node
+from cyst.api.network.traffic import TrafficProcessor
 from cyst.api.host.service import Service, ActiveService
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.utils.counter import Counter
@@ -404,10 +405,28 @@ class _Environment(Environment, PlatformInterface):
         decisions = self._resolve_configured_services()
         # Process the rest in platform
         self._platform.configure(*self._general_configuration.get_configuration())
+        self._check_traffic_processors()
         # Then their infrastructure is prepared, before their run() is called
         self._deploy_configured_services(decisions)
 
         return self
+
+    def _check_traffic_processors(self) -> None:
+        """Every metadata extension a traffic processor reads must be enabled, and someone must be able to set it: a
+        metadata provider or a traffic processor that declares it."""
+        processors = [s for s in self._service_store.get_active_services() if isinstance(s, TrafficProcessor)]
+        provided = set(name for p in processors for name in getattr(p, "provides", frozenset()))
+        for namespace in self._live.of("cyst.metadata_providers"):
+            provided |= set(self._live.description("cyst.metadata_providers", namespace).provides)
+        for processor in processors:
+            for name in getattr(processor, "requires", frozenset()):
+                kind = type(processor).__name__
+                if not self._metadata_extensions.enabled_description(name):
+                    raise ConfigurationError(f"The traffic processor {kind} reads the metadata extension '{name}', "
+                                             f"which isn't enabled in the run.")
+                if name not in provided:
+                    raise ConfigurationError(f"The traffic processor {kind} reads the metadata extension '{name}', "
+                                             f"which no metadata provider or traffic processor sets.")
 
     def _resolve_configured_services(self) -> List[Tuple[str, Decision]]:
         """The deployment hook of each configured service. A service that can't have one raises."""
@@ -489,9 +508,6 @@ class _Environment(Environment, PlatformInterface):
 
     def process_response(self, response: MessageRecord, delay: Duration = secs(0)) -> None:
         self.messaging.send_message(response, delay)
-
-    def view_of(self, record: MessageRecord) -> Message:
-        return views.view_of(record)
 
     def record_of(self, message: Union[Message, MessageRecord]) -> MessageRecord:
         return views.record_of(message)

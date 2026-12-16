@@ -3,7 +3,7 @@ from deprecated.sphinx import versionadded, versionchanged
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from enum import Enum, auto
+from enum import Enum, IntEnum, auto
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Type, TypeVar, Union
 from flags import Flags
 from netaddr import IPAddress
@@ -162,6 +162,24 @@ class Inheritance(Enum):
     NONE = auto()
 
 
+@versionadded(version="0.7.0")
+class Depth(IntEnum):
+    """
+    How deep into a message one has to look to see something: a layer of the message as it travels. A traffic processor
+    sees down to its depth (see :class:`cyst.api.network.traffic.TrafficProcessor`), and a metadata extension is
+    observable from its depth on (see :class:`MetadataExtensionDescription`). Deeper is greater.
+
+    Possible values:
+        :NETWORK: The addresses, as a router sees them.
+        :TRANSPORT: Also the services, the stand-in for ports, as an L4 load balancer sees them.
+        :APPLICATION: Also the application's protocol, e.g., HTTP and its tokens, as a proxy that terminates it sees
+            them.
+    """
+    NETWORK = 1
+    TRANSPORT = 2
+    APPLICATION = 3
+
+
 class ExtensionInfo(NamedTuple):
     """
     A metadata extension enabled in the current run.
@@ -171,9 +189,13 @@ class ExtensionInfo(NamedTuple):
 
     :param visibility: The visibility of the extension's values.
     :type visibility: Visibility
+
+    :param depth: The depth from which the extension is observable.
+    :type depth: Depth
     """
     name: str
     visibility: Visibility
+    depth: Depth = Depth.APPLICATION
 
 
 @dataclass
@@ -220,6 +242,11 @@ class MetadataExtensionDescription(PluginDescription):
         :class:`cyst.api.configuration.logic.metadata.MetadataConfig` or the `CYST_METADATA_EXTENSIONS` environment
         variable.
     :type enabled_by_default: bool
+
+    :param depth: How deep into a message one has to look to observe the extension's values: a traffic processor sees
+        them only if its depth is at least this one, e.g., HTTP headers only from APPLICATION. Agents, behavioral models
+        and services see them regardless. Not used with hidden extensions, which nobody inside the simulation sees.
+    :type depth: Depth
     """
     name: str
     version: str
@@ -230,6 +257,7 @@ class MetadataExtensionDescription(PluginDescription):
     inherit: Optional[Callable[[Any, MessageType], Any]] = None
     merge: Optional[Callable[[Any, Any], Any]] = None
     enabled_by_default: bool = False
+    depth: Depth = Depth.APPLICATION
 
     @property
     @versionadded(version="0.7.0")

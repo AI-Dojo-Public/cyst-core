@@ -122,3 +122,9 @@ def record_of(message: Union[MessageRecord, Message]) -> MessageRecord:
     if isinstance(message, MessageRecord):
         return message
     raise ValueError(f"Not a request or a response the environment knows: {type(message).__name__}.")
+
+
+def unwrapped(message: Any) -> Any:
+    """The record behind a view the core made; anything else as it is, e.g., a traffic processor's view, which the
+    platform made and unwraps itself."""
+    return message._record if isinstance(message, _NetworkView) else message

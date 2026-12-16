@@ -18,7 +18,7 @@ from netaddr import IPAddress, IPNetwork
 from cyst.api.configuration import NodeConfig, RouterConfig, PassiveServiceConfig, ActiveServiceConfig, \
     InterfaceConfig, ConnectionConfig, AccessLevel, FirewallConfig, FirewallChainConfig
 from cyst.api.environment.environment import Environment
-from cyst.api.environment.message import Message, Request, Response, StatusOrigin, StatusValue
+from cyst.api.environment.message import Message, MessageType, Request, Response, StatusOrigin, StatusValue
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import ActiveServiceDescription, Service
@@ -55,10 +55,10 @@ class SourceNat(TrafficProcessor):
         pass
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
-        if isinstance(message, Request) and control.point == TrafficPoint.OUTGOING:
+        if message.type == MessageType.REQUEST and control.point == TrafficPoint.OUTGOING:
             self._connections[message.id] = message.src_ip
             control.rewrite(src_ip=self._address)
-        elif isinstance(message, Response) and message.id in self._connections:
+        elif message.type == MessageType.RESPONSE and message.id in self._connections:
             control.rewrite(dst_ip=self._connections.pop(message.id))
         return True, secs(0)
 
@@ -76,7 +76,7 @@ class SourceProbe(TrafficProcessor):
         pass
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
-        if isinstance(message, Request) and control.point == TrafficPoint.INCOMING:
+        if message.type == MessageType.REQUEST and control.point == TrafficPoint.INCOMING:
             self.sources.append(message.src_ip)
         return True, secs(0)
 

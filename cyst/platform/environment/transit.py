@@ -157,6 +157,11 @@ class Transit:
         """Whether the message is in a session's tunnel."""
         return len(self._layers) > 1
 
+    @property
+    def tunnel_kind(self) -> Optional[SessionKind]:
+        """The kind of the session whose tunnel the message is in where it is, the top one; None outside tunnels."""
+        return self._layers[-1].kind if self.in_tunnel else None
+
     def enter_tunnel(self, layer: Layer) -> None:
         """The message enters a tunnel: the tunnel's layer is on top from now on."""
         self._layers.append(layer)

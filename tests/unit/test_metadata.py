@@ -50,7 +50,8 @@ from cyst.api.environment.metadata_provider import MetadataProvider, MetadataPro
 from cyst.api.environment.platform_interface import PlatformMetadata
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import Service
-from cyst.api.logic.metadata import Metadata, MetadataExtensionDescription, ExtensionInfo, Visibility, Inheritance, \
+from cyst.api.logic.metadata import Depth, Metadata, MetadataExtensionDescription, ExtensionInfo, Visibility, \
+    Inheritance, \
     FlowMetadata
 from cyst.api.network.firewall import FirewallPolicy, FirewallChainType
 from cyst.api.utils.duration import secs
@@ -123,7 +124,7 @@ never_description = MetadataExtensionDescription(
 )
 
 BUILTIN_EXTENSIONS = {
-    ExtensionInfo("cyst:flow", Visibility.OBSERVABLE),
+    ExtensionInfo("cyst:flow", Visibility.OBSERVABLE, Depth.TRANSPORT),
 }
 
 ENABLED_EXTENSIONS = BUILTIN_EXTENSIONS | {
@@ -253,9 +254,10 @@ class MetadataAgentViewTest(EnvironmentTestCase):
         self.assertEqual(set(extensions), ENABLED_EXTENSIONS)
         for info in extensions:
             self.assertIsInstance(info, ExtensionInfo)
-            name, visibility = info
+            name, visibility, depth = info
             self.assertEqual(info.name, name)
             self.assertEqual(info.visibility, visibility)
+            self.assertEqual(info.depth, depth)
 
     def test_0003_has_means_enabled_regardless_of_visibility(self):
         self.assertTrue(self.md.has("test:observed"))
