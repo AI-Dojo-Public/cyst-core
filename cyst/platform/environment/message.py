@@ -1,8 +1,10 @@
 from copy import deepcopy
-from typing import Any, List, Optional, Union, Type, Dict, Callable
+from typing import Any, List, Optional, Union, Dict, Callable, Type
 from netaddr import *
 
-from cyst.api.environment.message import MessageType, Message, Request, Response, Status, Timeout, T, Signal, ComponentState
+from cyst.api.environment.message import MessageType, Message, Request, Response, Status, Timeout, Signal, \
+    ComponentState, T
+from cyst.api.environment.platform_interface import Envelope, MessageRecord
 from cyst.api.host.service import ActiveService
 from cyst.api.logic.action import Action
 from cyst.api.logic.metadata import Metadata
@@ -13,41 +15,33 @@ from cyst.api.utils.duration import Duration
 from cyst.platform.environment.transit import Addressing, Transit, DEFAULT_TTL
 
 
-# TODO No repeated encapsulation of content yet
-class Content:
-    def __init__(self, encrypted_for=None, tokens=None, data=None):
-        self._encrypted_for = encrypted_for
-        self._tokens = tokens
-        self._data = data
-
-
-class MessageImpl(Message):
+class MessageImpl(MessageRecord):
+    """
+    A request or a response as the platform keeps it: the platform's record of a message. Services and models get views
+    of it, which the core makes.
+    """
     def __init__(self, type: MessageType, src_ip: IPAddress = None, dst_ip: IPAddress = None,
-                 dst_service: str = "", session: Session = None,
-                 tokens: Optional[List[str]] = None, force_id: int = -1,
+                 dst_service: str = "", session: Session = None, force_id: int = -1,
                  *, metadata: Metadata) -> None:
 
         super(MessageImpl, self).__init__()
 
         # Messages are globally indexed so that they can be ordered and are unique
-        if force_id == -1:
-            # Timeout is retaining its own counter, because it messes up the IDs if it is used extensively.
-            self._id = Counter().get("timeout" if type == MessageType.TIMEOUT else "message")
-        else:
-            self._id = force_id
+        self._id = Counter().get("message") if force_id == -1 else force_id
 
         self._type = type
         # The addressing as the sender gave it. The platform fills in the source when the message is sent.
         self._intent = Addressing(src_ip, "", dst_ip, dst_service)
         self._session = session
-        self._tokens = list(tokens or [])
 
         # The message's travel, once it travels (see transit.py)
         self._transit: Optional[Transit] = None
 
         # Metadata are created by the core (PlatformInterface.create_metadata) and never replaced
         self._metadata = metadata
-        self._platform_specific: Dict[str, Any] = {}
+        self._envelope = Envelope()
+        # Where the message truly left from: the platform fills it in when it is sent
+        self._origin_ip: Optional[IPAddress] = None
 
     @property
     def id(self) -> int:
@@ -77,9 +71,41 @@ class MessageImpl(Message):
         return self._intent
 
     def fill_src_ip(self, value: IPAddress) -> None:
-        """Sets the source address of the sender, when the message is sent."""
+        """Sets the source address of the sender, when the message is sent: the true origin, and the claimed source
+        as long as nothing claims another one."""
+        self._origin_ip = value
         self._intent.src_ip = value
         self.set_src_ip(value)
+
+    @property
+    def origin_ip(self) -> Optional[IPAddress]:
+        return self._origin_ip
+
+    @property
+    def origin_service(self) -> str:
+        sender = self._envelope.sender
+        return sender.service_name if sender and self._type == MessageType.REQUEST else self._intent.src_service
+
+    # The fields of the other type of message, unless a subclass has them
+    @property
+    def action(self) -> Optional[Action]:
+        return None
+
+    @property
+    def presented_tokens(self) -> Optional[List[str]]:
+        return None
+
+    @property
+    def status(self) -> Optional[Status]:
+        return None
+
+    @property
+    def content(self) -> Optional[Any]:
+        return None
+
+    @property
+    def issued_tokens(self) -> Optional[List[str]]:
+        return None
 
     def set_addressing(self, addressing: Addressing) -> None:
         """Replaces the addressing, as the sender gave it and where the message is."""
@@ -133,14 +159,10 @@ class MessageImpl(Message):
     def session(self, value: Session) -> None:
         self._session = value
 
-    @property
-    def tokens(self) -> List[str]:
-        return self._tokens
-
     def __str__(self) -> str:
-        result = "Message: [ID: {}, Type: {}, Origin: {}, Source: {}, Target: {}, Session: {}, Tokens: {}]"\
+        result = "Message: [ID: {}, Type: {}, Origin: {}, Source: {}, Target: {}, Session: {}]"\
                  .format(self.id, self.type.name, self._transit.origin if self._transit else None, self.src_ip,
-                         self.dst_ip, self.session, self.tokens)
+                         self.dst_ip, self.session)
         return result
 
     def __lt__(self, other) -> bool:
@@ -150,7 +172,8 @@ class MessageImpl(Message):
             return self.id < other.id
 
     @property
-    def ttl(self):
+    def ttl(self) -> int:
+        """The time-to-live: the platform's own, not a part of the message's layers."""
         return self._transit.ttl if self._transit else DEFAULT_TTL
 
     @property
@@ -158,8 +181,8 @@ class MessageImpl(Message):
         return self._metadata
 
     @property
-    def platform_specific(self) -> Dict[str, Any]:
-        return self._platform_specific
+    def envelope(self) -> Envelope:
+        return self._envelope
 
     @staticmethod
     def cast_from(o: Message) -> 'MessageImpl':
@@ -168,16 +191,10 @@ class MessageImpl(Message):
         else:
             raise ValueError("Malformed underlying object passed with the Message interface")
 
-    def cast_to(self, type: Type[T]) -> T:
-        if isinstance(self, type):
-            return self #MYPY: if this works, then probably ignore
-        else:
-            raise ValueError("Casting to a wrong derived type")
 
-
-class RequestImpl(MessageImpl, Request):
+class RequestImpl(MessageImpl):
     def __init__(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Action = None,
-                 session: Session = None, tokens: Optional[List[str]] = None,
+                 session: Session = None, presented_tokens: Optional[List[str]] = None,
                  original_request: Optional[Request] = None, *, metadata: Metadata):
 
         if type(dst_ip) is str:
@@ -190,12 +207,13 @@ class RequestImpl(MessageImpl, Request):
         if not _session and original_request:
             _session = original_request.session
 
-        _tokens = tokens
-        if not _tokens and original_request:
-            _tokens = original_request.tokens
+        _presented = presented_tokens
+        if not _presented and original_request:
+            _presented = original_request.presented_tokens
 
         super(RequestImpl, self).__init__(MessageType.REQUEST, None, dst_ip, dst_service,
-                                          session=_session, tokens=_tokens, metadata=metadata)
+                                          session=_session, metadata=metadata)
+        self._presented = list(_presented or [])
 
         if original_request:
             self.src_service = original_request.src_service
@@ -210,11 +228,15 @@ class RequestImpl(MessageImpl, Request):
     def action(self, value):
         self._action = value
 
+    @property
+    def presented_tokens(self) -> List[str]:
+        return self._presented
+
     def __str__(self) -> str:
         origin = self._transit.origin if self._transit else None
-        result = "Request: [ID: {}, Type: {}, Origin: {}, Source: {}, Target: {}, Destination service: {}, Source service: {}, Action: {}, Session: {}, Tokens: {}]"\
+        result = "Request: [ID: {}, Type: {}, Origin: {}, Source: {}, Target: {}, Destination service: {}, Source service: {}, Action: {}, Session: {}, Presented tokens: {}]"\
                    .format(self.id, self.type.name, origin.ip if origin else None, self.src_ip, self.dst_ip, self.dst_service, self.src_service, self.action.id,
-                           self.session, self.tokens)
+                           self.session, self.presented_tokens)
         return result
 
     @staticmethod
@@ -225,24 +247,27 @@ class RequestImpl(MessageImpl, Request):
             raise ValueError("Malformed underlying object passed with the Request interface")
 
 
-class ResponseImpl(MessageImpl, Response):
+class ResponseImpl(MessageImpl):
     def __init__(self, request: MessageImpl, status: Status = None,
                  content: Any = None, session: Session = None,
-                 tokens: Optional[List[str]] = None,
+                 issued_tokens: Optional[List[str]] = None,
                  original_response: Optional[Response] = None, *, metadata: Metadata) -> None:
 
         # A response goes from where its request is addressed to where it came from, by the request's own addressing
         # at the point it has reached, under any layers of sessions.
         answered = request.transit.inner if request.transit else request.intent
         super(ResponseImpl, self).__init__(MessageType.RESPONSE, answered.dst_ip, answered.src_ip,
-                                           session=session, tokens=tokens, force_id=request.id, metadata=metadata)
+                                           session=session, force_id=request.id, metadata=metadata)
+        self._issued = list(issued_tokens or [])
 
         self._status = status
         self._content = content
-        if isinstance(request, Request):
+        if isinstance(request, MessageImpl) and request.type == MessageType.REQUEST:
             self._action = request.action
         else:
             raise RuntimeError("Attempting to create a response from non-request Message")
+        # It truly leaves from where its request is addressed
+        self._origin_ip = answered.dst_ip
         # Response switches the source and destination services
         self._intent.src_service = answered.dst_service
         self._intent.dst_service = answered.src_service
@@ -252,13 +277,14 @@ class ResponseImpl(MessageImpl, Response):
         if request.transit:
             self._transit = Transit.for_response(self._intent, request.transit, request.intent)
 
-        # Its own copy of the platform-specific information, not the request's
-        self._platform_specific = dict(request.platform_specific)
+        # The request's envelope, as a copy: the response goes back to the request's sender, and the platform finds its
+        # own data on it, but changing one doesn't change the other
+        self._envelope = Envelope(request.envelope.sender, dict(request.envelope.platform_data))
 
     def __str__(self) -> str:
         origin = self._transit.origin if self._transit else None
-        result = "Response: [ID: {}, Type: {}, Origin: {}, Source: {}, Target: {}, Status: {}, Content: {}, Session: {}, Tokens: {}]"\
-                   .format(self.id, self.type.name, origin.ip if origin else None, self.src_ip, self.dst_ip, self._status, self._content, self.session, self.tokens)
+        result = "Response: [ID: {}, Type: {}, Origin: {}, Source: {}, Target: {}, Status: {}, Content: {}, Session: {}, Issued tokens: {}]"\
+                   .format(self.id, self.type.name, origin.ip if origin else None, self.src_ip, self.dst_ip, self._status, self._content, self.session, self.issued_tokens)
         return result
 
     @property
@@ -276,6 +302,10 @@ class ResponseImpl(MessageImpl, Response):
     @property
     def content(self):
         return self._content
+
+    @property
+    def issued_tokens(self) -> List[str]:
+        return self._issued
 
     @staticmethod
     def cast_from(o: Response) -> 'ResponseImpl':
@@ -295,17 +325,29 @@ class ResponseImpl(MessageImpl, Response):
                 setattr(result, k, deepcopy(v, memodict))
         return result
 
-class TimeoutImpl(MessageImpl, Timeout):
+class TimeoutImpl(Timeout):
 
     def __init__(self, callback: Union[ActiveService, Callable[[Message], None]], start_time: float,
-                 duration: Duration, parameter: Optional[Any],
-                 *, metadata: Metadata):
-        super(TimeoutImpl, self).__init__(MessageType.TIMEOUT, metadata=metadata)
-
+                 duration: Duration, parameter: Optional[Any]):
+        # Timeouts have their own counter, so that many of them don't make the IDs of messages jump
+        self._id = Counter().get("timeout")
         self._start_time = start_time
         self._duration = duration
         self._parameter = parameter
         self._callback = callback
+
+    @property
+    def id(self) -> int:
+        return self._id
+
+    @property
+    def type(self) -> MessageType:
+        return MessageType.TIMEOUT
+
+    def cast_to(self, type: Type[T]) -> T:
+        if isinstance(self, type):
+            return self
+        raise ValueError(f"A {self.type.name.lower()} can't be cast to {type.__name__}.")
 
     @property
     def start_time(self) -> float:
@@ -338,12 +380,12 @@ class TimeoutImpl(MessageImpl, Timeout):
         if isinstance(o, TimeoutImpl):
             return o
         else:
-            raise ValueError("Malformed underlying object passed with the Request interface")
+            raise ValueError("Malformed underlying object passed with the Timeout interface")
 
 
 class SignalImpl(Signal):
     def __init__(self, signal_origin: str, state: ComponentState, effect_origin: str, effect_message: Optional[int],
-                 effect_description: str, effect_parameters: Optional[Dict[str, Any]], *, metadata: Metadata):
+                 effect_description: str, effect_parameters: Optional[Dict[str, Any]]):
         self._signal_origin = signal_origin
         self._state = state
         self._effect_origin = effect_origin
@@ -351,8 +393,6 @@ class SignalImpl(Signal):
         self._effect_description = effect_description
         self._effect_parameters = effect_parameters if effect_parameters else {}
         self._id = Counter().get("message")
-        self._local_ip = IPAddress("127.0.0.1")
-        self._metadata = metadata
 
     @property
     def signal_origin(self) -> str:
@@ -386,41 +426,7 @@ class SignalImpl(Signal):
     def type(self) -> MessageType:
         return MessageType.SIGNAL
 
-    @property
-    def src_ip(self) -> Optional[IPAddress]:
-        return self._local_ip
-
-    @property
-    def dst_ip(self) -> Optional[IPAddress]:
-        return self._local_ip
-
-    @property
-    def src_service(self) -> Optional[str]:
-        return ""
-
-    @property
-    def dst_service(self) -> str:
-        return ""
-
-    @property
-    def session(self) -> Optional[Session]:
-        return None
-
-    @property
-    def tokens(self) -> List[str]:
-        return []
-
-    @property
-    def ttl(self) -> int:
-        return 0
-
-    @property
-    def metadata(self) -> Metadata:
-        return self._metadata
-
-    @property
-    def platform_specific(self) -> Dict[str, Any]:
-        return {}
-
     def cast_to(self, type: Type[T]) -> T:
-        raise ValueError("Cannot cast a signal to a message of a different type")
+        if isinstance(self, type):
+            return self
+        raise ValueError(f"A {self.type.name.lower()} can't be cast to {type.__name__}.")

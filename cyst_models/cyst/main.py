@@ -14,6 +14,7 @@ from cyst.api.logic.composite_action import CompositeActionManager
 from cyst.api.host.service import Service
 from cyst.api.logic.context import Context, ContextKind, ContextState
 from cyst.api.network.node import Node
+from cyst.api.utils.description import describe_data, describe_node
 from cyst.api.utils.duration import Duration, msecs
 
 
@@ -89,8 +90,9 @@ class CYSTModel(BehavioralModel):
         self._action_store.add(ActionDescription(id="cyst:host:inspect",
                                                  type=ActionType.DIRECT,
                                                  platform=[PlatformSpecification(PlatformType.SIMULATED_TIME, "CYST"), PlatformSpecification(PlatformType.REAL_TIME, "CYST")],
-                                                 description="Inspect the node: its interfaces and services. Locally, "
-                                                             "or through a session ending on the node.",
+                                                 description="Inspect the node: a description of its "
+                                                             "interfaces and passive services. Locally, or through "
+                                                             "a session ending on the node.",
                                                  parameters=[]))
 
         self._action_store.add(ActionDescription(id="cyst:host:get_services",
@@ -262,9 +264,9 @@ class CYSTModel(BehavioralModel):
             return msecs(20), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
                                                                               StatusDetail.AUTHENTICATION_NEXT),
                                                               contexts.get_challenge(context), session=message.session,
-                                                              tokens=tokens)
+                                                              issued_tokens=tokens)
         return msecs(20), self._messaging.create_response(message, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS),
-                                                          "Authorized", session=message.session, tokens=tokens)
+                                                          "Authorized", session=message.session, issued_tokens=tokens)
 
     def process_identity_assume(self, message: Request, node: Node) -> Tuple[Duration, Response]:
         # Under the context at the end of the session the request came through, e.g., a shell: the assumed identity
@@ -306,7 +308,7 @@ class CYSTModel(BehavioralModel):
                                                              error, session=message.session)
 
         return msecs(40), self._messaging.create_response(message, Status(StatusOrigin.NODE, StatusValue.SUCCESS),
-                                                          node, session=message.session)
+                                                          describe_node(node), session=message.session)
 
     def process_host_get_services(self, message: Request, node: Node) -> Tuple[Duration, Response]:
         services = []
@@ -372,8 +374,9 @@ class CYSTModel(BehavioralModel):
         service, context, path, refused = self._data_request(message, node)
         if refused:
             return refused
+        listing = self._configuration.data.list(node, path, service)
         return self._respond(message, StatusOrigin.SERVICE, StatusValue.SUCCESS,
-                             content=self._configuration.data.list(node, path, service))
+                             content=[(at, describe_data(data)) for at, data in listing])
 
     def process_data_read(self, message: Request, node: Node) -> Tuple[Duration, Response]:
         service, context, path, refused = self._data_request(message, node)

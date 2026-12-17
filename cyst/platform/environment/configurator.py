@@ -170,7 +170,8 @@ class Configurator:
         self._provider_instances.setdefault(provider_cfg.ref, []).append(provider)
         return provider
 
-    def _scheme_of(self, scheme_cfg: Union[str, AccessSchemeConfig], service_id: str) -> AccessScheme:
+    def _scheme_of(self, scheme_cfg: Union[str, AccessSchemeConfig], service_id: str,
+                   service_name: str) -> AccessScheme:
         """The access scheme of a service, its own, with its local providers."""
         scheme_cfg = self._config(scheme_cfg)
         key = (service_id, scheme_cfg.ref)
@@ -182,7 +183,7 @@ class Configurator:
                 provider = self._provider_of(provider_cfg, service_id)
                 # A local factor of a service's scheme is the service's own provider, even if not listed as provided
                 if not self._shared(self._config(provider_cfg)):
-                    AuthenticationProviderImpl.cast_from(provider).set_service(service_id)
+                    AuthenticationProviderImpl.cast_from(provider).set_service(service_id, service_name)
                 access.add_provider_to_scheme(provider, scheme)
         return self._access_instances[key]
 
@@ -411,7 +412,8 @@ class Configurator:
                                                     service=s)
 
         for scheme in service.access_schemes:
-            self._platform.configuration.service.set_scheme(s.passive_service, self._scheme_of(scheme, service_id))
+            self._platform.configuration.service.set_scheme(s.passive_service,
+                                                            self._scheme_of(scheme, service_id, s.name))
 
         for prov in service.authentication_providers:
             self._platform.configuration.service.provides_auth(s, self._provider_of(prov, service_id))

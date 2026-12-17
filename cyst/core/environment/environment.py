@@ -19,19 +19,21 @@ from cyst.api.environment.plugins import EnvironmentPlugins
 from cyst.api.environment.control import EnvironmentState, EnvironmentControl
 from cyst.api.environment.configuration import EnvironmentConfiguration, GeneralConfiguration, RuntimeConfiguration
 from cyst.api.environment.data_model import ActionModel
+from cyst.core.environment import views
 from cyst.core.environment.action_records import record_response
 from cyst.api.environment.infrastructure import EnvironmentInfrastructure
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.metadata_provider import MetadataProviderDescription
 from cyst.api.logic.metadata import MetadataExtensionDescription
 from cyst.api.environment.platform import Platform
-from cyst.api.environment.platform_interface import PlatformInterface, PlatformMetadata
+from cyst.api.environment.platform_interface import MessageRecord, PlatformInterface, PlatformMetadata
 from cyst.api.environment.platform_specification import PlatformSpecification, PlatformType
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.environment.stores import DataStore
 from cyst.api.environment.message import Message, MessageType, Request, Response
 from cyst.api.logic.behavioral_model import BehavioralModel
 from cyst.api.network.node import Node
+from cyst.api.network.traffic import TrafficProcessor
 from cyst.api.host.service import Service, ActiveService
 from cyst.api.configuration.configuration import ConfigItem
 from cyst.api.utils.counter import Counter
@@ -403,10 +405,28 @@ class _Environment(Environment, PlatformInterface):
         decisions = self._resolve_configured_services()
         # Process the rest in platform
         self._platform.configure(*self._general_configuration.get_configuration())
+        self._check_traffic_processors()
         # Then their infrastructure is prepared, before their run() is called
         self._deploy_configured_services(decisions)
 
         return self
+
+    def _check_traffic_processors(self) -> None:
+        """Every metadata extension a traffic processor reads must be enabled, and someone must be able to set it: a
+        metadata provider or a traffic processor that declares it."""
+        processors = [s for s in self._service_store.get_active_services() if isinstance(s, TrafficProcessor)]
+        provided = set(name for p in processors for name in getattr(p, "provides", frozenset()))
+        for namespace in self._live.of("cyst.metadata_providers"):
+            provided |= set(self._live.description("cyst.metadata_providers", namespace).provides)
+        for processor in processors:
+            for name in getattr(processor, "requires", frozenset()):
+                kind = type(processor).__name__
+                if not self._metadata_extensions.enabled_description(name):
+                    raise ConfigurationError(f"The traffic processor {kind} reads the metadata extension '{name}', "
+                                             f"which isn't enabled in the run.")
+                if name not in provided:
+                    raise ConfigurationError(f"The traffic processor {kind} reads the metadata extension '{name}', "
+                                             f"which no metadata provider or traffic processor sets.")
 
     def _resolve_configured_services(self) -> List[Tuple[str, Decision]]:
         """The deployment hook of each configured service. A service that can't have one raises."""
@@ -480,16 +500,19 @@ class _Environment(Environment, PlatformInterface):
 
     # ------------------------------------------------------------------------------------------------------------------
     # An interface between the environment and a platform
-    def execute_task(self, task: Message, service: Optional[Service] = None, node: Optional[Node] = None,
-                     delay: Duration = secs(0)) -> None:
+    def execute_task(self, task: Union[MessageRecord, Message], service: Optional[Service] = None,
+                     node: Optional[Node] = None, delay: Duration = secs(0)) -> None:
         heappush(self._executables, (self._platform.clock.current_time() + delay.to_float(), Counter().get("msg"), task,
                                      service, node))
         self._tasks.activity()
 
-    def process_response(self, response: Response, delay: Duration = secs(0)) -> None:
+    def process_response(self, response: MessageRecord, delay: Duration = secs(0)) -> None:
         self.messaging.send_message(response, delay)
 
-    def create_metadata(self, parent: Optional[Message] = None,
+    def record_of(self, message: Union[Message, MessageRecord]) -> MessageRecord:
+        return views.record_of(message)
+
+    def create_metadata(self, parent: Optional[Union[MessageRecord, Message]] = None,
                         message_type: Optional[MessageType] = None) -> PlatformMetadata:
         return self._metadata_extensions.create(parent, message_type)
 
@@ -520,7 +543,7 @@ class _Environment(Environment, PlatformInterface):
         if task.cancelled() or self._retrieve_fault(task):
             return
         delay, response = task.result()
-        self.process_response(response, delay)
+        self.process_response(views.record_of(response), delay)
 
     def _finalize_process_message(self, message: Message, caller_id: str, task: asyncio.Task) -> None:
         if task.cancelled() or self._retrieve_fault(task):
@@ -613,16 +636,16 @@ class _Environment(Environment, PlatformInterface):
             if composite:
                 self._cam.incoming_message(message)
             elif target:
-                caller_id = ""
-                if message.type == MessageType.RESPONSE:
-                    caller_id = message.platform_specific["caller_id"] if "caller_id" in message.platform_specific else ""
-                    message.platform_specific.clear()
-                self._spawn(target.process_message(message),
+                # The service a response goes back to, for pausing on it
+                sender = message.envelope.sender if message.type == MessageType.RESPONSE else None
+                caller_id = sender.service_id if sender else ""
+                # The service gets its view of a request or a response; a timeout or a signal as it is
+                self._spawn(target.process_message(views.view_of(message)),
                             functools.partial(self._finalize_process_message, message, caller_id))
             else:
-                request = message.cast_to(Request)
-                self._spawn(self._behavioral_models[request.action.namespace].action_effect(request, node),
-                            self._process_finalized_task)
+                # The model at the request's destination gets its view, with the request's true origin
+                self._spawn(self._behavioral_models[message.action.namespace].action_effect(
+                    views.view_of(message, model=True), node), self._process_finalized_task)
 
         if ExternalResourcesImpl.cast_from(self._environment_resources.external).collect_at(now):
             delivered = True

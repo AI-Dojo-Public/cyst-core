@@ -190,7 +190,7 @@ class ContextTestCase(unittest.TestCase):
             action.parameters[name].value = value
         if action_id == "cyst:compound:session_after_exploit":
             action.set_exploit(self._env.resources.exploit_store.get_exploit(id="http_exploit")[0])
-        self.attacker.execute_action(target, service, action, session=session, tokens=tokens)
+        self.attacker.execute_action(target, service, action, session=session, presented_tokens=tokens)
         result, state, _ = self._env.control.run()
         self.assertEqual((result, state), (True, EnvironmentState.PAUSED))
         return self.attacker.get_last_response()
@@ -367,7 +367,7 @@ class TokenTest(ContextTestCase):
         response = self.login()
 
         self.assertEqual(response.status, Status(StatusOrigin.SERVICE, StatusValue.SUCCESS))
-        self.assertEqual(len(response.tokens), 1)
+        self.assertEqual(len(response.issued_tokens), 1)
         self.assertIsNone(response.session)
 
     def test_0001_a_failed_login_issues_nothing(self):
@@ -375,10 +375,10 @@ class TokenTest(ContextTestCase):
 
         self.assertEqual(response.status, Status(StatusOrigin.SERVICE, StatusValue.FAILURE,
                                                  StatusDetail.AUTHENTICATION_NOT_APPLICABLE))
-        self.assertEqual(response.tokens, [])
+        self.assertEqual(response.issued_tokens, [])
 
     def test_0002_the_token_is_valid_where_its_issuer_authenticates(self):
-        [token] = self.login().tokens
+        [token] = self.login().issued_tokens
 
         self.assertEqual(self.token_identities("webapp", [token]), ["user1"])
         # The shop verifies the same password, but through its own provider: the webapp's cookie means nothing there
@@ -386,14 +386,14 @@ class TokenTest(ContextTestCase):
         self.assertEqual(self.token_identities("ssh", [token]), [])
 
     def test_0003_a_token_does_not_change_what_a_request_is_performed_under(self):
-        [token] = self.login().tokens
+        [token] = self.login().issued_tokens
 
         content = self.send("192.168.0.2", "webapp", "ctx:whoami", tokens=[token]).content
         self.assertEqual((content["as"], content["tokens"]), (("Anonymous", Level.NONE), ["user1"]))
 
     def test_0004_a_copy_works(self):
         # Whoever holds the token can use it: a cookie read from a browser profile is the same string
-        stolen = "".join(self.login().tokens[0])
+        stolen = "".join(self.login().issued_tokens[0])
 
         self.assertEqual(self.token_identities("webapp", [stolen]), ["user1"])
 
@@ -401,7 +401,7 @@ class TokenTest(ContextTestCase):
         self.assertEqual(self.token_identities("webapp", ["forged"]), [])
 
     def test_0006_a_logged_out_token(self):
-        [token] = self.login().tokens
+        [token] = self.login().issued_tokens
 
         self.send("192.168.0.2", "webapp", "ctx:logout", tokens=[token])
 

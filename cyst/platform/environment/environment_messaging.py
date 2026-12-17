@@ -4,40 +4,48 @@ from netaddr import IPAddress
 from typing import TYPE_CHECKING, Optional, Any, Union, Dict, List
 
 from cyst.api.environment.message import Request, Response, Status, Message, ComponentState, Signal
-from cyst.api.environment.messaging import EnvironmentMessaging
+from cyst.api.environment.platform_interface import PlatformMessaging
 from cyst.api.logic.action import Action
 from cyst.api.network.session import Session, SessionKind
 from cyst.api.utils.duration import Duration, secs
 
 from cyst.platform.environment import travel
+from cyst.platform.environment.traffic import ProcessedMessageImpl
 from cyst.platform.environment.message import RequestImpl, ResponseImpl, MessageImpl, MessageType, SignalImpl
 
 if TYPE_CHECKING:
     from cyst.platform.main import CYSTPlatform
 
 
-class EnvironmentMessagingImpl(EnvironmentMessaging):
+class EnvironmentMessagingImpl(PlatformMessaging):
     def __init__(self, platform: CYSTPlatform):
         self._platform = platform
 
     def send_message(self, message: Message, delay: Duration = secs(0)) -> None:
-        travel.send_message(self._platform, MessageImpl.cast_from(message), delay)
+        # A timeout doesn't travel, it only waits in the queue
+        travel.send_message(self._platform, message if message.type == MessageType.TIMEOUT
+                            else MessageImpl.cast_from(message), delay)
 
     def create_request(self, dst_ip: Union[str, IPAddress], dst_service: str = "", action: Optional[Action] = None,
                        session: Optional[Session] = None,
-                       tokens: Optional[List[str]] = None,
+                       presented_tokens: Optional[List[str]] = None,
                        original_request: Optional[Request] = None) -> Request:
         metadata = self._platform._platform_interface.create_metadata(original_request, MessageType.REQUEST)
-        return RequestImpl(dst_ip, dst_service, action, session, tokens, original_request, metadata=metadata)
+        return RequestImpl(dst_ip, dst_service, action, session, presented_tokens, original_request, metadata=metadata)
 
     def create_response(self, request: Request, status: Status, content: Optional[Any] = None,
                         session: Optional[Session] = None,
-                        tokens: Optional[List[str]] = None,
+                        issued_tokens: Optional[List[str]] = None,
                         original_response: Optional[Response] = None):
-        # Let's abuse the duck typing and "cast" Request to RequestImpl
+        # A traffic processor replies to the request it processes with its view of it, which has no session: the reply
+        # goes back in the request's
+        if isinstance(request, ProcessedMessageImpl):
+            request = request.record
+            session = session or request.session
         if isinstance(request, RequestImpl):
             metadata = self._platform._platform_interface.create_metadata(request, MessageType.RESPONSE)
-            response = ResponseImpl(request, status, content, session, tokens, original_response, metadata=metadata)
+            response = ResponseImpl(request, status, content, session, issued_tokens, original_response,
+                                    metadata=metadata)
             # A traffic processor replies to the request it is processing (see environment/traffic.py). The reply is
             # noticed when it is created, because it departs only after its metadata are set.
             if request.transit and request.transit.processing:
@@ -49,9 +57,7 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
     def create_signal(self, signal_origin: str, state: ComponentState, effect_origin: str,
                       effect_message: Optional[int] = None, effect_description: str = "",
                       effect_parameters: Optional[Dict[str, Any]] = None) -> Signal:
-        metadata = self._platform._platform_interface.create_metadata()
-        return SignalImpl(signal_origin, state, effect_origin, effect_message, effect_description, effect_parameters,
-                          metadata=metadata)
+        return SignalImpl(signal_origin, state, effect_origin, effect_message, effect_description, effect_parameters)
 
     def open_session(self, request: Request, reverse_direction: bool = False,
                      kind: SessionKind = SessionKind.PROXY) -> Session:

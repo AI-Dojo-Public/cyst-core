@@ -8,6 +8,7 @@ from typing import Set, Callable, Dict, Any, Optional, FrozenSet
 from cyst.api.environment.message import Message
 from cyst.api.logic.access import AccessLevel
 from cyst.api.logic.identity import Identity
+from cyst.api.logic.metadata import Protection
 from cyst.api.utils.tag import Tag
 from cyst.api.environment.plugins import Plugin, PluginDescription
 
@@ -69,6 +70,31 @@ class Service(ABC):
 
         :rtype: Optional[ActiveService]
         """
+
+
+@versionadded(version="0.7.0")
+@dataclass(frozen=True)
+class ServiceDescription:
+    """
+    A passive service as an agent learns of it, e.g., by inspecting a node (see
+    :class:`cyst.api.network.node.NodeDescription`): a snapshot, like what `ss -tlnp` and a banner show.
+
+    :param name: The service's name.
+    :type name: str
+
+    :param owner: The name of the identity the service runs as.
+    :type owner: str
+
+    :param version: The service's version.
+    :type version: VersionInfo
+
+    :param local: Whether the service is reachable only from its node.
+    :type local: bool
+    """
+    name: str
+    owner: str
+    version: VersionInfo
+    local: bool
 
 
 class ActiveService(Plugin, ABC):
@@ -242,6 +268,17 @@ class PassiveService(Service, ABC):
         Returns, whether the service enables creation of sessions.
 
         :rtype: bool
+        """
+
+    @versionadded(version="0.7.0")
+    @property
+    @abstractmethod
+    def protection(self) -> Optional[Protection]:
+        """
+        Returns how the sessions ending at the service are protected, if they are (see
+        :class:`cyst.api.configuration.host.service.ServiceParameter`).
+
+        :return: The protection, or None.
         """
 
     @versionadded(version="0.7.0")

@@ -50,7 +50,8 @@ from cyst.api.environment.metadata_provider import MetadataProvider, MetadataPro
 from cyst.api.environment.platform_interface import PlatformMetadata
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import Service
-from cyst.api.logic.metadata import Metadata, MetadataExtensionDescription, ExtensionInfo, Visibility, Inheritance, \
+from cyst.api.logic.metadata import Depth, Metadata, MetadataExtensionDescription, ExtensionInfo, Visibility, \
+    Inheritance, \
     FlowMetadata
 from cyst.api.network.firewall import FirewallPolicy, FirewallChainType
 from cyst.api.utils.duration import secs
@@ -123,7 +124,8 @@ never_description = MetadataExtensionDescription(
 )
 
 BUILTIN_EXTENSIONS = {
-    ExtensionInfo("cyst:flow", Visibility.OBSERVABLE),
+    ExtensionInfo("cyst:flow", Visibility.OBSERVABLE, Depth.TRANSPORT),
+    ExtensionInfo("cyst:protection", Visibility.OBSERVABLE, Depth.TRANSPORT),
 }
 
 ENABLED_EXTENSIONS = BUILTIN_EXTENSIONS | {
@@ -253,9 +255,10 @@ class MetadataAgentViewTest(EnvironmentTestCase):
         self.assertEqual(set(extensions), ENABLED_EXTENSIONS)
         for info in extensions:
             self.assertIsInstance(info, ExtensionInfo)
-            name, visibility = info
+            name, visibility, depth = info
             self.assertEqual(info.name, name)
             self.assertEqual(info.visibility, visibility)
+            self.assertEqual(info.depth, depth)
 
     def test_0003_has_means_enabled_regardless_of_visibility(self):
         self.assertTrue(self.md.has("test:observed"))
@@ -627,13 +630,13 @@ class MessageLifecycleTest(EnvironmentTestCase):
         self.assertEqual(response.status.value, StatusValue.FAILURE)
         self.assert_truth_carried(response)
 
-    def test_0004_signal_carries_metadata(self):
+    def test_0004_a_signal_carries_no_metadata(self):
+        # Metadata are observables, and a signal has nothing observable
         signal = self._env.messaging.create_signal("test", ComponentState.RUNNING, "test")
 
-        self.assertIsNotNone(signal.metadata)
-        self.assertEqual(set(signal.metadata.extensions()), ENABLED_EXTENSIONS)
+        self.assertFalse(hasattr(signal, "metadata"))
 
-    def test_0005_timeout_carries_metadata(self):
+    def test_0005_a_timeout_carries_no_metadata(self):
         received: List[Message] = []
 
         def on_timeout(message: Message) -> None:
@@ -646,8 +649,7 @@ class MessageLifecycleTest(EnvironmentTestCase):
         self._env.control.run()
 
         self.assertEqual(len(received), 1)
-        self.assertIsNotNone(received[0].metadata)
-        self.assertEqual(set(received[0].metadata.extensions()), ENABLED_EXTENSIONS)
+        self.assertFalse(hasattr(received[0], "metadata"))
 
     def test_0006_reusing_a_label_object_does_not_relabel_earlier_requests(self):
         # The easy slip in a scenario script: one label object, updated between actions.

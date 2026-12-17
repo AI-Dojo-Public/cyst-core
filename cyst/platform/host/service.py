@@ -1,6 +1,7 @@
 from semver import VersionInfo
 from typing import Any, List, Set, Union, Tuple, Optional, Dict
 
+from cyst.api.logic.metadata import Protection
 from cyst.api.host.service import Service, ActiveService, PassiveService, ServiceState
 from cyst.api.logic.access import AccessLevel, AuthenticationProvider, AccessScheme
 from cyst.api.logic.data import Data
@@ -116,6 +117,7 @@ class PassiveServiceImpl(ServiceImpl, PassiveService):
         self._tags: Set[str] = set()  # Mypy: I did not find out the type
         self._enable_session = False
         self._enable_data = False
+        self._protection: Optional[Protection] = None
         self._local = local
         self._provided_auths: List[AuthenticationProvider] = []
         self._access_schemes: List[AccessScheme] = []
@@ -161,7 +163,7 @@ class PassiveServiceImpl(ServiceImpl, PassiveService):
     def add_provider(self, provider: AuthenticationProvider):
         self._provided_auths.append(provider)
         if isinstance(provider, AuthenticationProviderImpl):
-            provider.set_service(self._id)
+            provider.set_service(self._id, self._name)
 
     def add_access_scheme(self, scheme: AccessScheme):
         self._access_schemes.append(scheme)
@@ -196,6 +198,13 @@ class PassiveServiceImpl(ServiceImpl, PassiveService):
 
     def set_enable_data(self, value: bool) -> None:
         self._enable_data = value
+
+    @property
+    def protection(self) -> Optional[Protection]:
+        return self._protection
+
+    def set_protection(self, value: Optional[Protection]) -> None:
+        self._protection = value
 
 
     @staticmethod

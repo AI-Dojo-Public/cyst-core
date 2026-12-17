@@ -4,6 +4,7 @@ import uuid
 
 from typing import TYPE_CHECKING, List, Optional, Any, Type, Dict, Union
 
+from cyst.api.logic.metadata import Protection
 from cyst.api.environment.configuration import ServiceConfiguration, ServiceParameter, ActiveServiceInterfaceType
 from cyst.api.host.service import PassiveService, Service, ActiveService
 from cyst.api.logic.access import AccessScheme, AuthenticationProvider, AccessLevel
@@ -67,6 +68,9 @@ class ServiceConfigurationImpl(ServiceConfiguration):
             service.set_enable_session(value)
         elif parameter == ServiceParameter.ENABLE_DATA:
             service.set_enable_data(value)
+        elif parameter == ServiceParameter.PROTECTION:
+            # True for the default protection, False or None for none
+            service.set_protection(Protection() if value is True else (value or None))
 
     def create_data(self, id: Optional[str], owner: Identity, path: str, description: str) -> Data:
         return _create_data(self._platform, id, owner, path, description)

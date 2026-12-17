@@ -86,6 +86,7 @@ packages = [
 
 [tool.poetry.plugins."cyst.metadata_extensions"]
     cyst_flow="cyst.core.logic.metadata:flow_metadata_description"
+    cyst_protection="cyst.core.logic.metadata:protection_metadata_description"
 
 [tool.poetry.plugins."cyst.platforms"]
     cyst_simulated_time="cyst.platform.main:simulated_time_platform_description"

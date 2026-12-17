@@ -6,9 +6,11 @@ from typing import Any, ClassVar, FrozenSet, List, Optional, Tuple, Type, Union
 
 from netaddr import IPAddress, IPNetwork
 
-from cyst.api.environment.message import Message
+from cyst.api.environment.message import Message, MessageType
 from cyst.api.host.service import ActiveService
-from cyst.api.logic.metadata import T
+from cyst.api.logic.metadata import Depth, Metadata, T
+from cyst.api.logic.sealing import Seal
+from cyst.api.network.session import SessionKind
 from cyst.api.utils.duration import Duration
 
 
@@ -26,7 +28,7 @@ class TrafficPoint(Enum):
     FORWARDED = auto()
 
 
-@versionchanged(version="0.7.0", reason="Added TUNNEL and FORWARD.")
+@versionchanged(version="0.7.0", reason="Added TUNNEL, FORWARD and KEYS.")
 class TrafficOperation(Enum):
     """
     Operations on traffic that a traffic processor can use through :class:`TrafficControl`. A processor declares the
@@ -36,6 +38,7 @@ class TrafficOperation(Enum):
         :REWRITE: Changing the addressing of a message, see :func:`TrafficControl.rewrite`.
         :METADATA: Setting observable metadata of a message, see :func:`TrafficControl.set_metadata`.
         :TUNNEL: Putting a message into a tunnel, see :func:`TrafficControl.enter_tunnel`.
+        :KEYS: Using keys the processor has the content of, see :func:`TrafficControl.use_key`.
         :FORWARD: Forwarding a message passing through the node, see :func:`TrafficControl.forward`. Only a
             :class:`ForwardingProcessor` can declare it. A node with a processor that forwards is a router: it is the
             gateway of the nodes connected to it.
@@ -44,6 +47,7 @@ class TrafficOperation(Enum):
     METADATA = auto()
     TUNNEL = auto()
     FORWARD = auto()
+    KEYS = auto()
 
 
 @versionadded(version="0.7.0")
@@ -73,6 +77,147 @@ class TrafficPort:
     net: Optional[IPNetwork]
     linked: bool
     neighbour: Optional[IPAddress]
+
+
+@versionadded(version="0.7.0")
+@dataclass(frozen=True)
+class Channel:
+    """
+    The channel a message travels in where a traffic processor sees it: a session's tunnel. Its addresses are the
+    message's addresses at that point: on the path of a tunnel, what is on the wire are the tunnel's addresses, as the
+    encapsulating packet's. The message inside is visible again where the tunnel ends.
+
+    :param kind: The kind of the session that is the tunnel.
+    :type kind: SessionKind
+
+    :param seal: The tunnel's protection, if it is protected, e.g., an SSH or a VPN session; None in the clear.
+    :type seal: Optional[Seal]
+    """
+    kind: SessionKind
+    seal: Optional[Seal] = None
+
+
+@versionadded(version="0.7.0")
+class ProcessedMessage(ABC):
+    """
+    A request or a response as a traffic processor sees it: down to the processor's depth (see
+    :attr:`TrafficProcessor.depth`), as it is on the wire at the processor's node. Never its action, its status or its
+    content, which only its ends know; what can be seen of them on the way is in its metadata, as observables. The
+    fields deeper than the processor's depth are None.
+    """
+
+    @property
+    @abstractmethod
+    def id(self) -> int:
+        """
+        The ID of the message; a request and its response share it.
+
+        :return: The ID.
+        """
+
+    @property
+    @abstractmethod
+    def type(self) -> MessageType:
+        """
+        REQUEST or RESPONSE.
+
+        :return: The type.
+        """
+
+    @property
+    @abstractmethod
+    def src_ip(self) -> IPAddress:
+        """
+        The source address, as it is on the wire here.
+
+        :return: The address.
+        """
+
+    @property
+    @abstractmethod
+    def dst_ip(self) -> IPAddress:
+        """
+        The destination address, as it is on the wire here.
+
+        :return: The address.
+        """
+
+    @property
+    @abstractmethod
+    def ttl(self) -> int:
+        """
+        The time-to-live.
+
+        :return: The TTL.
+        """
+
+    @property
+    @abstractmethod
+    def channel(self) -> Optional[Channel]:
+        """
+        The channel the message travels in here, e.g., a session's tunnel; None if it travels in none.
+
+        :return: The channel.
+        """
+
+    @property
+    @abstractmethod
+    def seal(self) -> Optional[Seal]:
+        """
+        The protection the processor can't open, if any: of a protected session the message travels in, the
+        outermost; opening it doesn't open the sessions inside it. Then the application's layers (the tokens and the
+        APPLICATION observables) are None, as on the wire; the addresses and the services stay. None if the processor
+        sees everything down to its depth.
+
+        :return: The seal.
+        """
+
+    @property
+    @abstractmethod
+    def metadata(self) -> Metadata:
+        """
+        The observables of the message down to the processor's depth: the extensions whose depth is at most the
+        processor's (see :class:`cyst.api.logic.metadata.MetadataExtensionDescription`).
+
+        :return: The metadata.
+        """
+
+    @property
+    @abstractmethod
+    def src_service(self) -> Optional[str]:
+        """
+        The source service, from TRANSPORT depth; None below it.
+
+        :return: The name.
+        """
+
+    @property
+    @abstractmethod
+    def dst_service(self) -> Optional[str]:
+        """
+        The destination service, from TRANSPORT depth; None below it.
+
+        :return: The name.
+        """
+
+    @property
+    @abstractmethod
+    def presented_tokens(self) -> Optional[List[str]]:
+        """
+        The tokens a request presents, by their content, at APPLICATION depth; None below it and for a response. A
+        processor that sees them can copy them, as a sniffer or a proxy in the middle does.
+
+        :return: The tokens.
+        """
+
+    @property
+    @abstractmethod
+    def issued_tokens(self) -> Optional[List[str]]:
+        """
+        The tokens a response issues, by their content, at APPLICATION depth; None below it and for a request.
+
+        :return: The tokens.
+        """
 
 
 class TrafficControl(ABC):
@@ -148,7 +293,7 @@ class TrafficControl(ABC):
         balancer does. The actor, the action and the ID of the message don't change. A message rewritten so that it
         isn't addressed to the node anymore is routed on from the node.
 
-        Requires :attr:`TrafficOperation.REWRITE`.
+        Requires :attr:`TrafficOperation.REWRITE`, and for the services, TRANSPORT depth.
 
         :param src_ip: The new source address. Unchanged if not provided.
         :type src_ip: Optional[IPAddress]
@@ -177,7 +322,8 @@ class TrafficControl(ABC):
         setting None removes the value. To change a part of a value, get it from the message's metadata, change a copy,
         and set it. If the extension is not enabled in the current run, nothing happens.
 
-        Requires :attr:`TrafficOperation.METADATA`.
+        Requires :attr:`TrafficOperation.METADATA`, the extension among the processor's
+        :attr:`TrafficProcessor.provides`, and a depth at least the extension's.
 
         :param extension: The name or the schema type of the extension.
         :type extension: Union[str, Type[T]]
@@ -185,7 +331,8 @@ class TrafficControl(ABC):
         :param value: The new value, an instance of the extension's schema type.
         :type value: Optional[T]
 
-        :raises RuntimeError: If the extension is hidden or in the `cyst:` namespace.
+        :raises RuntimeError: If the extension is hidden or in the `cyst:` namespace, isn't among the processor's
+            `provides`, or is deeper than the processor sees.
         :raises TypeError: If the value does not match the schema of the extension.
         """
 
@@ -212,6 +359,21 @@ class TrafficControl(ABC):
 
         :return: Whether the message entered the tunnel. It doesn't if it is in a session of its own whose path doesn't
             pass the tunnel's end.
+        """
+
+    @versionadded(version="0.7.0")
+    @abstractmethod
+    def use_key(self, content: str) -> None:
+        """
+        Uses a key the processor has the content of, e.g., one it read from a stolen key file: from now on, the
+        processor opens what is sealed with it (see :attr:`ProcessedMessage.seal`), for the rest of the run. Keys of
+        the identity the processor runs as it holds anyway, e.g., a proxy terminating TLS for its own service. A key
+        that exists only while its exchange lasts (forward secrecy) can't be had this way.
+
+        Requires :attr:`TrafficOperation.KEYS`.
+
+        :param content: The key's content.
+        :type content: str
         """
 
     @abstractmethod
@@ -242,15 +404,26 @@ class TrafficProcessor(ActiveService):
     #: processor whose operations it can't provide.
     operations: ClassVar[FrozenSet[TrafficOperation]] = frozenset()
 
-    @versionchanged(version="0.7.0", reason="Returns a Duration.")
+    #: How deep into messages the processor sees (see :class:`ProcessedMessage`): a router the addresses, an L4 load
+    #: balancer also the services, a proxy terminating the application's protocol also its observables and tokens.
+    depth: ClassVar[Depth] = Depth.NETWORK
+
+    #: The metadata extensions the processor reads, by name. A run configured with the processor fails unless each of
+    #: them is enabled and someone can set it: a metadata provider that declares it, or a traffic processor that does.
+    requires: ClassVar[FrozenSet[str]] = frozenset()
+
+    #: The metadata extensions the processor sets, by name (see :func:`TrafficControl.set_metadata`).
+    provides: ClassVar[FrozenSet[str]] = frozenset()
+
+    @versionchanged(version="0.7.0", reason="Returns a Duration. Gets a ProcessedMessage.")
     @abstractmethod
-    async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
+    async def process_traffic(self, message: ProcessedMessage, control: TrafficControl) -> Tuple[bool, Duration]:
         """
         Processes a message at the processor's node. Messages addressed to the processor itself still go to
         :func:`ActiveService.process_message`.
 
-        :param message: The message to process.
-        :type message: Message
+        :param message: The message to process, as the processor sees it at its depth.
+        :type message: ProcessedMessage
 
         :param control: The tools to act on the message, valid only during this call.
         :type control: TrafficControl

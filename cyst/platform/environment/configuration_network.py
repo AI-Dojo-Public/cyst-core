@@ -127,7 +127,8 @@ def _append_session(self: CYSTPlatform, original_session: Session, appended_sess
 
 def _create_session_from_message(self: CYSTPlatform, message: Message, reverse_direction: bool = False,
                                   kind: SessionKind = SessionKind.PROXY) -> Session:
-    message = MessageImpl.cast_from(message)
+    # A model creates it with its view of the request; the record is behind it
+    message = MessageImpl.cast_from(self._platform_interface.record_of(message))
 
     # The session's owner is a name, until sessions stop having owners; what a session runs as is the context bound at
     # its end
@@ -165,7 +166,15 @@ def _create_session_from_message(self: CYSTPlatform, message: Message, reverse_d
         src_node = self._network.get_node_by_id(path[0].src.id)
     dst_node = self._network.get_node_by_id(path[-1].dst.id)
 
-    ServiceImpl.cast_from(src_node.services[src_service]).add_session(session)
-    ServiceImpl.cast_from(dst_node.services[dst_service]).add_session(session)
+    src = ServiceImpl.cast_from(src_node.services[src_service])
+    dst = ServiceImpl.cast_from(dst_node.services[dst_service])
+    src.add_session(session)
+    dst.add_session(session)
+
+    # A session ending at a protected service is protected, e.g., SSH or a VPN: by a key made for it, or without
+    # forward secrecy, by the service's long-term key. Its real ends are known now, as it starts where the request did.
+    protection = dst.passive_service.protection if dst.passive_service else None
+    if protection is not None:
+        session.set_seal(self._keys.ephemeral(src, dst) if protection.forward_secrecy else self._keys.of_service(dst))
 
     return session

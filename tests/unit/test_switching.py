@@ -35,7 +35,7 @@ from cyst.api.network.traffic import TrafficControl, TrafficPoint, TrafficProces
 from cyst.api.utils.duration import Duration, secs
 from cyst.api.environment.errors import ConfigurationError
 
-from cyst.platform.environment.message import MessageImpl
+from cyst.platform.environment.traffic import TrafficControlImpl
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
 
@@ -59,7 +59,8 @@ class Probe(TrafficProcessor):
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         if message.type == MessageType.REQUEST:
-            self.seen.append((control.point, message.dst_ip, MessageImpl.cast_from(message).transit.ttl))
+            # The TTL isn't in a processor's view; the test reads it from the platform's record
+            self.seen.append((control.point, message.dst_ip, TrafficControlImpl.cast_from(control).message.transit.ttl))
         return True, secs(0)
 
 

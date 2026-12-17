@@ -16,7 +16,14 @@ Traffic processors: active services that act on messages passing through their n
 - every request gets a response: one dropped without a reply gets a NETWORK/FAILURE response, as if from the target
   the sender addressed, delivered directly to the sender, without traffic,
 - traffic in a session passes the processors of every node on its path,
-- an active service in `traffic_processors` that isn't a `TrafficProcessor` is refused.
+- an active service in `traffic_processors` that isn't a `TrafficProcessor` is refused,
+- a processor sees a message down to its depth: the addresses; from TRANSPORT the services; from APPLICATION the tokens
+  and the application's observables; never the action, the status or the content,
+- it can set only the extensions it declares it provides, and none deeper than it sees; a run whose processor requires
+  an extension that isn't enabled, or that nobody provides, fails at configuration,
+- a session ending at a protected service is sealed: a processor that can't open the seal sees the addresses and
+  services, not the application's layers; it opens it if it runs as the key's holder, e.g., the owner of the service
+  the session ends at, or after using the key's content; a key made for one session (forward secrecy) can't be had.
 
 The topology: a client, a load balancer, a backend and a gateway, all connected to one router.
 """
@@ -36,13 +43,19 @@ from cyst.api.environment.message import Message, MessageType, Request, Response
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.host.service import ActiveService, ActiveServiceDescription, Service
-from cyst.api.logic.metadata import MetadataExtensionDescription, Visibility, FlowMetadata
+from cyst.api.logic.access import CredentialType
+from cyst.api.logic.metadata import Depth, MetadataExtensionDescription, Visibility, FlowMetadata, Protection
+from cyst.api.logic.sealing import SealKind
 from cyst.api.network.node import Node
-from cyst.api.network.session import SessionKind
+from cyst.api.network.session import Session, SessionKind
+from cyst.api.environment.configuration import ServiceParameter
 from cyst.api.network.traffic import ForwardingProcessor, NextHop, TrafficProcessor, TrafficControl, TrafficPoint, \
     TrafficOperation, TrafficPort
 from cyst.api.utils.duration import Duration, secs
 from cyst.api.environment.errors import ConfigurationError
+
+from cyst.platform.network.session import SessionImpl
+from cyst.core.logic.metadata import protection_metadata_description
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
 
@@ -95,6 +108,8 @@ class Probe(TrafficProcessor):
     Records what it sees, and tracks it. Configurable to drop requests or responses, or to reply to requests instead of
     letting them pass.
     """
+    # It sees everything: the services and the notes
+    depth = Depth.APPLICATION
 
     def __init__(self, msg: EnvironmentMessaging, res: EnvironmentResources, id: str, args: Optional[Dict[str, Any]]):
         self._msg = msg
@@ -115,13 +130,13 @@ class Probe(TrafficProcessor):
         self.seen.append(seen)
         control.track("test:seen", seen, metadata=[truth_description.name])
 
-        if self._drop == "request" and isinstance(message, Request):
+        if self._drop == "request" and message.type == MessageType.REQUEST:
             return False, secs(0)
-        if self._drop == "response" and isinstance(message, Response):
+        if self._drop == "response" and message.type == MessageType.RESPONSE:
             return False, secs(0)
-        if self._reply and isinstance(message, Request):
+        if self._reply and message.type == MessageType.REQUEST:
             self._msg.send_message(self._msg.create_response(message, Status(StatusOrigin.NETWORK, StatusValue.FAILURE),
-                                                             "blocked by probe", session=message.session))
+                                                             "blocked by probe"))
             return False, secs(0)
         return True, secs(0)
 
@@ -138,6 +153,7 @@ class LoadBalancer(TrafficProcessor):
     (SNAT), and restores the addresses of their responses.
     """
     operations = {TrafficOperation.REWRITE}
+    depth = Depth.TRANSPORT
 
     def __init__(self, msg: EnvironmentMessaging, res: EnvironmentResources, id: str, args: Optional[Dict[str, Any]]):
         self._frontend = (IPAddress(args["frontend_ip"]), args["frontend_service"])
@@ -153,12 +169,12 @@ class LoadBalancer(TrafficProcessor):
         pass
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
-        if isinstance(message, Request) and (message.dst_ip, message.dst_service) == self._frontend:
+        if message.type == MessageType.REQUEST and (message.dst_ip, message.dst_service) == self._frontend:
             self._connections[message.id] = message.src_ip
             control.track("test:lb", LbLogLine(message.src_ip, self._backend[0]), metadata=[truth_description.name])
             control.rewrite(dst_ip=self._backend[0], dst_service=self._backend[1],
                             src_ip=self._frontend[0] if self._snat else None)
-        elif isinstance(message, Response) and message.id in self._connections:
+        elif message.type == MessageType.RESPONSE and message.id in self._connections:
             client_ip = self._connections.pop(message.id)
             control.rewrite(src_ip=self._frontend[0], src_service=self._frontend[1], dst_ip=client_ip)
         return True, secs(0)
@@ -183,7 +199,7 @@ class Rogue(Terminated, TrafficProcessor):
         pass
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
-        if isinstance(message, Request):
+        if message.type == MessageType.REQUEST:
             control.rewrite(dst_ip=BACKEND_IP, dst_service="web")
         return True, secs(0)
 
@@ -191,6 +207,8 @@ class Rogue(Terminated, TrafficProcessor):
 class Hoarder(Terminated, TrafficProcessor):
     """Keeps the control of the first message and uses it on the second one: rewrites, or sets metadata."""
     operations = {TrafficOperation.REWRITE, TrafficOperation.METADATA}
+    depth = Depth.APPLICATION
+    provides = frozenset({"test:note"})
 
     def __init__(self, msg, res, id, args):
         self._kept: Optional[TrafficControl] = None
@@ -200,7 +218,7 @@ class Hoarder(Terminated, TrafficProcessor):
         pass
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
-        if not isinstance(message, Request):
+        if message.type != MessageType.REQUEST:
             return True, secs(0)
         if self._kept is None:
             self._kept = control
@@ -217,6 +235,9 @@ class Annotator(Terminated, TrafficProcessor):
     through the message's metadata instead of its control.
     """
     operations = {TrafficOperation.METADATA}
+    depth = Depth.APPLICATION
+    # Including those it can't set anyway, so that it fails for the reason under test
+    provides = frozenset({"test:note", "test:truth", "cyst:flow"})
 
     def __init__(self, msg, res, id, args):
         self._extension = args["extension"]
@@ -227,7 +248,7 @@ class Annotator(Terminated, TrafficProcessor):
         pass
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
-        if isinstance(message, Request):
+        if message.type == MessageType.REQUEST:
             if self._direct:
                 message.metadata.set(self._extension, self._value)
             else:
@@ -259,7 +280,7 @@ class Steerer(Terminated, ForwardingProcessor):
         return NextHop(self._port) if self._port is not None else None
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
-        if not isinstance(message, Request):
+        if message.type != MessageType.REQUEST:
             return True, secs(0)
         self.ingress.append(control.ingress)
         self.ports = control.ports
@@ -268,6 +289,64 @@ class Steerer(Terminated, ForwardingProcessor):
         if control.point == TrafficPoint.INCOMING and self._incoming:
             control.forward()
         return True, secs(0)
+
+
+class DepthProbe(TrafficProcessor):
+    """Records what it sees of the requests passing its node, at its depth."""
+
+    def __init__(self, msg, res, id, args):
+        self.seen: List[Tuple[Optional[str], Optional[List[str]], Optional[Note], bool]] = []
+
+    async def run(self) -> None:
+        pass
+
+    async def process_message(self, message: Message) -> None:
+        pass
+
+    async def process_traffic(self, message, control: TrafficControl) -> Tuple[bool, Duration]:
+        if message.type == MessageType.REQUEST and control.point == TrafficPoint.FORWARDED:
+            self.seen.append((message.dst_service, message.presented_tokens, message.metadata.get(Note),
+                              hasattr(message, "action")))
+        return True, secs(0)
+
+
+class Sniffer(DepthProbe):
+    """Sees everything it can open, and uses a key once it is given one."""
+    depth = Depth.APPLICATION
+    operations = {TrafficOperation.KEYS}
+    key: Optional[str] = None
+
+    async def process_traffic(self, message, control: TrafficControl) -> Tuple[bool, Duration]:
+        if self.key:
+            control.use_key(self.key)
+        if message.type == MessageType.REQUEST:
+            self.seen.append((message.dst_service, message.presented_tokens, message.metadata.get(Note),
+                              message.seal is not None))
+        return True, secs(0)
+
+
+class TransportProbe(DepthProbe):
+    depth = Depth.TRANSPORT
+
+
+class ApplicationProbe(DepthProbe):
+    depth = Depth.APPLICATION
+
+
+class ShallowAnnotator(Annotator):
+    """Sets an APPLICATION extension from TRANSPORT depth."""
+    depth = Depth.TRANSPORT
+
+
+class NoteReader(DepthProbe):
+    """Reads the note, which it requires."""
+    depth = Depth.APPLICATION
+    requires = frozenset({"test:note"})
+
+
+class MissingReader(DepthProbe):
+    """Requires an extension that isn't enabled."""
+    requires = frozenset({"test:missing"})
 
 
 class PlainProcessor(ActiveService):
@@ -292,6 +371,16 @@ TEST_SERVICES = [
     ActiveServiceDescription("test_annotator", "0.7.0", "Sets metadata of passing requests", Annotator, frozenset()),
     ActiveServiceDescription("test_undeclared_annotator", "0.7.0", "Sets metadata without declaring it", UndeclaredAnnotator, frozenset()),
     ActiveServiceDescription("test_plain", "0.7.0", "A processor that isn't a TrafficProcessor", PlainProcessor, frozenset()),
+    ActiveServiceDescription("test_network_probe", "0.7.0", "Sees at NETWORK depth", DepthProbe, frozenset()),
+    ActiveServiceDescription("test_sniffer", "0.7.0", "Sees what it can open", Sniffer, frozenset()),
+    ActiveServiceDescription("test_transport_probe", "0.7.0", "Sees at TRANSPORT depth", TransportProbe, frozenset()),
+    ActiveServiceDescription("test_application_probe", "0.7.0", "Sees at APPLICATION depth", ApplicationProbe,
+                             frozenset()),
+    ActiveServiceDescription("test_shallow_annotator", "0.7.0", "Sets metadata deeper than it sees", ShallowAnnotator,
+                             frozenset()),
+    ActiveServiceDescription("test_note_reader", "0.7.0", "Requires the note", NoteReader, frozenset()),
+    ActiveServiceDescription("test_missing_reader", "0.7.0", "Requires a disabled extension", MissingReader,
+                             frozenset()),
 ]
 
 
@@ -358,6 +447,9 @@ class TrafficTestCase(unittest.TestCase):
             self._env._service_store.add_service(description)
         self._env._register_metadata_extension(truth_description, enabled=True)
         self._env._register_metadata_extension(note_description, enabled=True)
+        # Built in, unless the installed entry points don't have it yet
+        if not self._env._metadata_extensions.description("cyst:protection"):
+            self._env._register_metadata_extension(protection_metadata_description, enabled=True)
         self._env.configure(*create_configuration(processors))
         self._env.control.init()
 
@@ -740,6 +832,159 @@ class SetMetadataRefusedTest(TrafficTestCase):
         self.configure({"lb": [annotator("lb", Note, Note("x"), direct=True)]})
 
         self.assertIn("sealed", self.terminated("lb.annotator"))
+
+
+    def test_0005_deeper_than_it_sees(self):
+        self.configure({"lb": [processor("test_shallow_annotator", "lb", "annotator", extension=Note,
+                                         value=Note("x"))]})
+
+        termination = self.terminated("lb.annotator")
+        self.assertIn("deeper than it sees", termination)
+        self.assertIn("test:note", termination)
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Depth
+# ----------------------------------------------------------------------------------------------------------------------
+class DepthTest(TrafficTestCase):
+    """A processor sees a message down to its depth, and never its action."""
+
+    def setUp(self) -> None:
+        self.configure({"router": [processor(f"test_{depth}_probe", "router", depth)
+                                   for depth in ("network", "transport", "application")]})
+        self._attacker.execute_action(str(BACKEND_IP), "web", self._echo, presented_tokens=["cookie"],
+                                      metadata={Note: Note("a header")})
+        self._env.control.run()
+
+    def test_0000_network_sees_the_addresses(self):
+        self.assertEqual(self.processor("router.network").seen, [(None, None, None, False)])
+
+    def test_0001_transport_also_the_services(self):
+        self.assertEqual(self.processor("router.transport").seen, [("web", None, None, False)])
+
+    def test_0002_application_also_the_tokens_and_the_observables(self):
+        self.assertEqual(self.processor("router.application").seen, [("web", ["cookie"], Note("a header"), False)])
+
+
+class SealTest(TrafficTestCase):
+    """A session ending at a protected service is sealed; who opens the seal sees inside, others the addresses."""
+
+    def setUp(self) -> None:
+        www = ActiveServiceConfig(type="test_sniffer", name="ingress", owner="www", access_level=AccessLevel.LIMITED,
+                                  id="backend.ingress")
+        self.configure({"router": [processor("test_sniffer", "router", "sniffer")], "backend": [www]})
+        # Some tests send more than once
+        self._env.control.add_pause_on_response("client.attacker")
+
+    def protect(self, protection: Optional[Protection]) -> None:
+        web = self._env.configuration.general.get_object_by_id("backend.web", Service)
+        self._env.configuration.service.set_service_parameter(web.passive_service, ServiceParameter.PROTECTION,
+                                                              protection)
+
+    def session(self) -> Session:
+        action = self._env.resources.action_store.get("cyst:network:create_session")
+        self._attacker.execute_action(str(BACKEND_IP), "web", action)
+        self._env.control.run()
+        return self._attacker.get_last_response().session
+
+    def send_in(self, session: Session) -> Request:
+        request = self._attacker.execute_action(str(BACKEND_IP), "web", self._echo, session=session,
+                                                presented_tokens=["cookie"], metadata={Note: Note("a header")})
+        self._env.control.run()
+        return request
+
+    def service_key(self) -> str:
+        identity = self._env.configuration.identity
+        backend = self._env.configuration.general.get_object_by_id("backend", Node)
+        www = identity.get_identity(identity.get_scope(backend), "www")
+        [key] = [c for c in self._env.configuration.access.credentials(www) if c.type == CredentialType.KEY]
+        return self._env.configuration.access.credential_content(key)
+
+    def last_seen(self, processor: str):
+        return self.processor(processor).seen[-1]
+
+    def test_0000_in_the_clear_it_sees_everything(self):
+        self.send_in(self.session())
+
+        self.assertEqual(self.last_seen("router.sniffer"), ("web", ["cookie"], Note("a header"), False))
+
+    def test_0001_sealed_it_sees_the_addresses_and_services(self):
+        self.protect(Protection())
+        self.send_in(self.session())
+
+        self.assertEqual(self.last_seen("router.sniffer"), ("web", None, None, True))
+
+    def test_0002_the_end_opens_it(self):
+        # It runs as the owner of the service the session ends at, at its node
+        self.protect(Protection())
+        self.send_in(self.session())
+
+        self.assertEqual(self.last_seen("backend.ingress"), ("web", ["cookie"], Note("a header"), False))
+
+    def test_0003_a_stolen_key_opens_it(self):
+        self.protect(Protection(forward_secrecy=False))
+        session = self.session()
+        self.processor("router.sniffer").key = self.service_key()
+
+        self.send_in(session)
+
+        self.assertEqual(self.last_seen("router.sniffer"), ("web", ["cookie"], Note("a header"), False))
+
+    def test_0004_but_not_with_forward_secrecy(self):
+        self.protect(Protection(forward_secrecy=False))
+        self.session()
+        key = self.service_key()
+        self.protect(Protection())
+        session = self.session()
+        self.processor("router.sniffer").key = key
+
+        self.send_in(session)
+
+        self.assertEqual(self.last_seen("router.sniffer"), ("web", None, None, True))
+
+    def test_0005_the_seal_and_what_is_observable(self):
+        self.protect(Protection())
+        session = self.session()
+        request = self.send_in(session)
+
+        seal = SessionImpl.cast_from(session).seal
+        self.assertEqual((seal.kind, seal.ephemeral), (SealKind.KEY, True))
+        # That it is protected is seen on the wire
+        self.assertEqual(request.metadata.get(Protection), Protection(forward_secrecy=True))
+
+    def test_0006_an_unprotected_service_seals_nothing(self):
+        session = self.session()
+        request = self.send_in(session)
+
+        self.assertIsNone(SessionImpl.cast_from(session).seal)
+        self.assertIsNone(request.metadata.get(Protection))
+
+
+class RequiredExtensionTest(unittest.TestCase):
+    """A processor's required extensions are enabled and provided, or the run fails at configuration."""
+
+    def configure(self, processors: List[ActiveServiceConfig]) -> None:
+        env = Environment.create()
+        for description in TEST_SERVICES:
+            env._service_store.add_service(description)
+        env._register_metadata_extension(note_description, enabled=True)
+        try:
+            env.configure(*create_configuration({"router": processors}))
+        finally:
+            env.control.cleanup(force=True)
+
+    def test_0000_not_enabled(self):
+        with self.assertRaises(ConfigurationError) as raised:
+            self.configure([processor("test_missing_reader", "router", "reader")])
+        self.assertIn("isn't enabled", str(raised.exception))
+
+    def test_0001_nobody_provides_it(self):
+        with self.assertRaises(ConfigurationError) as raised:
+            self.configure([processor("test_note_reader", "router", "reader")])
+        self.assertIn("no metadata provider or traffic processor sets", str(raised.exception))
+
+    def test_0002_a_processor_provides_it(self):
+        self.configure([annotator("router", Note, Note("x")), processor("test_note_reader", "router", "reader")])
 
 
 # ----------------------------------------------------------------------------------------------------------------------

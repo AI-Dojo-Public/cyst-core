@@ -18,7 +18,8 @@ class FirewallPolicy(Enum):
     DENY = 1
 
 
-@dataclass
+@versionchanged(version="0.7.0", reason="Frozen, a value.")
+@dataclass(frozen=True)
 class FirewallRule:
     """
     Represents a firewall rule, which applies a firewall policy based on source and destination.

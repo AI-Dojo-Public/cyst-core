@@ -2,6 +2,8 @@ import uuid
 
 from collections.abc import Iterable
 from typing import List, Tuple, Optional
+
+from cyst.api.logic.sealing import Seal
 from netaddr import IPAddress
 
 from cyst.api.network.node import Node
@@ -165,6 +167,14 @@ class SessionImpl(Session):
     @property
     def kind(self) -> SessionKind:
         return self._kind
+
+    @property
+    def seal(self) -> Optional[Seal]:
+        """The protection of the session, if it is protected, e.g., SSH or a VPN."""
+        return getattr(self, "_seal", None)
+
+    def set_seal(self, seal: Optional[Seal]) -> None:
+        self._seal = seal
 
     @property
     def src_service(self) -> str:

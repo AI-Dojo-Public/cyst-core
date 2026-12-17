@@ -20,12 +20,12 @@ class ScriptedActorControl(ABC):
 
     @abstractmethod
     def execute_action(self, target: str, service: str, action: Action, session: Session | str | None = None,
-                       tokens: Optional[List[str]] = None,
+                       presented_tokens: Optional[List[str]] = None,
                        metadata: Optional[Dict[Union[str, type], Any]] = None) -> Request:
         """
-        Sends a request with the given action. The values in `metadata` are set in the request's metadata before it is
-        sent, keyed by extension name or schema type. This is how a scenario labels the requests of its actor, e.g.,
-        with hidden ground truth. Returns the sent request.
+        Sends a request with the given action, presenting the given authentication tokens. The values in `metadata` are
+        set in the request's metadata before it is sent, keyed by extension name or schema type. This is how a scenario
+        labels the requests of its actor, e.g., with hidden ground truth. Returns the sent request.
         """
         pass
 
@@ -84,7 +84,7 @@ class ScriptedActor(ActiveService, ScriptedActorControl):
         return self._sessions
 
     def execute_action(self, target: str, service: str, action: Action, session: Session | str | None = None,
-                       tokens: Optional[List[str]] = None,
+                       presented_tokens: Optional[List[str]] = None,
                        metadata: Optional[Dict[Union[str, type], Any]] = None) -> Request:
 
         if isinstance(session, str):
@@ -95,7 +95,8 @@ class ScriptedActor(ActiveService, ScriptedActorControl):
             else:
                 session = s
 
-        request = self._messaging.create_request(target, service, action, session=session, tokens=tokens)
+        request = self._messaging.create_request(target, service, action, session=session,
+                                                 presented_tokens=presented_tokens)
         if metadata:
             for extension, value in metadata.items():
                 request.metadata.set(extension, value)

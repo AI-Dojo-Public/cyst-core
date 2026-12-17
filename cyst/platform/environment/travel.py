@@ -18,19 +18,20 @@ from __future__ import annotations
 
 from heapq import heappush
 from netaddr import IPAddress
-from typing import TYPE_CHECKING, Optional, Tuple
+from typing import TYPE_CHECKING, Optional, Tuple, Union
 
 from cyst.api.environment.message import Message, Status, StatusDetail, StatusOrigin, StatusValue
 from cyst.api.environment.platform_interface import PlatformMetadata
+from cyst.api.logic.metadata import Protection
 from cyst.api.host.service import Service, ServiceState
 from cyst.api.network.session import SessionKind
 from cyst.api.network.traffic import TrafficPoint
 from cyst.api.utils.counter import Counter
 from cyst.api.utils.duration import Duration, msecs, secs
 
-from cyst.platform.environment.message import MessageImpl, MessageType
+from cyst.platform.environment.message import MessageImpl, MessageType, TimeoutImpl
 from cyst.platform.environment.replies import reply, fail_at_sender, drop
-from cyst.platform.environment.transit import Requester, Transit
+from cyst.platform.environment.transit import Transit, session_chain
 from cyst.platform.environment.traffic import process_traffic, is_local
 from cyst.platform.host.service import ServiceImpl
 from cyst.platform.network.elements import Endpoint
@@ -45,12 +46,22 @@ if TYPE_CHECKING:
 LINK_TIME = msecs(20)
 
 
-def send_message(self: CYSTPlatform, message: MessageImpl, delay: Duration = secs(0)) -> None:
+def _mark_protected(message: MessageImpl) -> None:
+    """A message in a protected session shows that it is protected, as protected traffic does on the wire."""
+    if message.session is None:
+        return
+    seal = next((s.seal for s in session_chain(message.session) if s.seal is not None), None)
+    if seal is not None:
+        PlatformMetadata.cast_from(message.metadata).set_any(Protection, Protection(forward_secrecy=seal.ephemeral))
+
+
+def send_message(self: CYSTPlatform, message: Union[MessageImpl, TimeoutImpl], delay: Duration = secs(0)) -> None:
     # Shortcut for timeout
     if message.type == MessageType.TIMEOUT:
         heappush(self._message_queue, (self._clock.current_time() + delay.to_float(), Counter().get("msg"), message))
         return
 
+    _mark_protected(message)
     # Messages the platform creates and sends itself, e.g., error responses, don't pass the core's sending.
     PlatformMetadata.cast_from(message.metadata).seal()
 
@@ -61,8 +72,8 @@ def send_message(self: CYSTPlatform, message: MessageImpl, delay: Duration = sec
             request_transit.replied = True
 
     if message.type == MessageType.REQUEST:
-        requester = Requester.parse(message.platform_specific["caller_id"])
-        message.src_service = requester.service_id
+        requester = message.envelope.sender
+        message.src_service = requester.service_name
 
         # The request travels from its sender's node, as the core recorded the sender
         message.set_transit(Transit.for_request(message.intent, Endpoint(requester.node_id, -1), message.session,
@@ -135,12 +146,13 @@ async def message_depart(self: CYSTPlatform, message: Message) -> None:
     message = MessageImpl.cast_from(message)
     transit = message.transit
 
-    # Store it into the history
-    # Move platform-specific-and-data-store-worthy information into the platform_specific attribute
-    message.platform_specific["current_hop_ip"] = str(transit.current.ip)
-    message.platform_specific["current_hop_id"] = transit.current.id
-    message.platform_specific["next_hop_ip"] = str(transit.next_hop.ip)
-    message.platform_specific["next_hop_id"] = transit.next_hop.id
+    # Store it into the history, with the hop and the TTL as the platform's data
+    platform_data = message.envelope.platform_data
+    platform_data["current_hop_ip"] = str(transit.current.ip)
+    platform_data["current_hop_id"] = transit.current.id
+    platform_data["next_hop_ip"] = str(transit.next_hop.ip)
+    platform_data["next_hop_id"] = transit.next_hop.id
+    platform_data["ttl"] = transit.ttl
 
     if self._message_storage:
         self._infrastructure.data_store.add_message(message)

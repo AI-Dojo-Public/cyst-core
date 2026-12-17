@@ -6,6 +6,7 @@ from typing import List, Optional, Dict, Union, Tuple, Any, Callable
 from cyst.api.environment.configuration import RuntimeConfiguration
 from cyst.api.environment.environment import EnvironmentMessaging
 from cyst.api.environment.message import Message
+from cyst.api.environment.platform_interface import Sender
 from cyst.api.environment.stores import ActionStore, ExploitStore, ServiceStore, TranslatorStore
 from cyst.api.environment.platform_specification import PlatformSpecification, PlatformType
 from cyst.api.environment.resources import EnvironmentResources
@@ -80,8 +81,8 @@ class ServiceStoreImpl(ServiceStore):
         configuration.update(self._runtime_configuration.other_params)
 
         # Each service gets its own messaging, which sends its requests as from it
-        service = service_description.creation_fn(ServiceMessaging(self._messaging, id), self._resources, id,
-                                                  configuration)
+        service = service_description.creation_fn(ServiceMessaging(self._messaging, Sender(id, node_id, name)),
+                                                  self._resources, id, configuration)
 
         # service is stored according to its in-engine ID as well as its address to help with message sending
         self._service_instances[id] = service

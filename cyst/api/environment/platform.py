@@ -9,7 +9,7 @@ from cyst.api.environment.clock import Clock
 from cyst.api.environment.configuration import EnvironmentConfiguration, GeneralConfiguration, ActionConfiguration, ExploitConfiguration, PhysicalConfiguration
 from cyst.api.environment.infrastructure import EnvironmentInfrastructure
 from cyst.api.environment.messaging import EnvironmentMessaging
-from cyst.api.environment.platform_interface import PlatformInterface
+from cyst.api.environment.platform_interface import PlatformInterface, PlatformMessaging
 from cyst.api.environment.platform_specification import PlatformSpecification
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.environment.plugins import Plugin, PluginDescription
@@ -90,14 +90,13 @@ class Platform(Plugin, ABC):
 
     @property
     @abstractmethod
-    def messaging(self) -> EnvironmentMessaging:
+    def messaging(self) -> PlatformMessaging:
         """
-        Provides access to messaging within the platform. Considering the variable nature of different platforms, they
-        are expected to supply their own implementation of different messages (
-        :class:`cyst.api.environment.message.Message`, :class:`cyst.api.environment.message.Request`,
-        :class:`cyst.api.environment.message.Response`, :class:`cyst.api.environment.message.Timeout`).
+        Provides access to messaging within the platform, in records: a platform supplies its own implementation of
+        messages (see :class:`cyst.api.environment.platform_interface.MessageRecord`), of which the core gives the
+        parties views.
 
-        :return: An environment messaging interface.
+        :return: The platform's messaging.
         """
 
     @abstractmethod

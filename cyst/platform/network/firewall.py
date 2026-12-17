@@ -7,12 +7,15 @@ from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.network.firewall import Firewall, FirewallChainType, FirewallRule, FirewallPolicy
 from cyst.api.network.traffic import TrafficControl, TrafficPoint, TrafficProcessor
+from cyst.api.logic.metadata import Depth
 from cyst.api.utils.duration import Duration, secs
 
-from cyst.platform.environment.message import MessageImpl
 
 
 class FirewallImpl(TrafficProcessor, Firewall):
+
+    # Its rules match services, the stand-in for ports
+    depth = Depth.TRANSPORT
 
     class FirewallChain:
         def __init__(self, type: FirewallChainType, policy: FirewallPolicy = FirewallPolicy.DENY) -> None:
@@ -100,7 +103,7 @@ class FirewallImpl(TrafficProcessor, Firewall):
 
     async def process_traffic(self, message: Message, control: TrafficControl) -> Tuple[bool, Duration]:
         # Stateful: a response is let back; a session is established regardless of firewalls on its way
-        if message.type != MessageType.REQUEST or MessageImpl.cast_from(message).transit.in_tunnel:
+        if message.type != MessageType.REQUEST or message.channel is not None:
             return True, secs(0)
 
         chain = _CHAINS[control.point]

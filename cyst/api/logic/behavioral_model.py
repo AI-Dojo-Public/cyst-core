@@ -9,7 +9,7 @@ from cyst.api.environment.messaging import EnvironmentMessaging
 from cyst.api.environment.resources import EnvironmentResources
 from cyst.api.environment.configuration import EnvironmentConfiguration
 from cyst.api.environment.platform_specification import PlatformSpecification, PlatformType
-from cyst.api.environment.message import Request, Response
+from cyst.api.environment.message import ModelRequest, Request, Response
 from cyst.api.logic.action import Action
 from cyst.api.logic.composite_action import CompositeActionManager
 from cyst.api.network.node import Node
@@ -19,22 +19,41 @@ from cyst.api.environment.plugins import Plugin, PluginDescription
 
 class BehavioralModel(Plugin, ABC):
 
+    @versionchanged(version="0.7.0", reason="Gets a ModelRequest.")
     @abstractmethod
-    async def action_flow(self, message: Request) -> Tuple[Duration, Response]:
-        pass
+    async def action_flow(self, message: ModelRequest) -> Tuple[Duration, Response]:
+        """
+        Evaluates a composite action, as its flow of component actions.
 
-    @abstractmethod
-    async def action_effect(self, message: Request, node: Node) -> Tuple[Duration, Response]:
-        pass
+        :param message: The request, as the model sees it.
+        :type message: ModelRequest
 
-    @versionchanged(version="0.7.0", reason="Asynchronous.")
+        :return: How long the flow took, and the response.
+        """
+
+    @versionchanged(version="0.7.0", reason="Gets a ModelRequest.")
     @abstractmethod
-    async def action_components(self, message: Union[Request, Response]) -> List[Action]:
+    async def action_effect(self, message: ModelRequest, node: Node) -> Tuple[Duration, Response]:
+        """
+        Evaluates the effect of a direct action at the request's destination.
+
+        :param message: The request, as the model sees it.
+        :type message: ModelRequest
+
+        :param node: The node the request arrived at.
+        :type node: Node
+
+        :return: How long the effect took, and the response.
+        """
+
+    @versionchanged(version="0.7.0", reason="Asynchronous. Gets a ModelRequest for a request.")
+    @abstractmethod
+    async def action_components(self, message: Union[ModelRequest, Response]) -> List[Action]:
         """
         The component actions of a direct action, from which the message's metadata are derived.
 
         :param message: The message carrying the action.
-        :type message: Union[Request, Response]
+        :type message: Union[ModelRequest, Response]
 
         :return: The component actions, possibly none.
         """

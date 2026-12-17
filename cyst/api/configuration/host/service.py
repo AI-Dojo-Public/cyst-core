@@ -14,7 +14,7 @@ from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig
 from cyst.api.logic.access import AccessLevel
 
 
-@versionchanged(version="0.7.0", reason="Added ENABLE_DATA. Removed SESSION_ACCESS_LEVEL.")
+@versionchanged(version="0.7.0", reason="Added ENABLE_DATA and PROTECTION. Removed SESSION_ACCESS_LEVEL.")
 class ServiceParameter(Flags):
     """
     Service parameter represents a domain of parametrization for passive services.
@@ -25,12 +25,17 @@ class ServiceParameter(Flags):
         :ENABLE_DATA: A service serves data actions on the data it sees to requests that don't come through a session
             ending on its node, e.g., a file share or an anonymous FTP. Through such a session, e.g., in a shell,
             data actions work regardless. Possible values: True|False
+        :PROTECTION: Sessions ending at the service are protected, e.g., SSH or a VPN: sealed with a key, so that only
+            their ends, and whoever has the key, see what travels in them (see
+            :class:`cyst.api.network.traffic.ProcessedMessage`). Possible values: a
+            :class:`cyst.api.logic.metadata.Protection`, True for the default one, or False|None for none, the default.
 
     What a session gives is the context bound at its end (see
     :class:`cyst.api.environment.configuration.ContextConfiguration`); the former SESSION_ACCESS_LEVEL is gone.
     """
     ENABLE_SESSION = ()
     ENABLE_DATA = ()
+    PROTECTION = ()
 
 
 @versionchanged(version="0.7.0", reason="Added the deployment hook, the wrapper, and foreign_owner.")
