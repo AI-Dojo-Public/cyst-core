@@ -19,7 +19,8 @@ from cyst.api.configuration.network.router import RouterConfig
 from cyst.api.configuration.network.switch import SwitchConfig
 from cyst.api.configuration.network.node import NodeConfig
 from cyst.api.host.service import AccessLevel
-from cyst.api.logic.access import AuthenticationProviderType, AuthenticationProvider, AccessScheme
+from cyst.api.logic.access import AuthenticationProviderType, AuthenticationProvider, AccessScheme, Credential, \
+    CredentialSecurity, CredentialType
 from cyst.api.logic.data import Data, Volume
 from cyst.api.logic.identity import Group, Identity, IdentityGrant, IdentityState, Scope, ScopeType
 from cyst.api.network.node import Node
@@ -29,8 +30,8 @@ from cyst.platform.network.elements import ConnectionImpl
 from cyst.platform.network.node import NodeImpl
 from cyst.platform.host.service import ServiceImpl, PassiveServiceImpl, ServiceState
 from cyst.platform.environment.configuration_data import create_data_from_config
-from cyst.platform.logic.access import AccessSchemeImpl, AuthenticationProviderImpl
-from cyst.platform.logic.data import DataImpl, VolumeImpl
+from cyst.platform.logic.access import AccessSchemeImpl, AuthenticationProviderImpl, CredentialImpl
+from cyst.platform.logic.data import CredentialStore, DataImpl, VolumeImpl
 from cyst.platform.logic.identity import ScopeImpl
 
 
@@ -85,6 +86,13 @@ class Configurator:
         self._grants: List[IdentityGrantConfig] = []
         self._pending_credentials: List[Any] = []
         self._credential_contents: Dict[str, str] = {}
+        # The credentials created from each credential configuration, one per scope its identity is configured in
+        self._credential_instances: Dict[str, List[Credential]] = {}
+        # The refs of credential configurations used as keys of data and volumes, which have no providers
+        self._key_refs: set = set()
+        # Data and volumes with keys or stored credentials, which are linked once the credentials exist
+        self._sealed_data: List[Any] = []
+        self._sealed_volumes: List[Any] = []
 
     def get_object_by_id(self, id: str, object_type: Type[ObjectType]) -> ObjectType:
 
@@ -131,6 +139,9 @@ class Configurator:
             volume = self._platform.configuration.data.create_volume(id, volume_cfg.persistent)
             for data in volume_cfg.data:
                 VolumeImpl.cast_from(volume).add(self._create_data(data, id, None if volume_cfg.shared else node))
+            if volume_cfg.key:
+                self._key_refs.add(self._config(volume_cfg.key).ref)
+                self._sealed_volumes.append((volume, volume_cfg))
             self._volume_instances[key] = volume
         return self._volume_instances[key]
 
@@ -194,6 +205,17 @@ class Configurator:
         for identity, credential_cfg in self._pending_credentials:
             credential_cfg = self._config(credential_cfg)
             provider_cfgs = [self._config(p) for p in credential_cfg.providers]
+            content = self._credential_contents.setdefault(credential_cfg.ref,
+                                                           credential_cfg.content or str(uuid4()))
+            # A key of data or a volume, which no provider verifies
+            if credential_cfg.ref in self._key_refs:
+                if provider_cfgs:
+                    raise ConfigurationError(f"A credential of '{identity.name}' is a key of data or a volume, which "
+                                             f"has no providers.")
+                credential = access.create_credential(identity, CredentialType.KEY, CredentialSecurity.OPEN, content,
+                                                      context=None)
+                self._credential_instances.setdefault(credential_cfg.ref, []).append(credential)
+                continue
             types = {p.credential_type for p in provider_cfgs}
             if len(types) != 1:
                 raise ConfigurationError(f"A credential of '{identity.name}' is for providers of different kinds of "
@@ -205,12 +227,48 @@ class Configurator:
                                          f"its scope: a local one of a service on its node, or the authority of its "
                                          f"domain.")
             # One content for the configuration: the same password wherever the identity is configured
-            content = self._credential_contents.setdefault(credential_cfg.ref,
-                                                           credential_cfg.content or str(uuid4()))
             credential = access.create_credential(identity, types.pop(), provider_cfgs[0].credential_security,
-                                                  content, credential_cfg.address, context=None)
+                                                  content, credential_cfg.address, credential_cfg.crackable,
+                                                  context=None)
+            self._credential_instances.setdefault(credential_cfg.ref, []).append(credential)
             for provider in providers:
                 access.register_credential(provider, credential, context=None)
+
+    def _key_of(self, key_cfg: Union[str, CredentialConfig]):
+        """The key of data or a volume, held by the identities whose credential it is, if any."""
+        key_cfg = self._config(key_cfg)
+        content = self._credential_contents.setdefault(key_cfg.ref, key_cfg.content or str(uuid4()))
+        holders = [CredentialImpl.cast_from(c).identity for c in self._credential_instances.get(key_cfg.ref, [])]
+        return self._platform._keys.of_content(content, holders)
+
+    def _seal_data(self) -> None:
+        """Data and volumes linked to their keys and stored credentials. Mounts in the configuration were made before,
+        so they are unlocked, as by the node's key file."""
+        identities = self._platform._identity_configuration
+        for data, data_cfg, node in self._sealed_data:
+            content = data._content
+            if data_cfg.credentials:
+                stored = []
+                for credential_cfg in data_cfg.credentials:
+                    credential_cfg = self._config(credential_cfg)
+                    instances = [CredentialImpl.cast_from(c)
+                                 for c in self._credential_instances.get(credential_cfg.ref, [])]
+                    if not instances:
+                        raise ConfigurationError(f"The data '{data.id}' store a credential that is none of an "
+                                                 f"identity's.")
+                    # An identity configured in several scopes: the credential in the scope of the data's node
+                    scope = identities.node_scope(node) if node else None
+                    credential = next((c for c in instances if c.identity.scope is scope), instances[0])
+                    if credential.security == CredentialSecurity.HIDDEN:
+                        raise ConfigurationError(f"The data '{data.id}' store a credential of "
+                                                 f"'{credential.identity.name}', which is HIDDEN and can't be stored.")
+                    stored.append(credential)
+                content = CredentialStore(stored)
+            if data_cfg.key:
+                content = self._platform._keys.seal(content, self._key_of(data_cfg.key))
+            data.set_content(content, data.size)
+        for volume, volume_cfg in self._sealed_volumes:
+            VolumeImpl.cast_from(volume).seal = self._key_of(volume_cfg.key)
 
     def _create_data(self, data_cfg: DataConfig, owner_id: str, node: Optional[Node]) -> Data:
         """Data of a service or a volume, its own. Without an ID in the configuration, it is derived from the owner. The
@@ -219,6 +277,9 @@ class Configurator:
         if node is None and not data_cfg.foreign_owner:
             raise ConfigurationError(f"The data '{id}' is in a shared volume, which is on no node, so its owner must "
                                      f"be given by foreign_owner.")
+        if data_cfg.content and data_cfg.credentials:
+            raise ConfigurationError(f"The data '{id}' have both content and stored credentials; they are mutually "
+                                     f"exclusive.")
         identities = self._platform._identity_configuration
         scope = identities.node_scope(node) if node else None
         owner = self._owner(data_cfg, id, node)
@@ -228,7 +289,12 @@ class Configurator:
         for entry in data_cfg.access:
             entry = self._config(entry)
             access[self._principal_of(entry.subject, scope, id)] = entry.rights
-        return create_data_from_config(self._platform, data_cfg, id, owner, access)
+        data = create_data_from_config(self._platform, data_cfg, id, owner, access)
+        if data_cfg.key or data_cfg.credentials:
+            if data_cfg.key:
+                self._key_refs.add(self._config(data_cfg.key).ref)
+            self._sealed_data.append((data, data_cfg, node))
+        return data
 
     def _owner(self, cfg: Union[ActiveServiceConfig, PassiveServiceConfig, DataConfig], id: str,
                node: Optional[Node]) -> Union[Identity, str]:
@@ -616,8 +682,10 @@ class Configurator:
             self._add_traffic_processors(sw, switch.traffic_processors)
             self._platform.configuration.network.add_node(sw)
 
-        # Credentials are registered with the providers of services, so they exist only now
+        # Credentials are registered with the providers of services, so they exist only now, and so do the keys and
+        # stores of data
         self._register_credentials()
+        self._seal_data()
 
         # 5) Connections
         connections = []

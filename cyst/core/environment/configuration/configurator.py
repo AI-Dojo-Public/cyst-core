@@ -265,6 +265,7 @@ class Configurator:
         self._refs[cfg.ref] = cfg
         self._volumes.append(cfg)
         cfg.data = self._process_cfg_items(cfg.data)
+        self._process_key(cfg)
         return cfg.ref
 
     def _process_MountConfig(self, cfg: MountConfig) -> str:
@@ -282,7 +283,13 @@ class Configurator:
         self._data.append(cfg)
         self._process_foreign_owner(cfg)
         cfg.access = self._process_cfg_items(cfg.access)
+        cfg.credentials = self._process_cfg_items(cfg.credentials)
+        self._process_key(cfg)
         return cfg.ref
+
+    def _process_key(self, cfg: Union[DataConfig, VolumeConfig]) -> None:
+        if cfg.key is not None and not isinstance(cfg.key, str):
+            cfg.key = self._process_cfg_item(cfg.key)
 
     def _process_foreign_owner(self, cfg: Union[ActiveServiceConfig, PassiveServiceConfig, DataConfig]) -> None:
         if isinstance(cfg.foreign_owner, IdentityConfig):

@@ -14,10 +14,12 @@ from cyst.api.host.service import Service, PassiveService, ActiveService
 from cyst.api.logic.action import ActionParameterDomain
 from cyst.api.logic.context import Context, ContextKind
 from cyst.api.logic.access import AccessLevel, CredentialType, CredentialSecurity, Credential, \
-    AuthenticationProviderType, AuthenticationProvider, AccessScheme, AuthenticationTarget, Verification, Inbox
+    AuthenticationProviderType, AuthenticationProvider, AccessScheme, AuthenticationTarget, Verification, Inbox, \
+    StoredCredential
 from cyst.api.logic.data import Data, DataAccess, Mount, Volume
 from cyst.api.logic.identity import Group, Identity, IdentityGrant, IdentityState, Scope, ScopeType
 from cyst.api.logic.privilege import Privileges
+from cyst.api.logic.sealing import Sealed
 from cyst.api.logic.exploit import VulnerableService, ExploitCategory, ExploitLocality, ExploitParameter, ExploitParameterType, Exploit
 from cyst.api.network.elements import Connection, Interface, Route
 from cyst.api.network.firewall import FirewallChainType, FirewallRule, FirewallPolicy
@@ -1227,7 +1229,8 @@ class AccessConfiguration(ABC):
     @versionadded(version="0.7.0")
     @abstractmethod
     def create_credential(self, identity: Identity, type: CredentialType, security: CredentialSecurity,
-                          content: str = "", address: str = "", *, context: Optional[Context]) -> Credential:
+                          content: str = "", address: str = "", crackable: bool = False, *,
+                          context: Optional[Context]) -> Credential:
         """
         Creates a credential of an identity. It isn't accepted anywhere until it is registered with providers.
 
@@ -1247,6 +1250,14 @@ class AccessConfiguration(ABC):
 
         :param address: For providers that deliver their proofs: the address of the identity's inbox they go to.
         :type address: str
+
+        :param crackable: Whether its hash yields its content to cracking (see :func:`DataConfiguration.crack`).
+
+            .. warning::
+                **Underdeveloped.** A placeholder for a model of the strength of credentials and of the cost of
+                cracking them (the quality of passwords, hash algorithms, salting, the attacker's resources), which
+                doesn't exist yet. It says yes or no, nothing else.
+        :type crackable: bool
 
         :param context: The context the change is made under, e.g., an actor's, which must be allowed to make it (see
             :class:`IdentityConfiguration`). None for the environment itself, e.g., setting up a scenario.
@@ -1729,6 +1740,7 @@ class PhysicalConfiguration(ABC):
         """
 
 
+@versionchanged(version="0.7.0", reason="Data and volumes can be sealed with keys, and data can store credentials.")
 class DataConfiguration(ABC):
     """
     Data configuration enables behavioral models to work with data at the level of volumes and mounts: to find data by
@@ -1746,8 +1758,20 @@ class DataConfiguration(ABC):
     so they can be handed to agents. A model that reveals content to an agent, or acts on it, reads it. The free
     properties of data, which behavioral models keep with it, are obtained by :func:`properties`.
 
+    Data can be sealed with keys, as encrypted files are, and volumes, as encrypted disks are. A key is given by its
+    content, a string: a key credential's content (see :class:`cyst.api.logic.access.CredentialType`), or any string,
+    e.g., one ransomware chose, which is then a key nobody holds. Keys with equal contents are the same key. Sealed data
+    open with the key, or under a context whose identity holds the key, i.e., has it as its credential; otherwise
+    reading them gives a :class:`cyst.api.logic.sealing.Sealed` value, which can be written elsewhere and opened there.
+    The environment itself, with no context, holds no keys. Sealing doesn't show in the metadata, as it doesn't in a
+    listing of files.
+
+    Data can also store credentials, e.g., /etc/shadow. Reading them gives their entries
+    (:class:`cyst.api.logic.access.StoredCredential`), which follow the credentials.
+
     Errors follow Python's OS exceptions: PermissionError for a write through a read-only mount, or for what the
-    context has no right to, FileExistsError, and FileNotFoundError.
+    context has no right to, FileExistsError, and FileNotFoundError. A key that doesn't open what it is given for
+    raises :class:`cyst.api.environment.errors.InvalidKeyError`.
     """
 
     @abstractmethod
@@ -1786,12 +1810,16 @@ class DataConfiguration(ABC):
         :return: None
         """
 
+    @versionchanged(version="0.7.0", reason="Sealed volumes need their key.")
     @abstractmethod
     def mount(self, volume: Volume, path: str, read_only: bool = False, node: Optional[Node] = None,
-              service: Optional[Service] = None) -> Mount:
+              service: Optional[Service] = None, key: Optional[str] = None, *,
+              context: Optional[Context] = None) -> Mount:
         """
         Mounts a volume on a node, where all its services see it, or on a passive service, where only that service sees
-        it. Exactly one of node and service must be provided.
+        it. Exactly one of node and service must be provided. A volume sealed with a key, e.g., an encrypted disk, is
+        mounted only with the key's content, or under a context whose identity holds the key; through the mount, its
+        data are as if it weren't sealed. Mounts in the configuration are unlocked by the configuration.
 
         :param volume: The volume.
         :type volume: Volume
@@ -1808,7 +1836,15 @@ class DataConfiguration(ABC):
         :param service: The passive service to mount the volume on.
         :type service: Optional[Service]
 
-        :return: The mount.
+        :param key: The content of the volume's key, if it is sealed.
+        :type key: Optional[str]
+
+        :param context: The context the volume is mounted under, whose identity may hold the volume's key. None for
+            the environment itself, which holds no keys.
+        :type context: Optional[Context]
+
+        :return: The mount. Raises PermissionError if the volume is sealed and neither the key nor the context's
+            identity opens it, and InvalidKeyError if the key doesn't open it.
         """
 
     @abstractmethod
@@ -1854,11 +1890,15 @@ class DataConfiguration(ABC):
         :return: The data, or None if there is none at the path.
         """
 
+    @versionchanged(version="0.7.0", reason="Takes a key; gives sealed values and stored credentials.")
     @abstractmethod
-    def read(self, node: Node, path: str, service: Optional[Service] = None, *, context: Optional[Context]) -> str:
+    def read(self, node: Node, path: str, service: Optional[Service] = None, key: Optional[str] = None, *,
+             context: Optional[Context]) -> Union[str, Sealed, Tuple[StoredCredential, ...]]:
         """
         Reads data: finds it as :func:`resolve` does, sets its access time, and returns its content. This is the only
-        way to get the content of data.
+        way to get the content of data. Data sealed with a key give their content if the key opens them, or if the
+        context's identity holds the key, as a user's own encrypted files open for the user; otherwise they give the
+        sealed value. Data that store credentials give their entries.
 
         :param node: The node.
         :type node: Node
@@ -1869,13 +1909,49 @@ class DataConfiguration(ABC):
         :param service: A service on the node.
         :type service: Optional[Service]
 
+        :param key: The content of the key to open sealed data with. No key isn't a failure: the sealed value is given.
+        :type key: Optional[str]
+
         :param context: The context the data is accessed under, e.g., the first context of an actor's request (see
             :func:`ContextConfiguration.get_contexts`), which must have the right to it (see :func:`check_access`).
-            None for the environment itself, which may access anything.
+            None for the environment itself, which may access anything, but holds no keys.
         :type context: Optional[Context]
 
-        :return: The content, a string standing for the actual bytes. Raises FileNotFoundError if there is no data at
-            the path, and PermissionError if the context may not read it.
+        :return: The content: a string standing for the actual bytes, a sealed value, or the entries of stored
+            credentials. Raises FileNotFoundError if there is no data at the path, PermissionError if the context may
+            not read it, and InvalidKeyError if the data are sealed with a key and the key given is another.
+        """
+
+    @versionadded(version="0.7.0")
+    @abstractmethod
+    def crack(self, node: Node, path: str, service: Optional[Service] = None, *,
+              context: Optional[Context]) -> Union[str, Sealed, Tuple[StoredCredential, ...]]:
+        """
+        Cracks the hashes in data: reads the data as :func:`read` does, and gives what it gives, with the hashes of
+        crackable credentials replaced by their contents (see
+        :class:`cyst.api.configuration.logic.access.CredentialConfig`), whether the data are a hash or store
+        credentials. The data don't change. Hashes are typically cracked offline, after the data were written on the
+        attacker's own node.
+
+        .. warning::
+            **Underdeveloped.** Whether a hash yields is a yes or no of the credential's configuration, a placeholder
+            for a model of the strength of credentials and of the cost of cracking them.
+
+        :param node: The node.
+        :type node: Node
+
+        :param path: The full path.
+        :type path: str
+
+        :param service: A service on the node.
+        :type service: Optional[Service]
+
+        :param context: The context the data is accessed under, which must have the right to read it (see
+            :func:`check_access`). None for the environment itself, which may access anything, but holds no keys.
+        :type context: Optional[Context]
+
+        :return: The content, with crackable hashes cracked. Raises FileNotFoundError if there is no data at the path,
+            and PermissionError if the context may not read it.
         """
 
     @abstractmethod
@@ -1896,12 +1972,14 @@ class DataConfiguration(ABC):
         :return: The full paths and the data.
         """
 
-    @versionchanged(version="0.7.0", reason="The owner can be an Identity.")
+    @versionchanged(version="0.7.0", reason="The owner can be an Identity. The content can be sealed, with a key.")
     @abstractmethod
-    def create(self, node: Node, path: str, owner: Union[Identity, str], content: str, size: int,
+    def create(self, node: Node, path: str, owner: Union[Identity, str],
+               content: Union[str, Sealed, Tuple[StoredCredential, ...]], size: int,
                service: Optional[Service] = None, description: str = "",
                access: Optional[Mapping[Union[Identity, Group], Iterable[DataAccess]]] = None,
-               properties: Optional[Dict[str, Any]] = None, *, context: Optional[Context]) -> Data:
+               properties: Optional[Dict[str, Any]] = None, key: Optional[str] = None, *,
+               context: Optional[Context]) -> Data:
         """
         Creates data at a full path. All its timestamps are set to the current time. Under a context, the owner is the
         context's identity, unless the context holds DATA_WRITE_ANY, as only root gives files to others; an anonymous
@@ -1916,9 +1994,9 @@ class DataConfiguration(ABC):
         :param owner: The owner: an identity, or a name in the node's scope, where it is created if it doesn't exist.
         :type owner: Union[Identity, str]
 
-        :param content: The content, a string standing for the actual bytes, e.g., a hash. Obtainable later only by
-            :func:`read`.
-        :type content: str
+        :param content: The content, a string standing for the actual bytes, or what :func:`read` gave: a sealed value,
+            or entries of stored credentials, which are written as they are. Obtainable later only by :func:`read`.
+        :type content: Union[str, Sealed, Tuple[StoredCredential, ...]]
 
         :param size: The size of the content, in bytes.
         :type size: int
@@ -1935,6 +2013,9 @@ class DataConfiguration(ABC):
         :param properties: Free properties of the data.
         :type properties: Optional[Dict[str, Any]]
 
+        :param key: The content of a key to seal the content with.
+        :type key: Optional[str]
+
         :param context: The context the data is created under, e.g., the first context of an actor's request (see
             :func:`ContextConfiguration.get_contexts`). None for the environment itself, which may create anything.
         :type context: Optional[Context]
@@ -1943,9 +2024,10 @@ class DataConfiguration(ABC):
             the path, and PermissionError if the mount is read-only or the context may not create the data.
         """
 
+    @versionchanged(version="0.7.0", reason="The content can be sealed, with a key.")
     @abstractmethod
-    def write(self, node: Node, path: str, content: str, size: int, service: Optional[Service] = None, *,
-              context: Optional[Context]) -> Data:
+    def write(self, node: Node, path: str, content: Union[str, Sealed, Tuple[StoredCredential, ...]], size: int,
+              service: Optional[Service] = None, key: Optional[str] = None, *, context: Optional[Context]) -> Data:
         """
         Changes the content of data. Its modification and change times are set to the current time.
 
@@ -1955,14 +2037,18 @@ class DataConfiguration(ABC):
         :param path: The full path.
         :type path: str
 
-        :param content: The new content, a string standing for the actual bytes.
-        :type content: str
+        :param content: The new content, a string standing for the actual bytes, or what :func:`read` gave: a sealed
+            value, e.g., a copied ciphertext, or entries of stored credentials, which are written as they are.
+        :type content: Union[str, Sealed, Tuple[StoredCredential, ...]]
 
         :param size: The new size, in bytes.
         :type size: int
 
         :param service: A service on the node.
         :type service: Optional[Service]
+
+        :param key: The content of a key to seal the content with.
+        :type key: Optional[str]
 
         :param context: The context the data is accessed under, e.g., the first context of an actor's request (see
             :func:`ContextConfiguration.get_contexts`), which must have the right to it (see :func:`check_access`).
@@ -1971,6 +2057,64 @@ class DataConfiguration(ABC):
 
         :return: The data. Raises FileNotFoundError if there is none at the path, and PermissionError if the mount is
             read-only or the context may not write it.
+        """
+
+    @versionadded(version="0.7.0")
+    @abstractmethod
+    def encrypt(self, node: Node, path: str, key: str, service: Optional[Service] = None, *,
+                context: Optional[Context]) -> Data:
+        """
+        Seals data in place with a key, e.g., as ransomware does: the data stay the same, with their owner and access
+        list, and their content is sealed, also if it already was. Their modification and change times are set to the
+        current time.
+
+        :param node: The node.
+        :type node: Node
+
+        :param path: The full path.
+        :type path: str
+
+        :param key: The content of the key.
+        :type key: str
+
+        :param service: A service on the node.
+        :type service: Optional[Service]
+
+        :param context: The context the data is accessed under, which must have the right to write it (see
+            :func:`check_access`). None for the environment itself, which may access anything.
+        :type context: Optional[Context]
+
+        :return: The data. Raises FileNotFoundError if there is none at the path, and PermissionError if the mount is
+            read-only or the context may not write it.
+        """
+
+    @versionadded(version="0.7.0")
+    @abstractmethod
+    def decrypt(self, node: Node, path: str, key: Optional[str] = None, service: Optional[Service] = None, *,
+                context: Optional[Context]) -> Data:
+        """
+        Opens the outermost seal of data in place, the reverse of :func:`encrypt`, with the key, or under a context
+        whose identity holds the key. Their modification and change times are set to the current time.
+
+        :param node: The node.
+        :type node: Node
+
+        :param path: The full path.
+        :type path: str
+
+        :param key: The content of the key. Not needed if the context's identity holds it.
+        :type key: Optional[str]
+
+        :param service: A service on the node.
+        :type service: Optional[Service]
+
+        :param context: The context the data is accessed under, which must have the right to write it (see
+            :func:`check_access`). None for the environment itself, which may access anything, but holds no keys.
+        :type context: Optional[Context]
+
+        :return: The data. Raises FileNotFoundError if there is none at the path, PermissionError if the mount is
+            read-only or the context may not write it, and InvalidKeyError if the data aren't sealed with a key that
+            the key given or the context's identity opens.
         """
 
     @abstractmethod
@@ -2711,7 +2855,8 @@ class ContextConfiguration(ABC):
         """
 
     @abstractmethod
-    def establish(self, at: Union[Session, Service], identity: str, proofs: List[str]) -> Optional[Context]:
+    def establish(self, at: Union[Session, Service], identity: str,
+                  proofs: List[Union[str, Sealed]]) -> Optional[Context]:
         """
         Authenticates against a service through those of its access schemes that issue the kind of context asked
         for, and establishes the context of the authenticated identity, with its privileges in the scope of the
@@ -2734,8 +2879,9 @@ class ContextConfiguration(ABC):
         :param identity: The name of the identity, as an actor gives it.
         :type identity: str
 
-        :param proofs: The proofs, one for each factor of an access scheme of the service.
-        :type proofs: List[str]
+        :param proofs: The proofs, one for each factor of an access scheme of the service. A proof is a string, or a
+            hash read from stored credentials, which only KNOWN_HASHED providers accept.
+        :type proofs: List[Union[str, Sealed]]
 
         :return: The established context, ACTIVE, or PENDING if a scheme's first factors accept the proofs and more
             factors follow; None if no scheme accepts them. Raises ValueError if a context is already bound at the
@@ -2743,7 +2889,7 @@ class ContextConfiguration(ABC):
         """
 
     @abstractmethod
-    def advance(self, context: Context, proofs: List[str]) -> Context:
+    def advance(self, context: Context, proofs: List[Union[str, Sealed]]) -> Context:
         """
         Continues the establishment of a pending context with the proofs of its next factors, in order. The context
         becomes ACTIVE when the last factor of a scheme accepts its proof, stays PENDING if more factors follow, and
@@ -2753,8 +2899,8 @@ class ContextConfiguration(ABC):
         :param context: The pending context.
         :type context: Context
 
-        :param proofs: The proofs, one for each of the next factors.
-        :type proofs: List[str]
+        :param proofs: The proofs, one for each of the next factors, as for :func:`establish`.
+        :type proofs: List[Union[str, Sealed]]
 
         :return: The context, in its new state. Raises ValueError if it isn't PENDING.
         """
@@ -2784,7 +2930,7 @@ class ContextConfiguration(ABC):
         """
 
     @abstractmethod
-    def assume(self, context: Context, identity: str, proofs: List[str]) -> Optional[Context]:
+    def assume(self, context: Context, identity: str, proofs: List[Union[str, Sealed]]) -> Optional[Context]:
         """
         Assumes another identity of the context's scope at the end of its session, e.g., su or sudo in a shell. It is
         allowed by an identity grant of the scope whose subject is the context's identity or one of its groups, whose
@@ -2800,8 +2946,9 @@ class ContextConfiguration(ABC):
         :param identity: The name of the identity to assume, in the context's scope.
         :type identity: str
 
-        :param proofs: The proofs a grant requires: of the identity assumed, of the context's identity, or none.
-        :type proofs: List[str]
+        :param proofs: The proofs a grant requires: of the identity assumed, of the context's identity, or none. They
+            are checked against the credentials' contents, so a hash isn't accepted.
+        :type proofs: List[Union[str, Sealed]]
 
         :return: The new context, or None if assuming the identity isn't allowed. Raises ValueError for a context that
             isn't an active one bound at a session's end.

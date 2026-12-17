@@ -3,6 +3,7 @@ from typing import Any, Tuple, Callable, Union, List, Optional
 from netaddr import IPAddress
 
 from cyst.api.environment.configuration import EnvironmentConfiguration
+from cyst.api.environment.errors import InvalidKeyError
 from cyst.api.environment.infrastructure import EnvironmentInfrastructure
 from cyst.api.environment.message import Request, Response, Status, StatusOrigin, StatusValue, StatusDetail
 from cyst.api.environment.messaging import EnvironmentMessaging
@@ -13,9 +14,10 @@ from cyst.api.logic.behavioral_model import BehavioralModel, BehavioralModelDesc
 from cyst.api.logic.composite_action import CompositeActionManager
 from cyst.api.host.service import Service
 from cyst.api.logic.context import Context, ContextKind, ContextState
+from cyst.api.logic.sealing import Sealed
 from cyst.api.network.node import Node
 from cyst.api.utils.description import describe_data, describe_node
-from cyst.api.utils.duration import Duration, msecs
+from cyst.api.utils.duration import Duration, mins, msecs
 
 
 class CYSTModel(BehavioralModel):
@@ -120,14 +122,29 @@ class CYSTModel(BehavioralModel):
         data_actions = [
             ("list", "List data under a path prefix, like ls -l: the paths and the data's metadata, never its content.",
              [ActionParameter(ActionParameterType.IDENTIFIER, "path", any_value)]),
-            ("read", "Read data at a path, with the read right. Gives its content and sets its access time.",
-             [ActionParameter(ActionParameterType.IDENTIFIER, "path", any_value)]),
+            ("read", "Read data at a path, with the read right. Gives its content and sets its access time. Sealed "
+                     "data open with the key, if given, or if the identity the request is performed under holds it; "
+                     "otherwise they give a sealed value. Data storing credentials give their entries.",
+             [ActionParameter(ActionParameterType.IDENTIFIER, "path", any_value),
+              ActionParameter(ActionParameterType.DATA, "key", any_value)]),
             ("write", "Write data at a path, with the write right, or create it anywhere on a writable mount, owned by "
                       "the identity the request is performed under. Content is a string standing for the bytes, e.g., "
-                      "a hash, and size their count.",
+                      "a hash, or what a read gave, and size their count. With a key, the content is sealed with it.",
              [ActionParameter(ActionParameterType.IDENTIFIER, "path", any_value),
               ActionParameter(ActionParameterType.DATA, "content", any_value),
-              ActionParameter(ActionParameterType.NONE, "size", any_value)]),
+              ActionParameter(ActionParameterType.NONE, "size", any_value),
+              ActionParameter(ActionParameterType.DATA, "key", any_value)]),
+            ("encrypt", "Seal data at a path in place with a key, with the write right, as ransomware does.",
+             [ActionParameter(ActionParameterType.IDENTIFIER, "path", any_value),
+              ActionParameter(ActionParameterType.DATA, "key", any_value)]),
+            ("decrypt", "Open sealed data at a path in place, with the write right, with the key, or if the identity "
+                        "the request is performed under holds it.",
+             [ActionParameter(ActionParameterType.IDENTIFIER, "path", any_value),
+              ActionParameter(ActionParameterType.DATA, "key", any_value)]),
+            ("crack", "Crack the hashes in data at a path, with the read right, typically offline on one's own node: "
+                      "gives what a read gives, with the hashes that yield replaced by the passwords. The data don't "
+                      "change. Takes a fixed time.",
+             [ActionParameter(ActionParameterType.IDENTIFIER, "path", any_value)]),
             ("delete", "Delete data at a path, with the write right.",
              [ActionParameter(ActionParameterType.IDENTIFIER, "path", any_value)]),
         ]
@@ -226,9 +243,9 @@ class CYSTModel(BehavioralModel):
         parameter = message.action.parameters.get(name, None)
         return parameter.value if parameter is not None else None
 
-    def _proofs(self, message: Request) -> List[str]:
+    def _proofs(self, message: Request) -> List[Union[str, Sealed]]:
         proofs = self._parameter(message, "proofs") or []
-        return [proofs] if isinstance(proofs, str) else list(proofs)
+        return [proofs] if isinstance(proofs, (str, Sealed)) else list(proofs)
 
     # ------------------------------------------------------------------------------------------------------------------
     # CYST:IDENTITY
@@ -336,10 +353,14 @@ class CYSTModel(BehavioralModel):
 
     # ------------------------------------------------------------------------------------------------------------------
     # CYST:DATA
+    # How long cracking takes: a placeholder for a model of the strength of credentials and of the cost of cracking
+    CRACKING_DURATION = mins(30)
+
     def _respond(self, message: Request, origin: StatusOrigin, value: StatusValue,
-                 detail: StatusDetail = StatusDetail.UNKNOWN, content: Any = None) -> Tuple[Duration, Response]:
-        return msecs(40), self._messaging.create_response(message, Status(origin, value, detail), content,
-                                                          session=message.session)
+                 detail: StatusDetail = StatusDetail.UNKNOWN, content: Any = None,
+                 duration: Duration = msecs(40)) -> Tuple[Duration, Response]:
+        return duration, self._messaging.create_response(message, Status(origin, value, detail), content,
+                                                         session=message.session)
 
     def _data_request(self, message: Request, node: Node) -> Tuple[Optional[Service], Optional[Context], Optional[str],
                                                                    Optional[Tuple[Duration, Response]]]:
@@ -370,6 +391,10 @@ class CYSTModel(BehavioralModel):
         return self._respond(message, StatusOrigin.SERVICE, StatusValue.FAILURE, StatusDetail.DATA_ACCESS_DENIED,
                              f"{path}: Permission denied")
 
+    def _key_invalid(self, message: Request, path: str) -> Tuple[Duration, Response]:
+        return self._respond(message, StatusOrigin.SERVICE, StatusValue.FAILURE, StatusDetail.DATA_KEY_INVALID,
+                             f"{path}: Bad decrypt")
+
     def process_data_list(self, message: Request, node: Node) -> Tuple[Duration, Response]:
         service, context, path, refused = self._data_request(message, node)
         if refused:
@@ -383,11 +408,14 @@ class CYSTModel(BehavioralModel):
         if refused:
             return refused
         try:
-            content = self._configuration.data.read(node, path, service, context=context)
+            content = self._configuration.data.read(node, path, service, self._parameter(message, "key"),
+                                                    context=context)
         except FileNotFoundError:
             return self._not_existing(message, path)
         except PermissionError:
             return self._denied(message, path)
+        except InvalidKeyError:
+            return self._key_invalid(message, path)
         return self._respond(message, StatusOrigin.SERVICE, StatusValue.SUCCESS, content=content)
 
     def process_data_write(self, message: Request, node: Node) -> Tuple[Duration, Response]:
@@ -399,16 +427,61 @@ class CYSTModel(BehavioralModel):
             return self._respond(message, StatusOrigin.SERVICE, StatusValue.FAILURE,
                                  StatusDetail.ACTION_PARAMETER_NOT_PROVIDED, "No content or size")
         data_interface = self._configuration.data
+        key = self._parameter(message, "key")
         try:
             if data_interface.resolve(node, path, service) is not None:
-                data_interface.write(node, path, content, size, service, context=context)
+                data_interface.write(node, path, content, size, service, key, context=context)
             else:
                 # Owned by the context's identity; an anonymous request can't create any
-                data_interface.create(node, path, context.identity, content, size, service, context=context)
+                data_interface.create(node, path, context.identity, content, size, service, key=key,
+                                      context=context)
         except PermissionError:
             return self._denied(message, path)
         except FileNotFoundError:
             return self._not_existing(message, path)
+        except TypeError as e:
+            return self._respond(message, StatusOrigin.SERVICE, StatusValue.FAILURE,
+                                 StatusDetail.ACTION_PARAMETER_NOT_APPLICABLE, str(e))
+        return self._respond(message, StatusOrigin.SERVICE, StatusValue.SUCCESS)
+
+    def process_data_crack(self, message: Request, node: Node) -> Tuple[Duration, Response]:
+        service, context, path, refused = self._data_request(message, node)
+        if refused:
+            return refused
+        try:
+            content = self._configuration.data.crack(node, path, service, context=context)
+        except FileNotFoundError:
+            return self._not_existing(message, path)
+        except PermissionError:
+            return self._denied(message, path)
+        return self._respond(message, StatusOrigin.SERVICE, StatusValue.SUCCESS, content=content,
+                             duration=self.CRACKING_DURATION)
+
+    def process_data_encrypt(self, message: Request, node: Node) -> Tuple[Duration, Response]:
+        return self._seal_data(message, node, encrypt=True)
+
+    def process_data_decrypt(self, message: Request, node: Node) -> Tuple[Duration, Response]:
+        return self._seal_data(message, node, encrypt=False)
+
+    def _seal_data(self, message: Request, node: Node, encrypt: bool) -> Tuple[Duration, Response]:
+        service, context, path, refused = self._data_request(message, node)
+        if refused:
+            return refused
+        key = self._parameter(message, "key")
+        if encrypt and not key:
+            return self._respond(message, StatusOrigin.SERVICE, StatusValue.FAILURE,
+                                 StatusDetail.ACTION_PARAMETER_NOT_PROVIDED, "No key")
+        try:
+            if encrypt:
+                self._configuration.data.encrypt(node, path, key, service, context=context)
+            else:
+                self._configuration.data.decrypt(node, path, key, service, context=context)
+        except FileNotFoundError:
+            return self._not_existing(message, path)
+        except PermissionError:
+            return self._denied(message, path)
+        except InvalidKeyError:
+            return self._key_invalid(message, path)
         return self._respond(message, StatusOrigin.SERVICE, StatusValue.SUCCESS)
 
     def process_data_delete(self, message: Request, node: Node) -> Tuple[Duration, Response]:

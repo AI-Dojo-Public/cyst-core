@@ -8,20 +8,24 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, 
 from cyst.api.configuration.logic.data import DataConfig
 from cyst.api.environment.configuration import DataConfiguration
 from cyst.api.host.service import Service
+from cyst.api.logic.access import CredentialSecurity, StoredCredential
 from cyst.api.logic.data import Data, DataAccess, DataTimes, Mount, Volume
 from cyst.api.logic.context import Context, ContextKind, ContextState
 from cyst.api.logic.identity import Group, Identity
 from cyst.api.logic.privilege import DATA_READ_ANY, DATA_WRITE_ANY
 from cyst.api.network.node import Node
-from cyst.api.environment.errors import ConfigurationError
+from cyst.api.environment.errors import ConfigurationError, InvalidKeyError
+from cyst.api.logic.sealing import SealKind, Sealed
 
 from cyst.platform.host.service import PassiveServiceImpl
-from cyst.platform.logic.data import DataImpl, MountImpl, VolumeImpl, normalize_path
+from cyst.platform.logic.data import CredentialStore, DataImpl, MountImpl, VolumeImpl, normalize_path
 from cyst.platform.logic.identity import GroupImpl, IdentityImpl, has
 from cyst.platform.network.node import NodeImpl
 
 if TYPE_CHECKING:
     from cyst.platform.main import CYSTPlatform
+
+Content = Union[str, Sealed, Tuple[StoredCredential, ...]]
 
 
 class DataConfigurationImpl(DataConfiguration):
@@ -49,9 +53,15 @@ class DataConfigurationImpl(DataConfiguration):
     # ------------------------------------------------------------------------------------------------------------------
     # Mounts
     def mount(self, volume: Volume, path: str, read_only: bool = False, node: Optional[Node] = None,
-              service: Optional[Service] = None) -> Mount:
+              service: Optional[Service] = None, key: Optional[str] = None, *,
+              context: Optional[Context] = None) -> Mount:
         if (node is None) == (service is None):
             raise ConfigurationError("Exactly one of node and service must be provided to mount a volume.")
+        seal = VolumeImpl.cast_from(volume).seal
+        if seal is not None and not self._keys.unlocks(seal, key, self._identity(context)):
+            if key is not None:
+                raise InvalidKeyError(f"The key doesn't open the volume {volume.id}.")
+            raise PermissionError(f"The volume {volume.id} is sealed; it can't be mounted without its key.")
 
         if node is not None:
             owner = NodeImpl.cast_from(node)
@@ -86,14 +96,28 @@ class DataConfigurationImpl(DataConfiguration):
         mount, relative = location
         return VolumeImpl.cast_from(mount.volume).get(relative)
 
-    def read(self, node: Node, path: str, service: Optional[Service] = None, *, context: Optional[Context]) -> str:
+    def read(self, node: Node, path: str, service: Optional[Service] = None, key: Optional[str] = None, *,
+             context: Optional[Context]) -> Content:
         data = self.resolve(node, path, service)
         if not data:
             raise FileNotFoundError(f"No data at {path}.")
         self._require(data, DataAccess.READ, context, path)
         data = DataImpl.cast_from(data)
         data.set_times(replace(data.times, accessed=self._now()))
-        return data._content
+        content = data._content
+        if key is not None and isinstance(content, Sealed) and content.seal.kind == SealKind.KEY and \
+                not self._keys.matches(content.seal, key):
+            raise InvalidKeyError(f"The key doesn't open {path}.")
+        # Layer by layer, as long as the key or the identity's keys open them
+        identity = self._identity(context)
+        while isinstance(content, Sealed) and content.seal.kind == SealKind.KEY and \
+                self._keys.unlocks(content.seal, key, identity):
+            content = self._keys.content_of(content)
+        return self._entries(content)
+
+    def crack(self, node: Node, path: str, service: Optional[Service] = None, *,
+              context: Optional[Context]) -> Content:
+        return self._keys.cracked(self.read(node, path, service, context=context))
 
     def list(self, node: Node, prefix: str, service: Optional[Service] = None) -> List[Tuple[str, Data]]:
         prefix = normalize_path(prefix)
@@ -109,10 +133,12 @@ class DataConfigurationImpl(DataConfiguration):
                     result.append((full, data))
         return result
 
-    def create(self, node: Node, path: str, owner: Union[Identity, str], content: str, size: int,
+    def create(self, node: Node, path: str, owner: Union[Identity, str], content: Content, size: int,
                service: Optional[Service] = None, description: str = "",
                access: Optional[Mapping[Union[Identity, Group], Iterable[DataAccess]]] = None,
-               properties: Optional[Dict[str, Any]] = None, *, context: Optional[Context]) -> Data:
+               properties: Optional[Dict[str, Any]] = None, key: Optional[str] = None, *,
+               context: Optional[Context]) -> Data:
+        content = self._sealed_with(self._writable_content(content), key)
         mount, relative = self._writable(node, path, service)
         if isinstance(owner, str):
             owner = self._platform._identity_configuration.resolve(
@@ -135,8 +161,9 @@ class DataConfigurationImpl(DataConfiguration):
         volume.add(data)
         return data
 
-    def write(self, node: Node, path: str, content: str, size: int, service: Optional[Service] = None, *,
-              context: Optional[Context]) -> Data:
+    def write(self, node: Node, path: str, content: Content, size: int, service: Optional[Service] = None,
+              key: Optional[str] = None, *, context: Optional[Context]) -> Data:
+        content = self._sealed_with(self._writable_content(content), key)
         mount, relative = self._writable(node, path, service)
         data = VolumeImpl.cast_from(mount.volume).get(relative)
         if not data:
@@ -145,6 +172,28 @@ class DataConfigurationImpl(DataConfiguration):
 
         now = self._now()
         data.set_content(content, size)
+        data.set_times(replace(data.times, modified=now, changed=now))
+        return data
+
+    def encrypt(self, node: Node, path: str, key: str, service: Optional[Service] = None, *,
+                context: Optional[Context]) -> Data:
+        data = self._modifiable(node, path, service, context)
+        now = self._now()
+        data.set_content(self._sealed_with(data._content, key), data.size)
+        data.set_times(replace(data.times, modified=now, changed=now))
+        return data
+
+    def decrypt(self, node: Node, path: str, key: Optional[str] = None, service: Optional[Service] = None, *,
+                context: Optional[Context]) -> Data:
+        data = self._modifiable(node, path, service, context)
+        content = data._content
+        if not isinstance(content, Sealed) or content.seal.kind != SealKind.KEY or \
+                not self._keys.unlocks(content.seal, key, self._identity(context)):
+            raise InvalidKeyError(f"The key doesn't open {path}." if key is not None else
+                                  f"{path} isn't sealed with a key {context.identity!r} holds." if context else
+                                  f"{path} isn't sealed with a key.")
+        now = self._now()
+        data.set_content(self._keys.content_of(content), data.size)
         data.set_times(replace(data.times, modified=now, changed=now))
         return data
 
@@ -213,6 +262,46 @@ class DataConfigurationImpl(DataConfiguration):
             if relative is not None and (best is None or len(mount.path) > len(best[0].path)):
                 best = (mount, relative)
         return best
+
+    @property
+    def _keys(self):
+        return self._platform._keys
+
+    @staticmethod
+    def _identity(context: Optional[Context]) -> Optional[IdentityImpl]:
+        """The identity whose keys open seals: none for the environment itself, which has rights to everything, but
+        whose reads still give sealed content sealed."""
+        if context is None or context.state != ContextState.ACTIVE or context.identity is None:
+            return None
+        return IdentityImpl.cast_from(context.identity)
+
+    @staticmethod
+    def _writable_content(content: Any) -> Any:
+        """What can be written: a string, a sealed value, or the entries of a store, e.g., a read one."""
+        if isinstance(content, (list, tuple)) and all(isinstance(e, StoredCredential) for e in content):
+            return tuple(content)
+        if isinstance(content, (str, Sealed)):
+            return content
+        raise TypeError(f"Content of data must be a string, a sealed value, or stored credentials, not "
+                        f"{type(content).__name__}.")
+
+    def _sealed_with(self, content: Any, key: Optional[str]) -> Any:
+        return content if key is None else self._keys.seal(content, self._keys.of_content(key))
+
+    def _entries(self, content: Any) -> Content:
+        """The entries of a store, as they are now: OPEN credentials with their contents, SEALED ones with hashes."""
+        if not isinstance(content, CredentialStore):
+            return content
+        return tuple(StoredCredential(c.identity.name, c.content if c.security == CredentialSecurity.OPEN else
+                                      self._keys.hash_of(c)) for c in content.credentials)
+
+    def _modifiable(self, node: Node, path: str, service: Optional[Service], context: Optional[Context]) -> DataImpl:
+        mount, relative = self._writable(node, path, service)
+        data = VolumeImpl.cast_from(mount.volume).get(relative)
+        if not data:
+            raise FileNotFoundError(f"No data at {path}.")
+        self._require(data, DataAccess.WRITE, context, path)
+        return data
 
     def _writable(self, node: Node, path: str, service: Optional[Service]) -> Tuple[MountImpl, str]:
         location = self._locate(node, path, service)

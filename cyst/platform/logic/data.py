@@ -1,16 +1,24 @@
 import uuid
 
-from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Union
+from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Tuple, Union
 
 from cyst.api.logic.data import Data, DataAccess, DataTimes, Mount, Volume
 from cyst.api.logic.identity import Group, Identity
+from cyst.api.logic.sealing import Seal
 
+from cyst.platform.logic.access import CredentialImpl
 from cyst.platform.logic.identity import GroupImpl, IdentityImpl
+
+
+class CredentialStore:
+    """The content of data that store credentials: the credentials themselves, so that the entries follow them."""
+    def __init__(self, credentials: Iterable[CredentialImpl]):
+        self.credentials: Tuple[CredentialImpl, ...] = tuple(credentials)
 
 
 class DataImpl(Data):
     def __init__(self, id: Optional[str], owner: Optional[Identity], path: str = "", description: str = "",
-                 content: str = "", size: int = 0,
+                 content: Any = "", size: int = 0,
                  access: Optional[Mapping[Union[Identity, Group], Iterable[DataAccess]]] = None,
                  times: Optional[DataTimes] = None, properties: Optional[Dict[str, Any]] = None):
         if id:
@@ -20,7 +28,8 @@ class DataImpl(Data):
         self._owner = owner
         self._path = path
         self._description = description
-        # Not exposed: the content is obtained only by reading the data (DataConfigurationImpl.read)
+        # Not exposed: the content is obtained only by reading the data (DataConfigurationImpl.read). A string, a sealed
+        # value, the entries of a store as they were written, or a CredentialStore
         self._content = content
         self._size = size
         # Entries are kept by the identifiers of their identities and groups, as the owner is
@@ -63,7 +72,7 @@ class DataImpl(Data):
         return self._properties
 
     # Platform-side changes, made through the data interface
-    def set_content(self, content: str, size: int) -> None:
+    def set_content(self, content: Any, size: int) -> None:
         self._content = content
         self._size = size
 
@@ -83,6 +92,8 @@ class VolumeImpl(Volume):
         self._id = id
         self._persistent = persistent
         self._data: Dict[str, DataImpl] = {}
+        # The key the volume is sealed with at rest, if any
+        self.seal: Optional[Seal] = None
         # Where the volume is mounted
         self.mounts: List['MountImpl'] = []
 

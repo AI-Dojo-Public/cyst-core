@@ -79,10 +79,20 @@ class CredentialConfig(ConfigItem):
     :param address: For providers that deliver their proofs: the address of the identity's inbox they go to, e.g., a
         phone number or an email address. It is opaque; it only selects among the identity's inboxes.
     :type address: str
+
+    :param crackable: Whether the hash of a SEALED credential yields its content to cracking (see
+        :func:`cyst.api.environment.configuration.DataConfiguration.crack`), e.g., a weak password.
+
+        .. warning::
+            **Underdeveloped.** A placeholder for a model of the strength of credentials and of the cost of cracking
+            them (the quality of passwords, hash algorithms, salting, the attacker's resources), which doesn't exist
+            yet. It says yes or no, nothing else.
+    :type crackable: bool
     """
     providers: List[Union[AuthenticationProviderConfig, str]]
     content: str = ""
     address: str = ""
+    crackable: bool = False
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__credential"
     id: str = ""

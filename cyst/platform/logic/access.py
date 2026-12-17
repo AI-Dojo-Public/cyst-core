@@ -1,11 +1,12 @@
 
-from typing import Dict, List, Tuple, Optional
+from typing import Callable, Dict, List, Tuple, Optional, Union
 from netaddr import IPAddress
 
 from cyst.api.logic.access import AccessLevel, AuthenticationProvider, AuthenticationTarget, \
     AuthenticationProviderType, AccessScheme, Credential, CredentialSecurity, CredentialType, Inbox, Verification
 from cyst.api.logic.context import ContextKind
 from cyst.api.logic.identity import Identity
+from cyst.api.logic.sealing import SealKind, Sealed
 from cyst.api.utils.duration import Duration
 from cyst.api.environment.errors import ConfigurationError
 
@@ -14,7 +15,7 @@ from cyst.platform.logic.identity import IdentityImpl, ScopeImpl
 
 class CredentialImpl(Credential):
     def __init__(self, identity: IdentityImpl, type: CredentialType, security: CredentialSecurity, content: str,
-                 address: str = ""):
+                 address: str = "", crackable: bool = False):
         self._identity = identity
         self._type = type
         self._security = security
@@ -22,6 +23,8 @@ class CredentialImpl(Credential):
         self._content = content
         # The address of the identity's inbox the one-time proofs of delivering providers go to
         self._address = address
+        # Whether its hash yields its content to cracking
+        self.crackable = crackable
 
     @property
     def identity(self) -> IdentityImpl:
@@ -91,12 +94,15 @@ class AuthenticationProviderImpl(AuthenticationProvider):
 
     def __init__(self, provider_type: AuthenticationProviderType, credential_type: CredentialType,
                  security: CredentialSecurity, ip: Optional[IPAddress], timeout: Duration, id: str,
-                 scope: Optional[ScopeImpl] = None, verification: Verification = Verification.KNOWN):
+                 scope: Optional[ScopeImpl] = None, verification: Verification = Verification.KNOWN,
+                 hash_of: Optional[Callable[[CredentialImpl], Sealed]] = None):
         self._provider_type = provider_type
         self._verification = verification
         self._credential_type = credential_type
         self._security = security
         self._timeout = timeout
+        # For KNOWN_HASHED: the hash of a registered credential is a proof, compared with the credential's current hash
+        self._hash_of = hash_of
         # The scope a remote or proxy provider is the authority of; a local one verifies the scope of its service
         self._scope = scope
         # The registered credentials, each with the time of the platform until which it is refused
@@ -165,13 +171,19 @@ class AuthenticationProviderImpl(AuthenticationProvider):
     def enable(self, credential: CredentialImpl) -> None:
         self.disable(credential, 0.0)
 
-    def accepts(self, identity: IdentityImpl, proof: str, now: float) -> bool:
+    def accepts(self, identity: IdentityImpl, proof: Union[str, Sealed], now: float) -> bool:
         """Whether a known proof is accepted for an identity: it equals the content of a registered credential of the
-        identity, which isn't disabled at the time. A delivering provider accepts only the proofs it delivered."""
-        if self._verification != Verification.KNOWN:
+        identity, or for KNOWN_HASHED also its hash, and the credential isn't disabled at the time. A delivering
+        provider accepts only the proofs it delivered."""
+        if self._verification not in (Verification.KNOWN, Verification.KNOWN_HASHED):
+            return False
+        if isinstance(proof, Sealed) and not (self._verification == Verification.KNOWN_HASHED and self._hash_of and
+                                              proof.seal.kind == SealKind.HASH):
             return False
         for credential, until in self._credentials.values():
-            if credential.identity is identity and credential.content == proof and until <= now:
+            if credential.identity is not identity or until > now:
+                continue
+            if (self._hash_of(credential) if isinstance(proof, Sealed) else credential.content) == proof:
                 return True
         return False
 

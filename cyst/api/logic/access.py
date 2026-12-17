@@ -2,10 +2,11 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from deprecated.sphinx import versionadded, versionchanged
 from enum import IntEnum
-from typing import Optional, List, Tuple, TYPE_CHECKING
+from typing import Optional, List, Tuple, TYPE_CHECKING, Union
 from netaddr import IPAddress
 
 from cyst.api.logic.identity import Identity
+from cyst.api.logic.sealing import Sealed
 
 if TYPE_CHECKING:
     # The context module imports, through services, this one
@@ -86,9 +87,13 @@ class Verification(IntEnum):
             data to the identity's inbox the credential's address selects (see
             :func:`cyst.api.environment.configuration.AccessConfiguration.create_inbox`), e.g., a code sent by SMS or
             email, or shown by an authenticator. Whoever can read the inbox can give it.
+        :KNOWN_HASHED: As KNOWN, and the hash of the credential's content is a proof too, as read from stored
+            credentials (see :class:`StoredCredential`), e.g., NTLM: pass-the-hash. Only the current hash is accepted;
+            one read before the content changed isn't.
     """
     KNOWN = 0,
-    DELIVERED = 1
+    DELIVERED = 1,
+    KNOWN_HASHED = 2
 
 
 @versionadded(version="0.7.0")
@@ -157,6 +162,24 @@ class Credential(ABC):
 
         :return: The security.
         """
+
+
+@versionadded(version="0.7.0")
+@dataclass(frozen=True)
+class StoredCredential:
+    """
+    An entry of data that store credentials, e.g., a line of /etc/shadow, as reading the data gives it (see
+    :func:`cyst.api.environment.configuration.DataConfiguration.read`). It follows the credential: a changed password
+    changes the entry.
+
+    :param identity: The name of the identity the credential proves.
+    :type identity: str
+
+    :param value: The content of an OPEN credential, or the hash of a SEALED one, which never opens.
+    :type value: Union[str, Sealed]
+    """
+    identity: str
+    value: Union[str, Sealed]
 
 
 @versionchanged(version="0.7.0", reason="A frozen dataclass, a value: what a challenge gives is a snapshot.")
