@@ -4,7 +4,7 @@ from cyst.api.environment.environment import Environment
 from cyst.api.configuration import NodeConfig, PassiveServiceConfig, AccessLevel, ExploitConfig, VulnerableServiceConfig,\
                                    RouterConfig, InterfaceConfig, ConnectionConfig, ActiveServiceConfig
 from cyst.api.host.service import Service
-from cyst.api.network.node import Node
+from cyst.api.network.node import NodeDescription
 from cyst.api.logic.exploit import ExploitLocality, ExploitCategory
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
@@ -162,7 +162,7 @@ action = e.resources.action_store.get("cyst:host:inspect")
 attacker_control.execute_action("192.168.0.2", "", action, session=session)
 e.control.run()
 
-node: Node = attacker_control.get_last_response().content
+node: NodeDescription = attacker_control.get_last_response().content
 print(f"Services at the target: {node.services.keys()}, interfaces at the target: {node.ips}")
 # ----------------------------------------------------------------------------------------------------------------------
 

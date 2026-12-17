@@ -16,6 +16,7 @@ Credentials and authentication.
 - the context has the identity's privileges in the node's scope.
 """
 import unittest
+from dataclasses import FrozenInstanceError
 
 from netaddr import IPAddress, IPNetwork
 
@@ -193,7 +194,11 @@ class MultiFactorTest(CredentialTestCase):
         context = self.authenticate("vpn", "operator", "s3cr3t")
 
         self.assertEqual(context.state, ContextState.PENDING)
-        self.assertEqual(self._env.configuration.context.get_challenge(context).credential_types, [Kind.DEVICE])
+        challenge = self._env.configuration.context.get_challenge(context)
+        self.assertEqual(challenge.credential_types, [Kind.DEVICE])
+        # A value, which names the service as agents know it, never by its ID
+        self.assertEqual(challenge.service, "vpn")
+        self.assertRaises(FrozenInstanceError, setattr, challenge, "service", "elsewhere")
         self.assertIsNotNone(self._env.configuration.context.get_token(context))
 
         self._env.configuration.context.advance(context, ["yubikey"])

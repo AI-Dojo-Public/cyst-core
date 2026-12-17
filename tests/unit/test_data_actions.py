@@ -163,7 +163,7 @@ class ShellTest(DataActionTestCase):
         listing = dict(response.content)
         self.assertEqual(sorted(listing), ["/mnt/share/app.ini", "/mnt/share/notes.txt"])
         # Even of data appuser can't read
-        self.assertEqual((listing["/mnt/share/notes.txt"].owner.name, listing["/mnt/share/notes.txt"].size),
+        self.assertEqual((listing["/mnt/share/notes.txt"].owner, listing["/mnt/share/notes.txt"].size),
                          ("root", 10))
 
     def test_0001_read_with_the_right(self):

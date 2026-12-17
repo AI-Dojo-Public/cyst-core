@@ -70,7 +70,8 @@ class EnvironmentMessaging(ABC):
 
     @abstractmethod
     @versionchanged(version="0.6.0", reason="Added original response parameter to enable response copying")
-    @versionchanged(version="0.7.0", reason="The issued authentication tokens replace auth.")
+    @versionchanged(version="0.7.0", reason="The issued authentication tokens replace auth. The content must be a "
+                                             "value.")
     def create_response(self, request: Request, status: Status, content: Optional[Any] = None,
                         session: Optional[Session] = None, issued_tokens: Optional[List[str]] = None,
                         original_response: Optional[Response] = None) -> Response:
@@ -83,10 +84,14 @@ class EnvironmentMessaging(ABC):
         :param status: A status code of the response.
         :type status: Status
 
-        :param content: A message body. Currently anything can be sent in the response, but it is expected that in
-            future updates, the content will have its taxonomy and domains, so that automated reasoning can be fully
-            applied to message processing.
+        :param content: A message body: a value, a snapshot of what the destination answers. Built-in types, enums,
+            IP addresses and networks, versions, durations, frozen dataclasses, e.g., the descriptions of nodes and data
+            (see :class:`cyst.api.network.node.NodeDescription`), and tuples, lists, sets and dicts of them; and
+            sessions, which are handles to hold. Never the environment's objects, e.g., a node or an identity: a
+            description of them instead. Containers are copied, so the sender's own stay its.
         :type content: Optional[Any]
+
+        :raises ValueError: If the content isn't a value.
 
         :param session: Either the original session that is inherited from the request, or a new session that is created
             as a part of request processing. If the request arrived through a session, a session must be present with

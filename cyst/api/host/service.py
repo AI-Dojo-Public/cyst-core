@@ -72,6 +72,31 @@ class Service(ABC):
         """
 
 
+@versionadded(version="0.7.0")
+@dataclass(frozen=True)
+class ServiceDescription:
+    """
+    A passive service as an agent learns of it, e.g., by inspecting a node (see
+    :class:`cyst.api.network.node.NodeDescription`): a snapshot, like what `ss -tlnp` and a banner show.
+
+    :param name: The service's name.
+    :type name: str
+
+    :param owner: The name of the identity the service runs as.
+    :type owner: str
+
+    :param version: The service's version.
+    :type version: VersionInfo
+
+    :param local: Whether the service is reachable only from its node.
+    :type local: bool
+    """
+    name: str
+    owner: str
+    version: VersionInfo
+    local: bool
+
+
 class ActiveService(Plugin, ABC):
     """
     Active service is used to model any active actor within the simulation. Every agent that is being run in the

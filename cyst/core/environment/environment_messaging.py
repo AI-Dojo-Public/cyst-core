@@ -4,6 +4,7 @@ from netaddr import IPAddress
 from typing import TYPE_CHECKING, Optional, Any, Union, Dict, List, Tuple
 
 from cyst.core.environment.action_records import action_from_request
+from cyst.core.environment.content import value_of
 from cyst.api.environment.message import Request, Response, Status, Message, MessageType, StatusValue, StatusOrigin, \
     StatusDetail, ComponentState, Signal
 from cyst.api.environment.messaging import EnvironmentMessaging
@@ -50,7 +51,7 @@ class EnvironmentMessagingImpl(EnvironmentMessaging):
                         original_response: Optional[Response] = None):
         # A request is a view the core made, or a traffic processor's, which the platform unwraps
         return view_of(self._env.platform.messaging.create_response(
-            unwrapped(request), status, content, session, issued_tokens,
+            unwrapped(request), status, value_of(content), session, issued_tokens,
             record_of(original_response) if original_response else None))
 
     def create_signal(self, signal_origin: str, state: ComponentState, effect_origin: str,

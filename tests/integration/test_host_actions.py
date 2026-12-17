@@ -14,7 +14,7 @@ from cyst.api.environment.control import EnvironmentState
 from cyst.api.environment.configuration import ServiceParameter
 from cyst.api.environment.message import StatusOrigin, StatusValue, Status
 from cyst.api.network.firewall import FirewallPolicy, FirewallChainType
-from cyst.api.network.node import Node
+from cyst.api.network.node import Node, NodeDescription
 from cyst.api.network.session import Session
 from cyst.api.utils.duration import secs
 
@@ -121,7 +121,8 @@ class HostActionTest(unittest.TestCase):
 
         self.assertEqual((result, state), (True, EnvironmentState.PAUSED), "Task ran and was successfully paused.")
         self.assertEqual(message.status, Status(StatusOrigin.NODE, StatusValue.SUCCESS), "Action was successful")
-        self.assertTrue(message.content and isinstance(message.content, Node), "Received a node description back")
+        self.assertTrue(message.content and isinstance(message.content, NodeDescription),
+                        "Received a node description back")
 
         # Remote inspection
         # Connect the attacker to the target: an SSH login, whose session carries root's context
@@ -149,7 +150,8 @@ class HostActionTest(unittest.TestCase):
 
         self.assertEqual((result, state), (True, EnvironmentState.PAUSED), "Task ran and was successfully paused.")
         self.assertEqual(message.status, Status(StatusOrigin.NODE, StatusValue.SUCCESS), "Action was successful")
-        self.assertTrue(message.content and isinstance(message.content, Node), "Received a node back")
+        self.assertTrue(message.content and isinstance(message.content, NodeDescription),
+                        "Received a node description back")
 
-        node: Node = message.content
+        node: NodeDescription = message.content
         self.assertEqual(IPAddress("192.168.0.3"), node.interfaces[0].ip, "Got correct IP address back")

@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from deprecated.sphinx import versionadded, versionchanged
 from enum import IntEnum
 from typing import Optional, List, Tuple, TYPE_CHECKING
@@ -158,49 +159,30 @@ class Credential(ABC):
         """
 
 
-class AuthenticationTarget(ABC):
+@versionchanged(version="0.7.0", reason="A frozen dataclass, a value: what a challenge gives is a snapshot.")
+@dataclass(frozen=True)
+class AuthenticationTarget:
     """
     An authentication target represents one factor of an authentication scheme. It is a "pointer" to an existing
-    service, with information about which credentials are accepted.
+    service, with information about which credentials are accepted. A value: e.g., the challenge of a pending login.
+
+    :param address: An IP address of the target. The address need not be present in case of local services.
+    :type address: Optional[IPAddress]
+
+    :param service: A name of the service.
+    :type service: Optional[str]
+
+    :param credential_types: The kinds of credentials the target accepts proofs of. Renamed from tokens in 0.7.0.
+    :type credential_types: List[CredentialType]
+
+    :param verification: Where the proof comes from: known, or delivered for this login, e.g., a code just sent by
+        email. Added in 0.7.0.
+    :type verification: Verification
     """
-
-    @property
-    @abstractmethod
-    def address(self) -> Optional[IPAddress]:
-        """
-        An IP address of the target. The address need not be present in case of local services.
-
-        :rtype: Optional[IPAddress]
-        """
-
-    @property
-    @abstractmethod
-    def service(self) -> str:
-        """
-        A name of the service.
-
-        :rtype: str
-        """
-
-    @versionchanged(version="0.7.0", reason="Renamed from tokens.")
-    @property
-    @abstractmethod
-    def credential_types(self) -> List[CredentialType]:
-        """
-        The kinds of credentials the target accepts proofs of.
-
-        :return: The kinds.
-        """
-
-    @versionadded(version="0.7.0")
-    @property
-    @abstractmethod
-    def verification(self) -> Verification:
-        """
-        Where the proof comes from: known, or delivered for this login, e.g., a code just sent by email.
-
-        :return: The verification.
-        """
+    address: Optional[IPAddress]
+    service: Optional[str]
+    credential_types: List[CredentialType]
+    verification: Verification
 
 
 @versionchanged(version="0.7.0", reason="Removed token_is_registered; credentials are managed by AccessConfiguration.")

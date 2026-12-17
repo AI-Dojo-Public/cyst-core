@@ -163,7 +163,7 @@ class PassiveServiceImpl(ServiceImpl, PassiveService):
     def add_provider(self, provider: AuthenticationProvider):
         self._provided_auths.append(provider)
         if isinstance(provider, AuthenticationProviderImpl):
-            provider.set_service(self._id)
+            provider.set_service(self._id, self._name)
 
     def add_access_scheme(self, scheme: AccessScheme):
         self._access_schemes.append(scheme)

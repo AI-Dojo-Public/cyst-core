@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from deprecated.sphinx import versionchanged
+from deprecated.sphinx import versionadded, versionchanged
 from enum import Enum, auto
 from typing import FrozenSet, List, Mapping, Optional, Union
 
@@ -44,6 +44,35 @@ class DataTimes:
     modified: Optional[float] = None
     accessed: Optional[float] = None
     changed: Optional[float] = None
+
+
+@versionadded(version="0.7.0")
+@dataclass(frozen=True)
+class DataDescription:
+    """
+    Data as an agent learns of it, e.g., by listing a directory with `cyst:data:list`: a snapshot of the metadata,
+    like `ls -l` shows, taken when the response was made. The path is where it was found.
+
+    :param owner: The name of the identity the data belongs to.
+    :type owner: str
+
+    :param description: What the data is, as the scenario's author labelled it (see :attr:`Data.description`).
+    :type description: str
+
+    :param size: The size of the content, in bytes.
+    :type size: int
+
+    :param access: The access list, by the names of its identities and groups.
+    :type access: Mapping[str, FrozenSet[DataAccess]]
+
+    :param times: The timestamps.
+    :type times: DataTimes
+    """
+    owner: str
+    description: str
+    size: int
+    access: Mapping[str, FrozenSet[DataAccess]]
+    times: DataTimes
 
 
 class Data(ABC):

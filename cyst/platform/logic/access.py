@@ -58,39 +58,6 @@ class CredentialImpl(Credential):
             raise ValueError("Malformed underlying object passed with the Credential interface")
 
 
-class AuthenticationTargetImpl(AuthenticationTarget):
-    def __init__(self, credential_types: List[CredentialType], service: Optional[str] = None,
-                 ip: Optional[IPAddress] = None, verification: Verification = Verification.KNOWN):
-        self._address = ip
-        self._service = service
-        self._credential_types = credential_types
-        self._verification = verification
-
-    @property
-    def address(self) -> Optional[IPAddress]:
-        return self._address
-
-    @address.setter
-    def address(self, ip: IPAddress):
-        self._address = ip
-
-    @property
-    def service(self) -> str:
-        return self._service
-
-    @service.setter
-    def service(self, serv: str):
-        self._service = serv
-
-    @property
-    def credential_types(self) -> List[CredentialType]:
-        return self._credential_types
-
-    @property
-    def verification(self) -> Verification:
-        return self._verification
-
-
 class AccessSchemeImpl(AccessScheme):
     def __init__(self, id: str, issues: ContextKind = ContextKind.CHANNEL):
         self._providers: List[Tuple[AuthenticationProvider, int]] = []
@@ -134,7 +101,11 @@ class AuthenticationProviderImpl(AuthenticationProvider):
         self._scope = scope
         # The registered credentials, each with the time of the platform until which it is refused
         self._credentials: Dict[int, Tuple[CredentialImpl, float]] = {}
-        self._target = AuthenticationTargetImpl([credential_type], verification=verification)
+        # Where the provider is: the service it is the target of, by its ID and by the name agents know it by, set when
+        # the service is created, and its address
+        self._service: Optional[str] = None
+        self._service_name: Optional[str] = None
+        self._address: Optional[IPAddress] = None
         self._id = id
 
         if provider_type != AuthenticationProviderType.LOCAL:
@@ -151,7 +122,7 @@ class AuthenticationProviderImpl(AuthenticationProvider):
 
     @property
     def target(self) -> AuthenticationTarget:
-        return self._target
+        return AuthenticationTarget(self._address, self._service_name, [self._credential_type], self._verification)
 
     @property
     def credential_type(self) -> CredentialType:
@@ -175,7 +146,7 @@ class AuthenticationProviderImpl(AuthenticationProvider):
 
     @property
     def service_id(self) -> Optional[str]:
-        return self._target.service
+        return self._service
 
     @property
     def id(self) -> str:
@@ -211,22 +182,23 @@ class AuthenticationProviderImpl(AuthenticationProvider):
                 return credential
         return None
 
-    def set_service(self, srv_id: str):
-        if self._target.service is None:
-            self._target.service = srv_id
+    def set_service(self, srv_id: str, name: str):
+        if self._service is None:
+            self._service = srv_id
+            self._service_name = name
         # Due to the way a configuration works from version 0.6.0, the same service can be set multiple times. So we
         # just ignore it.
-        elif self._target.service == srv_id:
+        elif self._service == srv_id:
             pass
         else:
             # A provider is the authentication target of its service, e.g., for the next factor of an access scheme.
             raise ConfigurationError(f"Authentication provider '{self._id}' is already used by the service "
-                                     f"'{self._target.service}' and can't be used by '{srv_id}' as well. Each service "
+                                     f"'{self._service}' and can't be used by '{srv_id}' as well. Each service "
                                      f"needs its own provider. A credential can be registered with several of them.")
 
     def _set_address(self, ip: Optional[IPAddress]):
-        if self._target.address is None:
-            self._target.address = ip
+        if self._address is None:
+            self._address = ip
         else:
             raise ConfigurationError(f"The authentication provider '{self._id}' already has an address.")
 

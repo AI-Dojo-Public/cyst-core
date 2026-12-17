@@ -1,7 +1,7 @@
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from deprecated.sphinx import versionchanged
+from deprecated.sphinx import versionadded, versionchanged
 from typing import Optional, Tuple
 from netaddr import IPNetwork, IPAddress
 from uuid import uuid4
@@ -10,8 +10,9 @@ from cyst.api.environment.message import Message
 from cyst.api.utils.duration import Duration
 
 
-@versionchanged(version="0.7.0", reason="Added the gateway. Routes are no longer ordered by comparison.")
-@dataclass
+@versionchanged(version="0.7.0", reason="Added the gateway. Routes are no longer ordered by comparison. Frozen, "
+                                         "a value.")
+@dataclass(frozen=True)
 class Route:
     """
     A route specifies which port should the traffic to specific network be routed through. Many routes can be specified
@@ -40,6 +41,27 @@ class Route:
     metric: int = 100
     id: str = field(default_factory=lambda: str(uuid4()))
     gateway: Optional[IPAddress] = None
+
+
+@versionadded(version="0.7.0")
+@dataclass(frozen=True)
+class InterfaceDescription:
+    """
+    An interface as an agent learns of it, e.g., by inspecting a node (see
+    :class:`cyst.api.network.node.NodeDescription`): a snapshot, like the output of `ip addr`.
+
+    :param ip: The interface's address, if it has one.
+    :type ip: Optional[IPAddress]
+
+    :param net: The network the interface is in.
+    :type net: Optional[IPNetwork]
+
+    :param gateway: The gateway the interface sends traffic outside its network through.
+    :type gateway: Optional[IPAddress]
+    """
+    ip: Optional[IPAddress]
+    net: Optional[IPNetwork]
+    gateway: Optional[IPAddress]
 
 
 class Port(ABC):
