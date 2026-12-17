@@ -10,3 +10,11 @@ class ConfigurationError(ValueError):
 
     It is a ValueError, so that the code catching the ValueErrors raised before 0.7.0 keeps working.
     """
+
+
+@versionadded(version="0.7.0")
+class InvalidKeyError(ValueError):
+    """
+    Raised when a key given to open something sealed doesn't open it, e.g., when data are read or decrypted with a wrong
+    key (see :class:`cyst.api.environment.configuration.DataConfiguration`), as a failed decryption.
+    """

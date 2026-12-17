@@ -41,3 +41,24 @@ class Seal:
     kind: SealKind
     id: str
     ephemeral: bool = False
+
+
+@versionadded(version="0.7.0")
+@dataclass(frozen=True)
+class Sealed:
+    """
+    A value that can't be read without opening its seal, as whoever holds it sees it: a ciphertext, a hash. What it
+    stands for stays with the environment. Equal values stand for the same sealed content, as equal ciphertexts do.
+
+    A value sealed with a key (:attr:`SealKind.KEY`) opens with the key's content, or for an identity that holds the
+    key, e.g., when data are read (see :func:`cyst.api.environment.configuration.DataConfiguration.read`). A hash
+    (:attr:`SealKind.HASH`) never opens.
+
+    :param seal: The seal of the value.
+    :type seal: Seal
+
+    :param id: An opaque ID of the value.
+    :type id: str
+    """
+    seal: Seal
+    id: str

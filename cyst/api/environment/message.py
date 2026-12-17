@@ -68,8 +68,8 @@ class StatusValue(Enum):
     PARTIAL = 3
 
 
-@versionchanged(version="0.7.0", reason="Added SESSION_CLOSED, ACTION_LIMIT_EXCEEDED, DATA_NOT_EXISTING, and "
-                                        "DATA_ACCESS_DENIED.")
+@versionchanged(version="0.7.0", reason="Added SESSION_CLOSED, ACTION_LIMIT_EXCEEDED, DATA_NOT_EXISTING, "
+                                        "DATA_ACCESS_DENIED, and DATA_KEY_INVALID.")
 class StatusDetail(Flags):
     """ Status detail provides another introspection mechanism to active services into the nature of failures and
     errors. Status detail follows unified naming convention WHAT_WHY, where WHY is one of the following:
@@ -122,6 +122,7 @@ class StatusDetail(Flags):
         :DATA_NOT_EXISTING: There is no data at the path, or no mount covers it.
         :DATA_ACCESS_DENIED: The identity the request is performed under has no right to the data, or the mount is
             read-only.
+        :DATA_KEY_INVALID: The key given doesn't open the sealed data, as a failed decryption.
 
     SYSTEM.FAILURE:
         :ACTION_LIMIT_EXCEEDED: The request was refused, because its sender exceeded its limit on actions.
@@ -173,6 +174,7 @@ class StatusDetail(Flags):
     # SERVICE.FAILURE (added after the others, so that their values don't change)
     DATA_NOT_EXISTING = ()
     DATA_ACCESS_DENIED = ()
+    DATA_KEY_INVALID = ()
 
 
 @dataclass

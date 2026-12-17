@@ -46,7 +46,8 @@ class AccessConfigurationImpl(AccessConfiguration):
                              f"authority of.")
         id = id or str(uuid.uuid4())
         provider = AuthenticationProviderImpl(provider_type, credential_type, security, ip, timeout, id,
-                                              ScopeImpl.cast_from(scope) if scope else None, verification)
+                                              ScopeImpl.cast_from(scope) if scope else None, verification,
+                                              self._platform._keys.hash_of)
         self._platform._general_configuration.add_object(id, provider)
         return provider
 
@@ -71,10 +72,11 @@ class AccessConfigurationImpl(AccessConfiguration):
     # ------------------------------------------------------------------------------------------------------------------
     # Credentials
     def create_credential(self, identity: Identity, type: CredentialType, security: CredentialSecurity,
-                          content: str = "", address: str = "", *, context: Optional[Context]) -> Credential:
+                          content: str = "", address: str = "", crackable: bool = False, *,
+                          context: Optional[Context]) -> Credential:
         self._authorize(context, identity, own=True)
         credential = CredentialImpl(IdentityImpl.cast_from(identity), type, security, content or str(uuid.uuid4()),
-                                    address)
+                                    address, crackable)
         self._credentials.append(credential)
         return credential
 

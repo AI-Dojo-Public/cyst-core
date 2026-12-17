@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional, Union
 from uuid import uuid4
 
 from cyst.api.configuration.configuration import ConfigItem
+from cyst.api.configuration.logic.access import CredentialConfig
 from cyst.api.configuration.logic.identity import GroupConfig, IdentityConfig
 from cyst.api.logic.data import DataAccess, DataTimes
 
@@ -28,7 +29,7 @@ class AccessConfig(ConfigItem):
     id: str = ""
 
 
-@versionchanged(version="0.7.0", reason="Added foreign_owner.")
+@versionchanged(version="0.7.0", reason="Added foreign_owner, key, and credentials.")
 @dataclass
 class DataConfig(ConfigItem):
     """ Configuration of a data element.
@@ -69,6 +70,19 @@ class DataConfig(ConfigItem):
     :param foreign_owner: The owner of the data if it is an identity of another scope, e.g., a domain user, or if the
         data is in a shared volume; inline or by its ref. Mutually exclusive with owner.
     :type foreign_owner: Optional[Union[IdentityConfig, str]]
+
+    :param key: The key the content is sealed with, e.g., of an encrypted backup or a password vault: a credential,
+        inline or by its ref, with no providers. If it is a credential of an identity, the identity holds the key, and
+        reads the content without giving it. Reading the data without the key gives a
+        :class:`cyst.api.logic.sealing.Sealed` value.
+    :type key: Optional[Union[CredentialConfig, str]]
+
+    :param credentials: The credentials the data store, e.g., /etc/shadow, a keytab, or a configuration file with a
+        database password, inline or by their refs; a credential must be one of an identity's. Reading the data gives
+        their entries (:class:`cyst.api.logic.access.StoredCredential`), which follow the credentials: the content of
+        OPEN ones and the hash of SEALED ones. HIDDEN credentials can't be stored in data. Mutually exclusive with
+        content.
+    :type credentials: List[Union[CredentialConfig, str]]
     """
     owner: str
     description: str
@@ -79,12 +93,15 @@ class DataConfig(ConfigItem):
     times: DataTimes = field(default_factory=DataTimes)
     properties: Dict[str, Any] = field(default_factory=dict)
     foreign_owner: Optional[Union[IdentityConfig, str]] = None
+    key: Optional[Union[CredentialConfig, str]] = None
+    credentials: List[Union[CredentialConfig, str]] = field(default_factory=list)
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__data"
     id: str = ""
 
 
-@versionchanged(version="0.7.0", reason="A volume is shared only if configured so; otherwise each node gets its own.")
+@versionchanged(version="0.7.0", reason="A volume is shared only if configured so; otherwise each node gets its own. "
+                                        "Added key.")
 @dataclass
 class VolumeConfig(ConfigItem):
     """ Configuration of a volume: a store of data, defined independently of nodes, and mounted where it is used (see
@@ -105,10 +122,17 @@ class VolumeConfig(ConfigItem):
 
     :param shared: Whether all mounts share one volume. If not, each node mounting it gets its own.
     :type shared: bool
+
+    :param key: The key the volume is sealed with at rest, e.g., LUKS: a credential, inline or by its ref, with no
+        providers. Mounts in the configuration are unlocked, as by a key file; a mount at runtime needs the key (see
+        :func:`cyst.api.environment.configuration.DataConfiguration.mount`). Through a mount, the data are as if the
+        volume weren't sealed.
+    :type key: Optional[Union[CredentialConfig, str]]
     """
     data: List[Union[DataConfig, str]] = field(default_factory=list)
     persistent: bool = True
     shared: bool = False
+    key: Optional[Union[CredentialConfig, str]] = None
     ref: str = field(default_factory=lambda: str(uuid4()))
     name: str = "__volume"
     id: str = ""

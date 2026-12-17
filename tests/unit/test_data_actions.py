@@ -1,5 +1,5 @@
 """
-The data actions of the `cyst` model: cyst:data:list, read, write and delete.
+The data actions of the `cyst` model: cyst:data:list, read, write, encrypt, decrypt, crack and delete.
 
 The scenario: an application server whose app service is vulnerable, a share mounted on it with the app's configuration,
 and a database server whose service serves its data to whoever logs in to it.
@@ -23,6 +23,7 @@ from cyst.api.host.service import Service
 from cyst.api.logic.context import ContextKind
 from cyst.api.logic.data import DataAccess
 from cyst.api.logic.privilege import Privileges
+from cyst.api.logic.sealing import Sealed
 from cyst.api.network.node import Node
 
 from cyst_services.scripted_actor.main import ScriptedActorControl
@@ -212,6 +213,48 @@ class ShellTest(DataActionTestCase):
         self.assertStatus(response, StatusValue.FAILURE, StatusDetail.DATA_ACCESS_DENIED)
         response = self.send(APP, "app", "cyst:data:write", shell, path="/tmp/x", content="x", size=1)
         self.assertStatus(response, StatusValue.FAILURE, StatusDetail.DATA_NOT_EXISTING)
+
+    def test_0008_sealing(self):
+        shell = self.shell()
+        self.send(APP, "app", "cyst:data:write", shell, path="/mnt/share/out.txt", content="sha256:out", size=3)
+
+        self.assertStatus(self.send(APP, "app", "cyst:data:encrypt", shell, path="/mnt/share/out.txt", key="ransom"),
+                          StatusValue.SUCCESS)
+        sealed = self.send(APP, "app", "cyst:data:read", shell, path="/mnt/share/out.txt").content
+        self.assertIsInstance(sealed, Sealed)
+        self.assertStatus(self.send(APP, "app", "cyst:data:read", shell, path="/mnt/share/out.txt", key="guess"),
+                          StatusValue.FAILURE, StatusDetail.DATA_KEY_INVALID)
+        self.assertEqual(self.send(APP, "app", "cyst:data:read", shell, path="/mnt/share/out.txt",
+                                   key="ransom").content, "sha256:out")
+        self.assertStatus(self.send(APP, "app", "cyst:data:decrypt", shell, path="/mnt/share/out.txt", key="guess"),
+                          StatusValue.FAILURE, StatusDetail.DATA_KEY_INVALID)
+        self.assertStatus(self.send(APP, "app", "cyst:data:decrypt", shell, path="/mnt/share/out.txt", key="ransom"),
+                          StatusValue.SUCCESS)
+        self.assertEqual(self.send(APP, "app", "cyst:data:read", shell, path="/mnt/share/out.txt").content,
+                         "sha256:out")
+        # What a read gave is written as it is, and a key seals what is written
+        self.send(APP, "app", "cyst:data:write", shell, path="/mnt/share/copy", content=sealed, size=3)
+        self.assertEqual(self.send(APP, "app", "cyst:data:read", shell, path="/mnt/share/copy",
+                                   key="ransom").content, "sha256:out")
+        self.send(APP, "app", "cyst:data:write", shell, path="/mnt/share/copy", content="x", size=1, key="k")
+        self.assertEqual(self.send(APP, "app", "cyst:data:read", shell, path="/mnt/share/copy", key="k").content, "x")
+        # Only what a read gives can be written
+        self.assertStatus(self.send(APP, "app", "cyst:data:write", shell, path="/mnt/share/copy", content=[1],
+                                    size=1), StatusValue.FAILURE, StatusDetail.ACTION_PARAMETER_NOT_APPLICABLE)
+
+    def test_0009_cracking(self):
+        shell = self.shell()
+        self.send(APP, "app", "cyst:data:write", shell, path="/mnt/share/out.txt", content="sha256:out", size=3)
+        before = self._env.resources.clock.current_time()
+
+        response = self.send(APP, "app", "cyst:data:crack", shell, path="/mnt/share/out.txt")
+
+        self.assertStatus(response, StatusValue.SUCCESS)
+        self.assertEqual(response.content, "sha256:out")
+        # It takes its time
+        self.assertGreaterEqual(self._env.resources.clock.current_time() - before, 30 * 60)
+        self.assertStatus(self.send(APP, "app", "cyst:data:crack", shell, path="/mnt/share/notes.txt"),
+                          StatusValue.FAILURE, StatusDetail.DATA_ACCESS_DENIED)
 
     def test_0007_missing_parameters(self):
         shell = self.shell()
